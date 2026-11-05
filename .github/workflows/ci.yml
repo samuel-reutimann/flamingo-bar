@@ -1,0 +1,32 @@
+name: CI
+
+# Deploys run in Cloudflare Workers Builds, not here: Builds tags each version
+# with the commit SHA, which Stacki Studio reads at /__studio-deployment to
+# confirm a Publish is live. This workflow only type-checks and builds.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["studio/**"]
+  pull_request:
+    paths-ignore: ["studio/**"]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type-check
+        run: npm run check
+
+      - name: Build
+        run: npm run build

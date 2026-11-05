@@ -33,3 +33,11 @@ pnpm-debug.log*
 .stacki/
 .impeccable/
 .wrangler/
+
+# Stacki Studio: local drafts, Studio runtime state, Wrangler local secrets.
+.studio/
+.stacki/studio/
+.env.*
+!.env.example
+.dev.vars*
+!.dev.vars.example

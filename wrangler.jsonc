@@ -1,6 +1,8 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "flamingo-bar",
+  "account_id": "1138b58e0e939d00d48ad87334e14283",
+  "main": "./src/worker.ts",
   "compatibility_date": "2026-08-13",
   "compatibility_flags": ["nodejs_compat"],
 
@@ -8,13 +10,15 @@
   // `/keystatic` und ihre API-Routen laufen serverseitig. Alle Inhaltsseiten
   // bleiben vorgerendert und kommen weiterhin als Datei aus `assets`.
   //
-  // `main` steht bewusst nicht hier — `@astrojs/cloudflare` liest diese Datei
-  // beim Build, ergänzt Einstiegspunkt und Asset-Pfad und schreibt das
+  // `main` zeigt auf `src/worker.ts`: der beantwortet `/__studio-deployment`
+  // (Stacki Studio prüft dort, welcher Commit live ist) und gibt alles andere
+  // an Astros `handle` weiter. `@astrojs/cloudflare` liest diese Datei beim
+  // Build, bündelt den Einstiegspunkt, ergänzt den Asset-Pfad und schreibt das
   // Ergebnis nach `dist/server/wrangler.json`. Das ist die Datei, die
-  // deployt wird (Workers Builds macht das automatisch):
+  // deployt wird (Workers Builds, mit dem Commit als Versions-Tag):
   //
   //     npx astro build
-  //     npx wrangler deploy --config dist/server/wrangler.json
+  //     npx wrangler deploy --config dist/server/wrangler.json --tag <commit-sha>
   // `not_found_handling` steht bewusst nicht hier (Standard: "none").
   //
   // Mit "404-page" beantwortet Cloudflares Asset-Router jede *Navigation* auf
@@ -37,12 +41,23 @@
   // (`lumosframework.timothyricks.com`). Die Zone gehört einem fremden
   // Account, deshalb konnte Cloudflare den DNS-Eintrag nicht anlegen und der
   // Deploy brach mit Fehler 10082 ab.
+  // `flamingobar.ch` ist die Produktionsdomain. Sie hing bisher nur im
+  // Dashboard am Worker; hier steht sie, damit die Konfiguration vollständig ist.
   "routes": [
+    {
+      "pattern": "flamingobar.ch",
+      "custom_domain": true
+    },
     {
       "pattern": "flamingo.resa.dev",
       "custom_domain": true
     }
   ],
+
+  // Liefert `env.SITE_VERSION.tag` = der beim Deploy gesetzte `--tag`.
+  "version_metadata": {
+    "binding": "SITE_VERSION"
+  },
 
   // Zusätzliche workers.dev-Adresse als Rückfallebene, solange die Domain
   // frisch ist. Auf `false` setzen, sobald flamingo.resa.dev sicher steht —

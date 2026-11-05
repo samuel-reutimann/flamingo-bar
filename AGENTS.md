@@ -479,14 +479,22 @@ Deploy with:
 
 ```
 npx astro build
-npx wrangler deploy --config dist/server/wrangler.json
+npx wrangler deploy --config dist/server/wrangler.json --tag <commit-sha>
 ```
 
-The adapter merges the root `wrangler.jsonc` into that generated config —
-don't add `main` to the root file by hand. `.github/workflows/deploy.yml`
-runs the same two steps on every push to `main`; the `--config` flag matters
-there too, without it wrangler falls back to the root file, which has no
-`main` and deploys nothing.
+The adapter merges the root `wrangler.jsonc` into that generated config. The
+root file's `main` is `src/worker.ts`, a custom entry that answers
+`/__studio-deployment` with the version tag and hands everything else to
+Astro's `handle` — keep it, Stacki Studio uses that endpoint to confirm a
+Publish is live (see `STUDIO.md`). Cloudflare **Workers Builds** deploys every
+push to `main` with `--tag "$WORKERS_CI_COMMIT_SHA"`; a deploy without a full
+SHA as tag reports `{"sha":null}`. `.github/workflows/ci.yml` only type-checks
+and builds — it no longer deploys, so there is one deploy per commit.
+
+`src/worker.ts` is type-checked by `tsconfig.worker.json` against the
+generated `worker-configuration.d.ts` (`npm run cf-typegen` after changing
+bindings). Both are excluded from the main `tsconfig.json`: the workerd types
+replace the DOM's `Response`/`Element` and break every page script.
 
 `src/pages/robots.txt.ts` is the one route that is **not** prerendered, so
 that it can read the request host and keep the staging domain out of the

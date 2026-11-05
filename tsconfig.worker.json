@@ -1,0 +1,12 @@
+{
+  // The Worker entry runs on workerd, not in a browser: check it against the
+  // generated runtime types only. Mixing them into the main tsconfig replaces
+  // DOM types (Response, Element) in every page script.
+  "extends": "astro/tsconfigs/strict",
+  "include": ["src/worker.ts", "worker-configuration.d.ts"],
+  "compilerOptions": {
+    "lib": ["es2024"],
+    "types": [],
+    "noEmit": true
+  }
+}

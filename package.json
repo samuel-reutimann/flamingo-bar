@@ -6,12 +6,13 @@
   },
   "scripts": {
     "dev": "astro dev",
-    "check": "node scripts/check-css.mjs && astro check",
+    "check": "node scripts/check-css.mjs && astro check && tsc -p tsconfig.worker.json",
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
     "format": "prettier --write .",
-    "check:css": "node scripts/check-css.mjs"
+    "check:css": "node scripts/check-css.mjs",
+    "cf-typegen": "wrangler types"
   },
   "dependencies": {
     "@astrojs/check": "^0.9.10",
