@@ -77,7 +77,9 @@ async function mergeBases(git: PublishGit, head: string, target: string): Promis
 }
 
 async function prepareMergeCheckout(git: PublishGit, head: string, tree: string) {
-  const files = published(await publishTreeFiles(git, tree));
+  // Flamingo Bar customization (STUDIO.md): skip links as the startup checkout does. A draft built on a baseline that
+  // still holds agent-config links (CLAUDE.md -> AGENTS.md) would otherwise refuse every Pull from GitHub.
+  const files = published(await publishTreeFiles(git, tree, { symbolicLinks: 'skip' }));
   if (files.some((file) => isStudioLocalPath(file.path))) {
     throw new Error('Repository files cannot overwrite Studio runtime state.');
   }

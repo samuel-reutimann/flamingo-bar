@@ -198,8 +198,11 @@ export function parseAction(input: unknown): TreeAction {
   }
   throw new Error('Unknown operation');
 }
+// Project customization (Flamingo Bar, STUDIO.md): Stacki reads attribute values back as raw
+// source text, so escaping `&` re-escapes it on every save (`&amp;amp;`).
+// Only the delimiter needs escaping.
 function escapeAttribute(text: string): string {
-  return text.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  return text.replaceAll('"', '&quot;');
 }
 function escapeText(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('{', '&#123;');

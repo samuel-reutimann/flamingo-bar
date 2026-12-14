@@ -25,7 +25,7 @@ import { GITHUB_PROVIDER_ID, identityProvider } from '../../vendor/stacki/shared
 import { parseStudioChunkPath, studioChunkContentType, STUDIO_CHUNK_CACHE_CONTROL, STUDIO_CHUNK_DIRECTORY } from '../shared/studioChunks';
 import type { Duplex } from 'node:stream';
 import type { AstroIntegration } from 'astro';
-import { readFile, writeFile, access, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, access, mkdir, realpath } from 'node:fs/promises';
 import { prepareStudioLocal } from '../../vendor/stacki/electron/previewServer/studioLocalMove';
 import { STUDIO_STATE_DIRECTORY } from '../../vendor/stacki/shared/properties/studioLocal';
 import path from 'node:path';
@@ -138,6 +138,7 @@ function studioIntegration(options: Options): AstroIntegration {
         });
         updateConfig({
           vite: {
+            server: { fs: { allow: await servedRoots(options.root) } },
             plugins: [
               sourceWatch(),
               componentPreviewPlugin([options.root], readPackagePreviews),
@@ -148,6 +149,24 @@ function studioIntegration(options: Options): AstroIntegration {
       },
     },
   };
+}
+// Project customization (see STUDIO.md): draft workspaces and the container link
+// `node_modules` to a directory outside the root. Vite resolves the link, so assets
+// imported from packages (self-hosted @fontsource files) fall outside `fs.allow`
+// and the preview fails with "Denied ID". Allow the root and the link's target.
+async function servedRoots(root: string): Promise<string[]> {
+  const roots = [root];
+  try {
+    const dependencies = await realpath(path.join(root, 'node_modules'));
+    if (!dependencies.startsWith(root + path.sep)) {
+      roots.push(dependencies);
+    }
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      throw error;
+    }
+  }
+  return roots;
 }
 /**
  * Restarts this dev server when the project's Astro config, or a local file it imports, changes.

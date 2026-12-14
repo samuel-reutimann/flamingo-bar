@@ -191,8 +191,7 @@ export async function scanProject(root: string, analysis = new ComponentAnalysis
   const rendering = await readProjectRenderingFrom(root);
   return {
     workspaceId: await readWorkspaceId(root),
-    // i18n-ignore: the sample project's own name (project data, not interface text).
-    name: path.basename(root) === 'workspace' ? 'Example site' : path.basename(root),
+    name: await projectDisplayName(root),
     pages: files.filter((file) => /^src\/pages\/.+\.(astro|md|mdx)$/.test(file)),
     pageMetadata: await projectPageTitles(root, files, rendering),
     rendering,
@@ -224,4 +223,16 @@ async function scanStyleClasses(root: string, files: readonly string[]) {
 function sourceClasses(file: string, source: string): readonly string[] {
   const styles = file.endsWith('.astro') ? [...source.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((match) => match[1]).join('\n') : source;
   return [...styles.matchAll(/\.([a-zA-Z_][\w-]*)/g)].flatMap((match) => (match[1] ? [match[1]] : []));
+}
+
+// Flamingo Bar customization (STUDIO.md): a hosted workspace is always the folder `workspace`, which upstream shows as
+// "Example site". Name it after the site's own SITE_NAME in src/consts.ts (the Lumos boilerplate's constant).
+async function projectDisplayName(root: string): Promise<string> {
+  if (path.basename(root) !== 'workspace') {
+    return path.basename(root);
+  }
+  const consts = await readFile(path.join(root, 'src/consts.ts'), 'utf8').catch(() => '');
+  const match = /export const SITE_NAME\s*=\s*["'`]([^"'`\n]{1,80})["'`]/.exec(consts.slice(0, 64 * 1024));
+  // i18n-ignore: the sample project's own name (project data, not interface text).
+  return match?.[1]?.trim() || 'Example site';
 }
