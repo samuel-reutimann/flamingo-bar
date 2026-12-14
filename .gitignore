@@ -30,7 +30,9 @@ pnpm-debug.log*
 # Local state of the visual editors and the Cloudflare dev runtime. All three
 # rewrite these on every run; .wrangler/ alone was ~9 MB of miniflare SQLite.
 .shipstudio/
-.stacki/
+.stacki/*
+# ...except the Studio roles, which are project configuration (STUDIO.md).
+!.stacki/roles.json
 .impeccable/
 .wrangler/
 

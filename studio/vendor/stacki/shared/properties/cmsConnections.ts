@@ -1,23 +1,32 @@
-// CMS connections: which hosted CMS a project's content comes from, and the key
-// Stacki writes drafts with. The key itself never crosses to the renderer — it
-// is sent once, when a connection is saved, and from then on only the main
-// process holds it (encrypted at rest). Everything else here is what the
-// Settings section shows and what the sign-in steps report.
 
 import { record, text } from '../core/boundary';
 import { assert } from '../core/assert';
+import { parseMessageRef, type MessageRef } from '../core/i18n/messageReference';
+import type { MessageParams } from '../core/i18n/catalog';
+import { englishText, messageRef, type MessageKey, type TypedMessageRef } from './i18n/messageRef';
 
 export const CMS_CONNECTION_LIMITS = {
-  connectionsPerProjectMax: 16,
-  datasetsPerProjectMax: 100,
-  labelCharsMax: 80,
   messageCharsMax: 1000,
-  projectsMax: 200,
   secretCharsMax: 4096,
+  emailCharsMax: 254,
   urlCharsMax: 2048,
 } as const;
 
+export type PayloadAuthMode = 'apiKey' | 'password';
+export const PAYLOAD_AUTH_MODES: readonly PayloadAuthMode[] = ['apiKey', 'password'];
+
 export const SANITY_LOGIN_TIMEOUT_MS = 5 * 60_000;
+
+export class CmsInputError extends Error {
+  readonly messageRef: TypedMessageRef;
+
+  constructor(key: MessageKey, params?: MessageParams) {
+    const reference = messageRef(key, params);
+    super(englishText(reference));
+    this.name = 'CmsInputError';
+    this.messageRef = reference;
+  }
+}
 
 export type CmsConnection =
   | {
@@ -31,34 +40,53 @@ export type CmsConnection =
       readonly kind: 'payload';
       readonly id: string;
       readonly label: string;
-      /** The site's Payload server, e.g. https://cms.example.com. */
       readonly baseUrl: string;
-      /** The auth collection the API key belongs to, e.g. `users`. */
       readonly collection: string;
+      readonly auth: PayloadAuthMode;
+      readonly email: string | undefined;
+      readonly collections: readonly string[];
     }
   | {
       readonly kind: 'custom';
       readonly id: string;
       readonly label: string;
-      /** Where drafts are sent: POST {document, field, value}. */
       readonly baseUrl: string;
-      /** The header the key goes in, e.g. `Authorization`. */
       readonly header: string;
     };
 
-/** A connection as it is saved: the public fields, without an id yet, and its key. */
 export type CmsConnectionDraft = DistributiveOmit<CmsConnection, 'id'> & {
   readonly secret: string;
 };
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 export interface CmsConnectionList {
-  /** Whether keys can be encrypted on this machine; none are saved without it. */
   readonly encryption: 'available' | 'unavailable';
   readonly connections: readonly CmsConnection[];
 }
 
-export type CmsSaveResult = { readonly ok: true; readonly list: CmsConnectionList } | { readonly ok: false; readonly message: string };
+export type CmsSaveResult =
+  { readonly ok: true; readonly list: CmsConnectionList } | { readonly ok: false; readonly message: string; readonly messageRef?: MessageRef | undefined };
+
+export interface PayloadCollectionSummary {
+  readonly slug: string;
+  readonly drafts: boolean;
+  readonly upload: boolean;
+}
+
+export interface PayloadSummary {
+  readonly user: string;
+  readonly mode: PayloadAuthMode;
+  readonly checkedAt: string;
+  readonly collections: readonly PayloadCollectionSummary[];
+  readonly locales: readonly string[];
+  readonly graphql: boolean;
+}
+
+export type CmsCheckRequest =
+  { readonly action: 'test'; readonly id: string } | { readonly action: 'detect'; readonly draft: Extract<CmsConnectionDraft, { readonly kind: 'payload' }> };
+
+export type CmsCheckResult =
+  { readonly ok: true; readonly summary: PayloadSummary } | { readonly ok: false; readonly message: string; readonly messageRef?: MessageRef | undefined };
 
 export interface SanityProjectChoice {
   readonly id: string;
@@ -83,13 +111,12 @@ export type SanityLoginState =
   | {
       readonly kind: 'choosing';
       readonly projects: readonly SanityProjectChoice[];
-      /** The project and dataset the site's own .env names, when it names one. */
       readonly suggestion: { readonly projectId: string; readonly dataset: string } | undefined;
     }
   | { readonly kind: 'creating' }
   | { readonly kind: 'complete'; readonly connection: CmsConnection }
   | { readonly kind: 'cancelled' }
-  | { readonly kind: 'failed'; readonly message: string };
+  | { readonly kind: 'failed'; readonly message: string; readonly messageRef?: MessageRef | undefined };
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
@@ -105,7 +132,7 @@ export function parseConnectionId(input: unknown): string {
 export function parseSanityProjectId(input: unknown): string {
   const id = text(input);
   if (!/^[a-z0-9]{1,64}$/.test(id)) {
-    throw new Error('Invalid Sanity project id.');
+    throw new CmsInputError('cmsConnections.input.invalid.projectId');
   }
   return id;
 }
@@ -113,29 +140,31 @@ export function parseSanityProjectId(input: unknown): string {
 export function parseSanityDataset(input: unknown): string {
   const dataset = text(input);
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(dataset)) {
-    throw new Error('Invalid Sanity dataset name.');
+    throw new CmsInputError('cmsConnections.input.invalid.dataset');
   }
   return dataset;
 }
 
-/** A CMS server address: https, or http on this machine for a local server. */
 export function parseCmsURL(input: unknown): string {
   const raw = text(input);
   if (raw.length === 0 || raw.length > CMS_CONNECTION_LIMITS.urlCharsMax) {
-    throw new Error('Enter the CMS address.');
+    throw new CmsInputError('cmsConnections.input.address.empty');
   }
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw new Error('The CMS address is not a URL.');
+    throw new CmsInputError('cmsConnections.input.address.notURL');
   }
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
-    throw new Error('The CMS address must use https (http only for localhost).');
+    throw new CmsInputError('cmsConnections.input.address.https');
   }
   if (url.username || url.password || url.hash) {
-    throw new Error('The CMS address cannot hold a login or a fragment.');
+    throw new CmsInputError('cmsConnections.input.address.credentials');
+  }
+  if (url.search) {
+    throw new CmsInputError('cmsConnections.input.address.query');
   }
   const parsed = url.toString().replace(/\/$/, '');
   assert(parsed.length <= CMS_CONNECTION_LIMITS.urlCharsMax + 1, 'A parsed address stays bounded');
@@ -143,30 +172,68 @@ export function parseCmsURL(input: unknown): string {
   return parsed;
 }
 
+function parsePayloadAccount(value: Record<string, unknown>): {
+  readonly auth: PayloadAuthMode;
+  readonly email: string | undefined;
+  readonly collections: readonly string[];
+} {
+  const mode = value['auth'] === undefined ? 'apiKey' : PAYLOAD_AUTH_MODES.find((candidate) => candidate === value['auth']);
+  if (mode === undefined) {
+    throw new CmsInputError('cmsConnections.input.authChoice');
+  }
+  const email = mode === 'password' ? parseEmail(value['email']) : undefined;
+  const collections = parsePayloadCollections(value['collections']);
+  assert(mode === 'password' || email === undefined, 'Only a login names an email');
+  return { auth: mode, email, collections };
+}
+
+function parseEmail(input: unknown): string {
+  const email = typeof input === 'string' ? input.trim() : '';
+  if (email.length === 0 || email.length > CMS_CONNECTION_LIMITS.emailCharsMax || !/^[^\s@]+@[^\s@]+$/.test(email)) {
+    throw new CmsInputError('cmsConnections.input.email');
+  }
+  assert(email.includes('@'), 'An email has an @');
+  return email;
+}
+
+export function parsePayloadCollections(input: unknown): readonly string[] {
+  if (input === undefined) {
+    return [];
+  }
+  if (!Array.isArray(input)) {
+    throw new CmsInputError('cmsConnections.input.collections.few');
+  }
+  const slugs = input.map((entry: unknown) => parseSlug(entry, 'cmsConnections.input.invalid.collection'));
+  if (new Set(slugs).size !== slugs.length) {
+    throw new CmsInputError('cmsConnections.input.collections.twice');
+  }
+  assert(slugs.length === input.length, 'Every named collection is kept');
+  return slugs;
+}
+
 function parseLabel(input: unknown): string {
   const label = text(input).trim();
-  if (label.length === 0 || label.length > CMS_CONNECTION_LIMITS.labelCharsMax) {
-    throw new Error(`A connection name is 1–${CMS_CONNECTION_LIMITS.labelCharsMax} characters.`);
+  if (label.length === 0) {
+    throw new CmsInputError('cmsConnections.input.label');
   }
   return label;
 }
 
-function parseSlug(input: unknown, what: string): string {
+function parseSlug(input: unknown, invalidKey: MessageKey): string {
   const slug = text(input);
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(slug)) {
-    throw new Error(`Invalid ${what}.`);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(slug)) {
+    throw new CmsInputError(invalidKey);
   }
   return slug;
 }
 
-/** A key: printable ASCII on one line, as every CMS issues them. */
 export function parseCmsSecret(input: unknown): string {
   const secret = text(input).trim();
   if (secret.length === 0 || secret.length > CMS_CONNECTION_LIMITS.secretCharsMax) {
-    throw new Error('Paste the API key.');
+    throw new CmsInputError('cmsConnections.input.secret.paste');
   }
   if (!/^[\x20-\x7e]+$/.test(secret)) {
-    throw new Error('An API key is printable characters on one line.');
+    throw new CmsInputError('cmsConnections.input.secret.printable');
   }
   assert(!/[\r\n]/.test(secret), 'A key never holds a line break');
   return secret;
@@ -182,7 +249,21 @@ export function parseCmsConnection(input: unknown): CmsConnection {
 
 export function parseCmsConnectionDraft(input: unknown): CmsConnectionDraft {
   const value = record(input);
-  return { ...parseConnectionFields(value), secret: parseCmsSecret(value['secret']) };
+  const fields = parseConnectionFields(value);
+  const login = fields.kind === 'payload' && fields.auth === 'password';
+  return { ...fields, secret: login ? parsePassword(value['secret']) : parseCmsSecret(value['secret']) };
+}
+
+export function parsePassword(input: unknown): string {
+  const password = text(input);
+  if (password.length === 0 || password.length > CMS_CONNECTION_LIMITS.secretCharsMax) {
+    throw new CmsInputError('cmsConnections.input.password.enter');
+  }
+  if (/[\r\n\0]/.test(password)) {
+    throw new CmsInputError('cmsConnections.input.password.oneLine');
+  }
+  assert(!/[\r\n]/.test(password), 'A password never holds a line break');
+  return password;
 }
 
 function parseConnectionFields(value: Record<string, unknown>): DistributiveOmit<CmsConnection, 'id'> {
@@ -200,14 +281,15 @@ function parseConnectionFields(value: Record<string, unknown>): DistributiveOmit
         kind: 'payload',
         label,
         baseUrl: parseCmsURL(value['baseUrl']),
-        collection: parseSlug(value['collection'], 'Payload auth collection'),
+        collection: parseSlug(value['collection'], 'cmsConnections.input.invalid.authCollection'),
+        ...parsePayloadAccount(value),
       };
     case 'custom':
       return {
         kind: 'custom',
         label,
         baseUrl: parseCmsURL(value['baseUrl']),
-        header: parseSlug(value['header'], 'header name'),
+        header: parseSlug(value['header'], 'cmsConnections.input.invalid.header'),
       };
     default:
       throw new Error('Unknown CMS kind.');
@@ -224,9 +306,6 @@ export function parseCmsConnectionList(input: unknown): CmsConnectionList {
   if (!Array.isArray(connections)) {
     throw new Error('Expected a list of CMS connections.');
   }
-  if (connections.length > CMS_CONNECTION_LIMITS.connectionsPerProjectMax) {
-    throw new Error('Too many CMS connections.');
-  }
   const parsed = connections.map(parseCmsConnection);
   assert(parsed.length === connections.length, 'Every listed connection parses');
   return { encryption, connections: parsed };
@@ -237,7 +316,77 @@ export function parseCmsSaveResult(input: unknown): CmsSaveResult {
   if (value['ok'] === true) {
     return { ok: true, list: parseCmsConnectionList(value['list']) };
   }
-  return { ok: false, message: parseMessage(value['message']) };
+  return { ok: false, message: parseMessage(value['message']), ...parseRef(value['messageRef']) };
+}
+
+export function parseCmsCheckRequest(input: unknown): CmsCheckRequest {
+  const value = record(input);
+  switch (value['action']) {
+    case 'test':
+      return { action: 'test', id: parseConnectionId(value['id']) };
+    case 'detect': {
+      const draft = parseCmsConnectionDraft(value['draft']);
+      if (draft.kind !== 'payload') {
+        throw new Error('Only Payload connections can be detected.');
+      }
+      return { action: 'detect', draft };
+    }
+    default:
+      throw new Error('Unknown CMS check.');
+  }
+}
+
+export function parseCmsCheckResult(input: unknown): CmsCheckResult {
+  const value = record(input);
+  if (value['ok'] === true) {
+    return { ok: true, summary: parsePayloadSummary(value['summary']) };
+  }
+  return { ok: false, message: parseMessage(value['message']), ...parseRef(value['messageRef']) };
+}
+
+function parsePayloadSummary(input: unknown): PayloadSummary {
+  const value = record(input);
+  const mode = PAYLOAD_AUTH_MODES.find((candidate) => candidate === value['mode']);
+  if (mode === undefined) {
+    throw new Error('Invalid Payload sign-in mode.');
+  }
+  const collections = value['collections'];
+  const locales = value['locales'];
+  if (!Array.isArray(collections)) {
+    throw new Error('Invalid Payload collection list.');
+  }
+  if (!Array.isArray(locales)) {
+    throw new Error('Invalid Payload locale list.');
+  }
+  const checkedAt = text(value['checkedAt']);
+  if (Number.isNaN(Date.parse(checkedAt))) {
+    throw new Error('Invalid check time.');
+  }
+  if (typeof value['graphql'] !== 'boolean') {
+    throw new Error('Expected whether GraphQL answered.');
+  }
+  return {
+    user: parseLabelText(value['user']),
+    mode,
+    checkedAt,
+    graphql: value['graphql'],
+    locales: locales.map((locale: unknown) => parseSlug(locale, 'cmsConnections.input.invalid.locale')),
+    collections: collections.map((entry: unknown) => {
+      const collection = record(entry);
+      if (typeof collection['drafts'] !== 'boolean' || typeof collection['upload'] !== 'boolean') {
+        throw new Error('Invalid Payload collection.');
+      }
+      return { slug: parseSlug(collection['slug'], 'cmsConnections.input.invalid.collection'), drafts: collection['drafts'], upload: collection['upload'] };
+    }),
+  };
+}
+
+function parseRef(input: unknown): { readonly messageRef?: MessageRef } {
+  if (input === undefined) {
+    return {};
+  }
+  const parsed = parseMessageRef(input);
+  return parsed.ok ? { messageRef: parsed.value } : {};
 }
 
 export function parseSanityLoginRequest(input: unknown): SanityLoginRequest {
@@ -278,13 +427,12 @@ export function parseSanityLoginState(input: unknown): SanityLoginState {
     case 'complete':
       return { kind: 'complete', connection: parseCmsConnection(value['connection']) };
     case 'failed':
-      return { kind: 'failed', message: parseMessage(value['message']) };
+      return { kind: 'failed', message: parseMessage(value['message']), ...parseRef(value['messageRef']) };
     default:
       throw new Error('Unknown Sanity sign-in state.');
   }
 }
 
-/** The page Sanity signs in on: its own login site, over https, nothing else. */
 export function parseSanityLoginURL(input: unknown): string {
   const raw = text(input);
   assert(raw.length <= CMS_CONNECTION_LIMITS.urlCharsMax, 'Sanity sign-in URL is too long.');
@@ -300,13 +448,13 @@ export function parseSanityLoginURL(input: unknown): string {
 }
 
 function parseProjectChoices(input: unknown): SanityProjectChoice[] {
-  if (!Array.isArray(input) || input.length > CMS_CONNECTION_LIMITS.projectsMax) {
+  if (!Array.isArray(input)) {
     throw new Error('Invalid Sanity project list.');
   }
   return input.map((entry: unknown) => {
     const value = record(entry);
     const datasets = value['datasets'];
-    if (!Array.isArray(datasets) || datasets.length > CMS_CONNECTION_LIMITS.datasetsPerProjectMax) {
+    if (!Array.isArray(datasets)) {
       throw new Error('Invalid Sanity dataset list.');
     }
     return {
@@ -318,8 +466,7 @@ function parseProjectChoices(input: unknown): SanityProjectChoice[] {
 }
 
 function parseLabelText(input: unknown): string {
-  const name = text(input);
-  return name.length > CMS_CONNECTION_LIMITS.labelCharsMax ? name.slice(0, CMS_CONNECTION_LIMITS.labelCharsMax) : name;
+  return text(input);
 }
 
 function parseSuggestion(input: unknown) {

@@ -45,7 +45,6 @@ export async function vercelPages(root: string, endpoint: string, field: string,
     discoveryList(values);
     const pagination = record(data['pagination']);
     const next = pagination['next'];
-    // Vercel uses JSON null for the end cursor; keep it out of the application model.
     if (next === null || next === undefined) {
       return values;
     }

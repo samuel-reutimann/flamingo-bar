@@ -1,16 +1,9 @@
-// The calendar and clock behind DateTimePicker.tsx, as plain values: the
-// month a calendar shows, a day or a local date-time as the field writes it,
-// and the typed text a person may enter instead of picking.
-//
-// Values stay in the forms the fields already store, so nothing passes
-// through a Date in a timezone it was not written in:
-//   a day        'YYYY-MM-DD'
-//   a date-time  'YYYY-MM-DDTHH:mm', local time; the caller converts it.
 import { assert } from '../../shared/core/assert';
+import { formattersFor } from '../../shared/core/i18n/format';
+import type { Locale } from '../../shared/core/i18n/locales';
 import { validCalendarDay } from './dateFieldModel';
 
 export const DATE_TIME_PICKER_LIMITS = {
-  /** Six weeks: every month fits, and the grid never changes height. */
   gridCells: 42,
   typedCharsMax: 40,
   yearMin: 1,
@@ -23,44 +16,37 @@ export type Meridiem = 'AM' | 'PM';
 
 export interface CalendarMonth {
   readonly year: number;
-  /** 1 to 12. */
   readonly month: number;
 }
 
 export interface CalendarCell {
   readonly day: string;
   readonly date: number;
-  /** In the month before or after the one shown. */
   readonly outside: boolean;
 }
 
 export interface LocalDateTime {
   readonly day: string;
-  /** 0 to 23. */
   readonly hour: number;
-  /** 0 to 59. */
   readonly minute: number;
 }
 
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const;
+export function weekdayLabels(locale: Locale): readonly string[] {
+  const { formatDate } = formattersFor(locale);
+  return Array.from({ length: 7 }, (_, index) => formatDate(utcDate(2026, 8, 16 + index), { weekday: 'short', timeZone: 'UTC' }));
+}
 
-const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
-
-export const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
-
-/** The hours a 12-hour clock offers, in the order it shows them. */
 export const CLOCK_HOURS = [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
 
-/** The minutes offered, every five. */
 export const CLOCK_MINUTES = Array.from(
   { length: Math.floor(60 / DATE_TIME_PICKER_LIMITS.minuteStep) },
   (_, index) => index * DATE_TIME_PICKER_LIMITS.minuteStep,
 );
 
-export function monthName(month: number): string {
+export function monthName(month: number, locale: Locale): string {
   assertMonth(month);
-  const name = MONTH_NAMES[month - 1];
-  assert(name !== undefined, 'Every month has a name');
+  const name = formattersFor(locale).formatDate(utcDate(2026, month, 1), { month: 'long', timeZone: 'UTC' });
+  assert(name.length > 0, 'Every month has a name');
   return name;
 }
 
@@ -70,7 +56,6 @@ export function dayKey(year: number, month: number, date: number): string {
   return day;
 }
 
-/** The month a day falls in. */
 export function monthOf(day: string): CalendarMonth {
   assert(validCalendarDay(day), 'A month is read from a real day');
   const month = { year: Number(day.slice(0, 4)), month: Number(day.slice(5, 7)) };
@@ -78,7 +63,6 @@ export function monthOf(day: string): CalendarMonth {
   return month;
 }
 
-/** The month `delta` months from `from`, held within the years a field can write. */
 export function shiftMonth(from: CalendarMonth, delta: number): CalendarMonth {
   assertMonth(from.month);
   assert(Number.isSafeInteger(delta), 'A month step is whole');
@@ -89,16 +73,11 @@ export function shiftMonth(from: CalendarMonth, delta: number): CalendarMonth {
   return { year: Math.floor(bounded / 12), month: (bounded % 12) + 1 };
 }
 
-/**
- * The six weeks a month's calendar shows, Sunday first: the month's own days,
- * led and followed by its neighbours' to fill the weeks.
- */
 export function monthGrid(shown: CalendarMonth): readonly CalendarCell[] {
   assertMonth(shown.month);
   const firstWeekday = utcDate(shown.year, shown.month, 1).getUTCDay();
   const cells: CalendarCell[] = [];
   for (let index = 0; index < DATE_TIME_PICKER_LIMITS.gridCells; index++) {
-    // Date.UTC rolls day 0, -1 or 32 into the neighbouring month, which is the point.
     const date = utcDate(shown.year, shown.month, index - firstWeekday + 1);
     const month = date.getUTCMonth() + 1;
     cells.push({
@@ -111,18 +90,13 @@ export function monthGrid(shown: CalendarMonth): readonly CalendarCell[] {
   return cells;
 }
 
-/** A day in words, as the picker's footer names it: Friday, August 14, 2026. */
-export function longDay(day: string): string {
+export function longDay(day: string, locale: Locale): string {
   assert(validCalendarDay(day), 'Only a real day is named');
   const { year, month } = monthOf(day);
   const date = Number(day.slice(8, 10));
-  const weekday = utcDate(year, month, date).getUTCDay();
-  const name = WEEKDAY_NAMES[weekday];
-  assert(name !== undefined, 'Every weekday has a name');
-  return `${name}, ${monthName(month)} ${date}, ${year}`;
+  return formattersFor(locale).formatDate(utcDate(year, month, date), { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 }
 
-/** Today, as the person's own calendar has it. */
 export function today(now: Date = new Date()): string {
   return dayKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
 }
@@ -145,7 +119,6 @@ export function dayHour(clock: number, meridiem: Meridiem): number {
   return hour;
 }
 
-/** A local date-time as the field stores it: 'YYYY-MM-DDTHH:mm'. */
 export function localValue(value: LocalDateTime): string {
   assert(validCalendarDay(value.day), 'A date-time has a real day');
   assertHour(value.hour);
@@ -153,7 +126,6 @@ export function localValue(value: LocalDateTime): string {
   return `${value.day}T${pad(value.hour, 2)}:${pad(value.minute, 2)}`;
 }
 
-/** A stored local date-time, or undefined when it is not one. */
 export function parseLocalValue(input: string): LocalDateTime | undefined {
   const match = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d)$/.exec(input);
   const day = match?.[1];
@@ -163,7 +135,6 @@ export function parseLocalValue(input: string): LocalDateTime | undefined {
   return { day, hour: Number(match[2]), minute: Number(match[3]) };
 }
 
-/** What the field shows: 08/16/2026, or 08/16/2026 08:30 AM. */
 export function formatPicked(mode: PickerMode, value: string): string {
   if (mode === 'date') {
     return validCalendarDay(value) ? usDay(value) : value;
@@ -176,11 +147,6 @@ export function formatPicked(mode: PickerMode, value: string): string {
   return `${usDay(local.day)} ${pad(clock.hour, 2)}:${pad(local.minute, 2)} ${clock.meridiem}`;
 }
 
-/**
- * Typed text as a stored value: '' for an emptied field, undefined for text
- * that names no day (the field then keeps its last value). Accepts the shown
- * form, and the stored one.
- */
 export function parseTyped(mode: PickerMode, typed: string): string | undefined {
   const text = typed.trim();
   if (text.length > DATE_TIME_PICKER_LIMITS.typedCharsMax) {
@@ -223,7 +189,6 @@ function typedDateTime(text: string): string | undefined {
   return hour <= 23 ? localValue({ day, hour, minute }) : undefined;
 }
 
-// MM/DD/YYYY as shown, or YYYY-MM-DD as stored.
 function typedDay(text: string): string | undefined {
   if (validCalendarDay(text)) {
     return text;
@@ -242,7 +207,6 @@ function usDay(day: string): string {
 }
 
 function utcDate(year: number, month: number, date: number): Date {
-  // Date.UTC reads years 0 to 99 as 1900 to 1999; setUTCFullYear does not.
   const value = new Date(Date.UTC(2000, month - 1, date));
   value.setUTCFullYear(year + (value.getUTCFullYear() - 2000));
   return value;

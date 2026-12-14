@@ -1,19 +1,11 @@
-// Border radius: one value or a value per corner, each corner its own field
-// with its own icon (BordersSection.tsx).
 
 import { splitTopLevelSpaces } from './model/background';
 import { displayOf, parseImportant, withImportant } from './model/styleDisplay';
 import { type Props, stripImportant, PropLabel, LiveInput } from './BordersKit';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 
-// The Borders section: a corner-radius control (linked / per-corner) and a border
-// control scoped to a side (all / top / right / bottom / left) with style, width,
-// and color. Driven by the resolved model like the Size/Spacing sections — blue
-// when the picked selector sets it, orange when another does, dim when unset.
 
-// ─────────────────────────── Icons ───────────────────────────
 
-// Webflow's corner glyphs: the box drawn dim, with the one rounded corner this
-// field controls picked out in full strength.
 export function CornerIcon({ corner }: { corner: 'tl' | 'tr' | 'bl' | 'br' }) {
   const box = {
     tl: ['M14 14V9H13V13H9V14H14Z', 'M7 14V13H3V9H2V14H7Z', 'M2 7H3V6.5C3 4.567 4.567 3 6.5 3H7V2H6.5C4.01472 2 2 4.01472 2 6.5V7Z', 'M9 2V3H13V7H14V2H9Z'],
@@ -44,22 +36,17 @@ export function CornerIcon({ corner }: { corner: 'tl' | 'tr' | 'bl' | 'br' }) {
   );
 }
 
-// ─────────────────────────── Radius ───────────────────────────
 
 export const RADIUS = 'border-radius';
 export const CORNERS = [
-  { prop: 'border-top-left-radius', corner: 'tl' as const, name: 'Top left' },
-  { prop: 'border-top-right-radius', corner: 'tr' as const, name: 'Top right' },
-  { prop: 'border-bottom-left-radius', corner: 'bl' as const, name: 'Bottom left' },
-  { prop: 'border-bottom-right-radius', corner: 'br' as const, name: 'Bottom right' },
+  { prop: 'border-top-left-radius', corner: 'tl' as const, nameKey: 'style.radiusControl.topLeft' as const },
+  { prop: 'border-top-right-radius', corner: 'tr' as const, nameKey: 'style.radiusControl.topRight' as const },
+  { prop: 'border-bottom-left-radius', corner: 'bl' as const, nameKey: 'style.radiusControl.bottomLeft' as const },
+  { prop: 'border-bottom-right-radius', corner: 'br' as const, nameKey: 'style.radiusControl.bottomRight' as const },
 ];
 
 export type Corners = { tl: string; tr: string; bl: string; br: string };
 
-// Parse a `border-radius` shorthand into our four corners. Only the horizontal
-// radii drive per-corner editing (the elliptical `/ y…` part, if present, is
-// dropped). 1–4 values expand per spec: 1 → all; 2 → tl/br=a, tr/bl=b;
-// 3 → tl=a, tr/bl=b, br=c; 4 → tl tr br bl.
 export function parseRadius(shorthand: string): Corners {
   const parts = splitTopLevelSpaces(stripImportant(shorthand).split('/')[0] ?? '').filter(Boolean);
   return {
@@ -75,12 +62,9 @@ export interface RadiusWrite {
   readonly onCommit: (next: string) => void;
 }
 
-// The Radius control: one field per property — the `border-radius` shorthand first,
-// then the four corner longhands. A corner left empty inherits the shorthand, which
-// its placeholder shows; typing in it writes that corner's longhand (which wins over
-// the shorthand in the cascade), and clearing it hands the corner back.
 export function RadiusControl(props: Props) {
   const { read, busy } = props;
+  const translate = useTranslate();
   const radiusDisplay = displayOf(read(RADIUS));
   const fromShorthand = parseRadius(radiusDisplay.value);
   const write = (prop: string): RadiusWrite => ({
@@ -104,10 +88,9 @@ export function RadiusControl(props: Props) {
   return (
     <>
       <div className="embed-editor_size-row">
-        {/* This label belongs to the field beside it — the `border-radius` shorthand
-            and nothing else; each corner glyph below owns its own longhand. */}
+        {}
         <PropLabel
-          label="Radius"
+          label={translate('style.radiusControl.radius')}
           prop={RADIUS}
           read={read}
           busy={busy}
@@ -116,7 +99,13 @@ export function RadiusControl(props: Props) {
           onSelectSelector={props.onSelectSelector}
         />
         <div className="embed-editor_radius-head">
-          <LiveInput value={radiusDisplay.present ? withImportant(radiusDisplay) : ''} busy={busy} ariaLabel="Border radius" prop={RADIUS} {...write(RADIUS)} />
+          <LiveInput
+            value={radiusDisplay.present ? withImportant(radiusDisplay) : ''}
+            busy={busy}
+            ariaLabel={translate('style.radiusControl.borderRadius')}
+            prop={RADIUS}
+            {...write(RADIUS)}
+          />
         </div>
       </div>
       <div className="embed-editor_radius-grid">
@@ -128,20 +117,19 @@ export function RadiusControl(props: Props) {
   );
 }
 
-// One corner's longhand field, with its corner glyph as the label.
 export function CornerField({ field, placeholder, props, write }: { field: (typeof CORNERS)[number]; placeholder: string; props: Props; write: RadiusWrite }) {
   const { read, busy } = props;
+  const translate = useTranslate();
+  const radiusName = translate('style.radiusControl.cornerRadius', { corner: translate(field.nameKey) });
   const display = displayOf(read(field.prop));
   return (
     <div className="embed-editor_radius-corner">
-      {/* The corner glyph IS the label: blue when the picked selector sets this
-          corner, orange when another does, dim when it only inherits the
-          shorthand. Its menu clears just this corner. */}
+      {}
       <PropLabel
         label={
           <>
             <CornerIcon corner={field.corner} />
-            <span className="u-sr-only">{field.name} radius</span>
+            <span className="u-sr-only">{radiusName}</span>
           </>
         }
         prop={field.prop}
@@ -155,7 +143,7 @@ export function CornerField({ field, placeholder, props, write }: { field: (type
       <LiveInput
         value={display.present ? withImportant(display) : ''}
         busy={busy}
-        ariaLabel={`${field.name} radius`}
+        ariaLabel={radiusName}
         placeholder={placeholder}
         prop={field.prop}
         {...write}

@@ -6,18 +6,10 @@ import { componentSourceRoot } from '../../shared/properties/componentSources';
 import { toRecord, toArray } from '../../shared/core/record';
 import { MAIN_LIMITS } from '../lib/mainLimits';
 
-// Finds the files that import a JSON collection, and rewrites them to stop:
-// `import clients from '../data/clients.json'` becomes `const clients = []`,
-// so a page that loops over the deleted data still renders — empty — instead
-// of failing to build.
 
 const CODE_EXT = /\.(astro|[cm]?[jt]sx?)$/i;
-// `import <clause> from '<spec>'` — the only form that binds a name to JSON.
-// The clause can't hold a quote or a semicolon, so a side-effect import above
-// it (`import './styles.css';`) can't be swallowed into this one's clause.
 const IMPORT_RE = /^([ \t]*)import\s+([^;'"]*?)\s+from\s*['"]([^'"]+)['"]\s*;?[ \t]*\r?\n?/gm;
 
-// tsconfig/jsconfig allow comments and trailing commas, which JSON.parse won't.
 function readJsonc(file: string): unknown {
   try {
     const raw = fs
@@ -36,8 +28,6 @@ export interface Alias {
   readonly targets: readonly string[];
 }
 
-// Path aliases from tsconfig ("@/*": ["src/*"]), so an aliased import of a
-// collection is recognised as the same file a relative one points at.
 function aliasMap(projectPath: string): Alias[] {
   const packages = readComponentSources(projectPath).map((source) => ({
     prefix: source.importPrefix,
@@ -71,14 +61,12 @@ function resolveSpec(spec: string, fromFile: string, aliases: readonly Alias[]):
       return alias.targets.map((target) => path.resolve(target, rest));
     }
   }
-  return []; // a bare package specifier — not a project file
+  return [];
 }
 
-// The names an import clause binds: default, namespace and named alike. All
-// of them stand in for part of the deleted file, so all of them become [].
 function boundNames(clause: string): string[] {
   const names: string[] = [];
-  const body = clause.replace(/^type\s+/, ''); // `import type { X } from` binds nothing at runtime
+  const body = clause.replace(/^type\s+/, '');
   const braces = body.match(/\{([\s\S]*)\}/);
   const outside = body.replace(/\{[\s\S]*\}/, '');
   const add = (raw: string): void => {
@@ -106,8 +94,6 @@ function boundNames(clause: string): string[] {
 }
 
 function walkCodeFiles(directory: string, out: string[] = [], depth = 0): string[] {
-  // A project's folders are not ours to trust: a tree deeper than any real one stops the walk
-  // there, before it can exhaust the stack.
   if (depth > MAIN_LIMITS.directoryDepthMax) {
     return out;
   }
@@ -138,8 +124,6 @@ export interface Importer {
   readonly next: string;
 }
 
-// Every file that imports `targetAbs`, with the rewritten source that drops
-// the import in favour of empty arrays.
 function importersOf(projectPath: string, targetAbs: string): Importer[] {
   const aliases = aliasMap(projectPath);
   const target = path.resolve(targetAbs);
@@ -163,7 +147,7 @@ function importersOf(projectPath: string, targetAbs: string): Importer[] {
       const bound = boundNames(clause);
       names.push(...bound);
       if (!bound.length) {
-        return ''; // side-effect import — just drop it
+        return '';
       }
       return bound.map((name) => `${indent}const ${name} = [];\n`).join('');
     });
@@ -179,8 +163,6 @@ function importersOf(projectPath: string, targetAbs: string): Importer[] {
   return hits;
 }
 
-// The file an import specifier points at, or undefined. Extensionless specifiers
-// get the usual candidates tried, the way a bundler would.
 const IMPORT_EXTS = ['', '.astro', '.jsx', '.tsx', '.js', '.ts', '.vue', '.svelte', '.md', '.mdx'];
 
 function resolveImport(projectPath: string, fromFile: string, spec: string): string | undefined {
@@ -192,7 +174,6 @@ function resolveImport(projectPath: string, fromFile: string, spec: string): str
           return candidate;
         }
       } catch {
-        /* keep looking */
       }
     }
     for (const ext of IMPORT_EXTS.slice(1)) {
@@ -202,7 +183,6 @@ function resolveImport(projectPath: string, fromFile: string, spec: string): str
           return candidate;
         }
       } catch {
-        /* keep looking */
       }
     }
   }

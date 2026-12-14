@@ -1,13 +1,14 @@
 import { prepareStudioBranch } from '../updates/githubUpdate';
 import type { StudioRelease } from '../updates/release';
 import { GitHubRequestError } from './githubErrors';
+import { throwIfRateLimited } from '../auth/githubRateLimit';
 import type { PublishSource, PublishReceipt } from '../../shared/publishSource';
 import type { Result } from '../../../vendor/stacki/shared/core/result';
 import type { ReviewReceipt } from '../../../vendor/stacki/shared/properties/publishReview';
 import { parsePublishConnection } from '../../shared/publishConnection';
 import { publishedAssetTree } from '../storage/publishedAssetTree';
 import { treeChanges } from './treeChanges';
-import { independentlyDeployed } from './syncPaths';
+import { independentlyDeployed, syncableIncomingFile } from './syncPaths';
 import { createSign } from 'node:crypto';
 import { record, string } from '../../shared/validation';
 
@@ -135,11 +136,8 @@ export class GitHubRepository {
       if (independentlyDeployed(file)) {
         continue;
       }
-      // Runtime/config changes need a fresh container with dependencies installed.
-      if (
-        !/^src\/.+\.(astro|json|md|mdx|css|ts|js)$/.test(file) &&
-        !['.stacki/components.json', '.stacki/component-sources.json', '.stacki/guide.json', '.stacki/publish.json', '.stacki/pages.json'].includes(file)
-      ) {
+      // Runtime/config changes need a fresh container with dependencies installed (syncPaths.ts).
+      if (!syncableIncomingFile(file)) {
         throw new Error(`GitHub changed ${file}. Restart from a fresh repository revision before syncing runtime or binary changes.`);
       }
       files.push({
@@ -168,9 +166,11 @@ export class GitHubRepository {
     const response = await this.transport(`https://api.github.com${endpoint}`, {
       method,
       headers: {
+        // i18n-ignore: HTTP header, not shown to a person.
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
+        // i18n-ignore: HTTP User-Agent, not shown to a person.
         'User-Agent': 'Astro-Studio',
         'Content-Type': 'application/json',
       },
@@ -178,6 +178,7 @@ export class GitHubRepository {
       signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok) {
+      throwIfRateLimited(response);
       throw new GitHubRequestError(response.status);
     }
     const result: unknown = await response.json();

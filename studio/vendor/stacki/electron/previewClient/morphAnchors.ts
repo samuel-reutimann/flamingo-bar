@@ -1,5 +1,3 @@
-// The editor's comments taken out of a rendering before comparing, and put
-// back after the patch, so its paths point at what the page shows now.
 
 import { isAnchor, MORPH_LIMITS, isStamp, asElement, asText, asComment } from './morphNodes';
 
@@ -9,10 +7,6 @@ export function previewHost(hash: string): PreviewHost {
   return hash === '#avb-design' ? 'stacki' : 'browser';
 }
 
-// Markers take no part in the comparison. Their path is an index, so removing
-// one node renumbers every marker after it, and a diff that reads them as
-// content sees the whole rest of the page change. They are stripped from both
-// fetched copies, skipped over in the live page, and put back afterwards.
 export function stripAnchors(root: ParentNode): void {
   const gone: Comment[] = [];
   const walk = (parent: ParentNode, depth: number): void => {
@@ -33,11 +27,6 @@ export function stripAnchors(root: ParentNode): void {
   }
 }
 
-// The marked module graph is shared by every request to Stacki's dev server, including a
-// normal browser tab. The app's iframe identifies itself with #avb-design; everywhere else,
-// remove Stacki's in-memory addressing once parsing finishes so the ordinary localhost page
-// has the DOM the project authored. The module script itself is hoisted into <head>, so it is
-// not a body child and removing these markers cannot change layout or structural selectors.
 export function stripPreviewInstrumentation(root: ParentNode): void {
   stripAnchors(root);
   const marked = root.querySelectorAll('[data-avb-p],[data-avb-d]');
@@ -47,24 +36,9 @@ export function stripPreviewInstrumentation(root: ParentNode): void {
   }
 }
 
-// Markers are comments: invisible to layout, to selectors and to animation, so
-// they can be taken out and put back without the page noticing. Done in one
-// pass after the content is settled, from a copy of the new rendering that
-// still has them, so the editor's paths point at what is on the page now.
 export function syncAnchors(liveRoot: ParentNode, serverRoot: ParentNode): void {
   stripAnchors(liveRoot);
 
-  // Whitespace is not content, and is never matched.
-  //
-  // It used to be: any text node stood for any other. Two renderings of the
-  // same page hardly ever have the same number of blank text nodes — the diff
-  // above keeps whichever ones it can — so one server blank could be matched
-  // against a live blank on the far side of an element, and the cursor came out
-  // PAST that element. Every anchor after it then landed a node too late, and
-  // when the cursor ran off the end they were appended to the parent instead:
-  // a closing marker after the very element it was supposed to close, and a
-  // region that swallowed its next sibling whole. On the docs footer that made
-  // a clicked line report the comment above it.
   const blank = (node: Node): boolean => (asText(node) ? node.data.trim() === '' : false);
   const sameKind = (left: Node, right: Node): boolean => {
     if (left.nodeType !== right.nodeType) {
@@ -108,10 +82,6 @@ export function syncAnchors(liveRoot: ParentNode, serverRoot: ParentNode): void 
   walk(liveRoot, serverRoot, 0);
 }
 
-// Every stamp in the live document goes, wherever it was — before <html>, in
-// <head>, in the body — and the new rendering's stamps, from anywhere in it,
-// are appended to the document itself. A comment is a legal child of a
-// document, and no selector, layout or script counts it.
 export function syncStamps(liveDocument: Document, serverDocument: Document): void {
   const gone: Comment[] = [];
   const found: string[] = [];
@@ -139,4 +109,15 @@ export function syncStamps(liveDocument: Document, serverDocument: Document): vo
   for (const data of found) {
     liveDocument.appendChild(liveDocument.createComment(data));
   }
+}
+
+export function dismissErrorOverlay(body: HTMLElement): boolean {
+  let removed = false;
+  for (const child of Array.from(body.children)) {
+    if (child.localName === 'vite-error-overlay') {
+      child.remove();
+      removed = true;
+    }
+  }
+  return removed;
 }

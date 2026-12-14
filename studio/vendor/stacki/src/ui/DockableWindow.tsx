@@ -6,7 +6,9 @@ import { useWindowRectangle } from './useWindowRectangle';
 import { WindowResizeHandles } from './WindowResizeHandles';
 import type { WindowSize } from './windowGeometry';
 import './popup.css';
+import './panelHeader.css';
 import './dockableWindow.css';
+import { useTranslate } from '../lib/i18n/useTranslate';
 
 export type WindowMode = 'docked' | 'floating';
 interface DockableWindowProps {
@@ -14,22 +16,24 @@ interface DockableWindowProps {
   readonly onModeChange: (mode: WindowMode) => void;
   readonly label: string;
   readonly header: ReactNode;
+  readonly trailing?: ReactNode;
   readonly children: ReactNode;
   readonly minimumSize: WindowSize;
   readonly storageKey?: string;
+  readonly initialSize?: WindowSize;
   readonly hidden?: boolean;
+  readonly dockToggle?: 'header' | 'none';
   readonly className?: string;
 }
 
-// The dock is owned by the caller, so the same frame can later wrap either sidebar.
-// Keep one DOM tree through mode changes: editors retain focus, drafts and scroll position.
 export default function DockableWindow(props: DockableWindowProps) {
-  const windowState = useWindowRectangle(props.minimumSize, props.storageKey);
+  const translate = useTranslate();
+  const windowState = useWindowRectangle(props.minimumSize, props.storageKey, props.initialSize);
   const { rectangle } = windowState;
   const floating = props.mode === 'floating';
   const surface = useRef<HTMLDivElement>(null);
   const scope = usePopupScope(surface, { active: floating, role: 'dialog', anchor: undefined });
-  const action = floating ? 'Dock window' : 'Undock window';
+  const action = translate(floating ? 'ui.dockableWindow.dock' : 'ui.dockableWindow.undock');
   return (
     <div
       ref={surface}
@@ -53,19 +57,22 @@ export default function DockableWindow(props: DockableWindowProps) {
         <div
           className="dockable-window-header"
           tabIndex={floating ? 0 : undefined}
-          aria-label={floating ? 'Move window with arrow keys' : undefined}
+          aria-label={floating ? translate('ui.dockableWindow.moveHint') : undefined}
           onPointerDown={floating ? (event) => windowState.start(event) : undefined}
           onKeyDown={floating ? (event) => windowState.onKeyDown(event) : undefined}
         >
           {props.header}
-          <button
-            className="ghost dockable-window-toggle"
-            title={action}
-            aria-label={action}
-            onClick={() => props.onModeChange(floating ? 'docked' : 'floating')}
-          >
-            {floating ? <MaximizeIcon size={14} /> : <MinimizeIcon size={14} />}
-          </button>
+          {(props.dockToggle ?? 'header') === 'header' && (
+            <button
+              className="ghost dockable-window-toggle"
+              data-tooltip={action}
+              aria-label={action}
+              onClick={() => props.onModeChange(floating ? 'docked' : 'floating')}
+            >
+              {floating ? <MaximizeIcon size={14} /> : <MinimizeIcon size={14} />}
+            </button>
+          )}
+          {props.trailing}
         </div>
         <div className="dockable-window-body">{props.children}</div>
         {floating && <WindowResizeHandles windowState={windowState} />}

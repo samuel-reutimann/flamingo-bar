@@ -1,3 +1,4 @@
+import { useTranslate } from '../../lib/i18n/useTranslate';
 import { PropValuePolicyContext } from './propValuePolicy';
 import type { PropValues } from './propRules';
 import { isFragmentNode } from '../../editor/liveClasses';
@@ -21,6 +22,8 @@ import {
   TextPanel,
 } from './SourcePanels';
 import { useElementProps, type ElementState } from './elementState';
+import { TemplateCodePanel } from './TemplateCodePanel';
+import { FunctionCodePanel } from './FunctionCodePanel';
 import { isTextConnection } from './TextConnectField';
 import { ElementContent, ElementLooseText, ElementSchemaFields, ElementExtraFields, ElementSettingsHeader, ElementSettings } from './ElementFields';
 
@@ -29,12 +32,14 @@ export { type PropsPanelProps } from './propsPanelTypes';
 export { BindField } from './propBindings';
 
 export default function PropsPanel(props: PropsPanelProps) {
-  // Held union values survive selections of text, loops, and other special nodes.
   const stashRef = useRef(new Map<string, PropValues>());
   return <PropValuePolicyContext.Provider value={props.valuePolicy ?? 'instance'}>{renderPropsPanel(props, stashRef)}</PropValuePolicyContext.Provider>;
 }
 function renderPropsPanel(props: PropsPanelProps, stashRef: React.MutableRefObject<Map<string, PropValues>>) {
   const { node } = props;
+  if (props.templateCode !== undefined) {
+    return <TemplateCodePanel selection={props.templateCode} onOpenCodePanel={props.onOpenCodePanel} />;
+  }
   if (!node) {
     return <EmptyPanel {...props} />;
   }
@@ -42,8 +47,6 @@ function renderPropsPanel(props: PropsPanelProps, stashRef: React.MutableRefObje
     case 'frontmatter':
       return <FrontmatterPanel {...props} node={node} />;
     case 'expr':
-      // `{label}` in the markup is a text connected to data, and keeps the Text
-      // panel it had as words, where it can be disconnected; other code is code.
       return props.onSetTextPieces !== undefined && isTextConnection(node.value, props.bindContext || props.loopContext) ? (
         <TextPanel {...props} node={{ kind: 'expr', id: node.id, value: node.value }} />
       ) : (
@@ -53,6 +56,8 @@ function renderPropsPanel(props: PropsPanelProps, stashRef: React.MutableRefObje
       return <RawLinePanel {...props} node={node} />;
     case 'map':
       return <MapPanel {...props} node={node} />;
+    case 'function':
+      return <FunctionCodePanel node={node} onOpenCodePanel={props.onOpenCodePanel} />;
     case 'cond':
       return <CondPanel {...props} node={node} />;
     case 'branch':
@@ -62,7 +67,6 @@ function renderPropsPanel(props: PropsPanelProps, stashRef: React.MutableRefObje
     case 'raw':
       return <RawPanel {...props} node={node} />;
     case 'text':
-      // The node's own kind, restated: a value node's type spans every value kind.
       return <TextPanel {...props} node={{ kind: 'text', id: node.id, value: node.value }} />;
     case 'element':
     case 'component':
@@ -74,21 +78,36 @@ function renderPropsPanel(props: PropsPanelProps, stashRef: React.MutableRefObje
     }
   }
 }
+export function InstancePropFields(props: Omit<PropsPanelProps, 'node'> & { readonly node: ElementPropsPanelProps['node'] }) {
+  const stashRef = useRef(new Map<string, PropValues>());
+  return (
+    <PropValuePolicyContext.Provider value={props.valuePolicy ?? 'instance'}>
+      <InstancePropFieldsView {...props} dataContext={panelDataContext(props)} stashRef={stashRef} />
+    </PropValuePolicyContext.Provider>
+  );
+}
+function InstancePropFieldsView(props: ElementPropsPanelProps) {
+  const state = useElementProps(props);
+  return (
+    <SoundHere>
+      <div className="panel-section" ref={state.rootRef}>
+        <div className="panel-body" style={{ padding: 0 }}>
+          <ElementSchemaFields state={state} />
+          <ElementExtraFields state={state} />
+        </div>
+      </div>
+    </SoundHere>
+  );
+}
 function ElementPropsPanel(props: ElementPropsPanelProps) {
   const state = useElementProps(props);
   return <ElementPanelView state={state} />;
 }
 function ElementPanelView({ state }: { readonly state: ElementState }) {
+  const translate = useTranslate();
   const { node, isLayout, currentLayoutName, schema, allowAttrs, extraProps, showContentField, rootRef } = state;
 
   return (
-    // Every button in the panel taps, and every dropdown under it sounds its
-    // highlight — the same two the style panel makes, wired the same way. The
-    // click handler sits here rather than on each button because a popover
-    // portals to <body> and React still sends its events up the tree that
-    // rendered it; SoundHere is what carries the same fact to the menus, which
-    // cannot be reached by a DOM ancestor at all. Silent unless the setting is
-    // on.
     <SoundHere>
       <div
         className="panel-section grow"
@@ -115,25 +134,17 @@ function ElementPanelView({ state }: { readonly state: ElementState }) {
           {isLayout && <span className="badge">layout</span>}
         </div>
         <div className="panel-body" style={{ padding: 0 }}>
-          {/* A slot isn't a tag choice — it's where the caller's content plugs
-            in. Renaming it would silently turn it into an empty element. */}
+          {}
 
           <ElementContent state={state} />
           <ElementLooseText state={state} />
           <ElementSchemaFields state={state} />
           <ElementExtraFields state={state} />
-          {/* Class, attributes, the comment and slot are the same four fields on
-            every node, and they're the ones you reach for least — folded away
-            behind one heading so a component's own props are what the panel
-            opens on. Shut by default; the choice sticks while the app is up. */}
+          {}
           <ElementSettingsHeader state={state} />
           <ElementSettings state={state} />
           {!isLayout && !allowAttrs && schema.length === 0 && extraProps.length === 0 && !showContentField && (
-            <div className="props-empty">
-              {node.kind === 'element'
-                ? 'This HTML element has no attributes set.'
-                : 'This component declares no props (add an interface Props or ' + 'an Astro.props destructure to expose some).'}
-            </div>
+            <div className="props-empty">{node.kind === 'element' ? translate('props.panel.noAttributes') : translate('props.panel.noProps')}</div>
           )}
         </div>
       </div>

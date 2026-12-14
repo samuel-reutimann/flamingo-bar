@@ -1,20 +1,5 @@
-// Whether outside data can reach code that inserts HTML or sets classes. Data
-// moves between files only through imports, so the two sites are linked when
-// some project file's imports lead to both — the same file, a component that
-// imports the fetching module and the inserting one, or a chain of those. Two
-// components' inline scripts that import nothing in common share no data.
-//
-// Imports are resolved the way Astro resolves them: relative paths, and the
-// `@/` and `~/` aliases for src/. An import that cannot be resolved to a
-// project file and is not a package is assumed to reach every file, which can
-// only link more sites, never fewer.
 import * as path from 'node:path';
 import { assert } from '../../shared/core/assert';
-
-export const FLOW_LIMITS = {
-  /** Runnable files traced; one walk per file keeps this quadratic, so it is modest. */
-  filesMax: 3_000,
-} as const satisfies Record<string, number>;
 
 export interface FlowText {
   readonly rel: string;
@@ -25,7 +10,6 @@ const IMPORT = /^\s*import\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"](
 const CODE_EXTENSIONS = new Set(['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'tsx', 'jsx', 'astro', 'vue', 'svelte', 'mdx']);
 const EXTENSIONS = ['', '.ts', '.js', '.mjs', '.cjs', '.tsx', '.jsx', '.mts', '.cts', '.astro', '.vue', '.svelte', '.mdx', '/index.ts', '/index.js'];
 
-/** A site of `from` and a site of `to` that some file's imports both lead to, if any. */
 export function linkedSites(
   texts: readonly FlowText[],
   from: readonly string[],
@@ -34,17 +18,18 @@ export function linkedSites(
   if (from.length === 0 || to.length === 0) {
     return undefined;
   }
-  // Past the bound the walk would be quadratic; assume the sites are linked.
-  if (texts.length > FLOW_LIMITS.filesMax) {
-    return { from: from[0] ?? '', to: to[0] ?? '' };
-  }
   const graph = importGraph(texts);
-  const fromSet = new Set(from);
-  const toSet = new Set(to);
+  const importers = importersOf(graph);
+  const everything = [...graph].filter(([, targets]) => targets === 'everything').map(([rel]) => rel);
+  const unknown = reachers(everything, importers);
+  const sources = reachers(from, importers);
+  const targets = reachers(to, importers);
   for (const text of texts) {
-    const reached = reach(text.rel, graph);
-    const source = reached === 'everything' ? from[0] : [...reached].find((rel) => fromSet.has(rel));
-    const target = reached === 'everything' ? to[0] : [...reached].find((rel) => toSet.has(rel));
+    if (unknown.has(text.rel)) {
+      return { from: from[0] ?? '', to: to[0] ?? '' };
+    }
+    const source = sources.get(text.rel);
+    const target = targets.get(text.rel);
     if (source !== undefined) {
       if (target !== undefined) {
         return { from: source, to: target };
@@ -54,7 +39,6 @@ export function linkedSites(
   return undefined;
 }
 
-/** Each file's resolved imports, or 'everything' when one could not be resolved. */
 type ImportGraph = ReadonlyMap<string, readonly string[] | 'everything'>;
 
 function importGraph(texts: readonly FlowText[]): ImportGraph {
@@ -90,11 +74,8 @@ function resolveImport(from: string, specifier: string, files: ReadonlySet<strin
   } else if (specifier.startsWith('/')) {
     base = specifier.slice(1);
   } else {
-    // A bare name is a package or an Astro module (`astro:content`); packages
-    // are searched separately, and they cannot import the site's files.
     return 'package';
   }
-  // `?url`, `?raw` and `?inline` imports are a URL or text, never code.
   if (/\?(?:url|raw|inline)\b/.test(base)) {
     return 'package';
   }
@@ -104,8 +85,6 @@ function resolveImport(from: string, specifier: string, files: ReadonlySet<strin
       return clean + extension;
     }
   }
-  // A file with an extension that is not code (an image, video, font, style
-  // or data file) carries no code to follow.
   const extension = /\.([A-Za-z0-9]+)$/.exec(path.posix.basename(clean))?.[1]?.toLowerCase();
   if (extension !== undefined && !CODE_EXTENSIONS.has(extension)) {
     return 'package';
@@ -113,23 +92,36 @@ function resolveImport(from: string, specifier: string, files: ReadonlySet<strin
   return undefined;
 }
 
-function reach(start: string, graph: ImportGraph): ReadonlySet<string> | 'everything' {
-  const seen = new Set<string>([start]);
-  const queue = [start];
-  while (queue.length > 0) {
-    const next = queue.pop();
-    assert(next !== undefined, 'reach: the queue was not empty');
-    assert(seen.size <= FLOW_LIMITS.filesMax, 'reach: a walk visits each file once');
-    const targets = graph.get(next) ?? [];
-    if (targets === 'everything') {
-      return 'everything';
-    }
-    for (const target of targets) {
-      if (!seen.has(target)) {
-        seen.add(target);
-        queue.push(target);
+function importersOf(graph: ImportGraph): ReadonlyMap<string, readonly string[]> {
+  const importers = new Map<string, string[]>();
+  for (const [rel, targets] of graph) {
+    for (const target of targets === 'everything' ? [] : targets) {
+      const known = importers.get(target);
+      if (known === undefined) {
+        importers.set(target, [rel]);
+      } else {
+        known.push(rel);
       }
     }
   }
-  return seen;
+  return importers;
+}
+
+function reachers(sites: readonly string[], importers: ReadonlyMap<string, readonly string[]>): ReadonlyMap<string, string> {
+  const found = new Map<string, string>(sites.map((site) => [site, site]));
+  const queue = [...found.keys()];
+  for (let index = 0; index < queue.length; index += 1) {
+    const next = queue[index];
+    assert(next !== undefined, 'reachers: a queued file exists');
+    const site = found.get(next);
+    assert(site !== undefined, 'reachers: a queued file leads to a site');
+    for (const importer of importers.get(next) ?? []) {
+      if (!found.has(importer)) {
+        found.set(importer, site);
+        queue.push(importer);
+      }
+    }
+  }
+  assert(found.size === queue.length, 'reachers: a walk visits each file once');
+  return found;
 }

@@ -1,16 +1,6 @@
-// Sanity rich text (Portable Text) to and from the HTML Stacki's rich text field
-// edits, so a CMS's rich text uses the same editor as a project's.
-//
-//   Blocks   a paragraph, heading or quote is one block with its style; a list
-//            item is a block with `listItem` (bullet or number) and `level`.
-//   Marks    bold, italic, underline, strike and code are decorators; a link is
-//            an annotation, a `markDefs` entry the text's marks point at.
-//
-// Anything else a rich text holds — an image or a custom block between the
-// paragraphs — has no HTML here, so it is kept, after the edited blocks, rather
-// than dropped when the text is saved.
 
 import { assert } from '../../../shared/core/assert';
+import { PLATFORM_LIMITS } from '../../../shared/core/limits';
 import { remoteList, remoteObject, type RemoteValue } from '../../../shared/properties/cmsRemoteSchema';
 
 type Fields = { readonly [key: string]: RemoteValue };
@@ -33,40 +23,48 @@ const DECORATOR_HTML: Readonly<Record<string, string>> = {
   code: 'code',
 };
 const BLOCK_STYLES = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote'];
-// Blocks one rich text may hold, and elements read from one edit.
-const BLOCKS_MAX = 2000;
-const NODES_MAX = 50_000;
 
-/** Portable Text as HTML; list items are gathered into their lists. */
 export function portableTextHTML(value: RemoteValue | undefined): string {
   const blocks = (remoteList(value) ?? []).flatMap((item) => {
     const block = remoteObject(item);
     return block?.['_type'] === 'block' ? [block] : [];
   });
-  assert(blocks.length <= BLOCKS_MAX, 'Rich text stays within its block bound');
   let html = '';
-  let list: string | undefined;
+  const open: ('ul' | 'ol')[] = [];
+  const closeTo = (depth: number) => {
+    while (open.length > depth) {
+      html += `</li></${open.pop()}>`;
+    }
+  };
   for (const block of blocks) {
     const item = block['listItem'];
     const tag = item === 'number' ? 'ol' : item === 'bullet' ? 'ul' : undefined;
-    if (list !== tag) {
-      html += list ? `</${list}>` : '';
-      html += tag ? `<${tag}>` : '';
-      list = tag;
-    }
     const inner = spansHTML(block);
-    if (tag) {
-      html += `<li>${inner}</li>`;
-    } else {
+    if (tag === undefined) {
+      closeTo(0);
       const style = typeof block['style'] === 'string' ? block['style'] : 'normal';
       const element = BLOCK_STYLES.includes(style) ? style : 'p';
       html += `<${element}>${inner}</${element}>`;
+      continue;
     }
+    const level = typeof block['level'] === 'number' ? Math.trunc(block['level']) : 1;
+    const depth = Math.min(Math.max(level, 1), open.length + 1);
+    closeTo(depth);
+    if (open.length === depth && open[depth - 1] !== tag) {
+      closeTo(depth - 1);
+    }
+    if (open.length === depth) {
+      html += '</li>';
+    } else {
+      open.push(tag);
+      html += `<${tag}>`;
+    }
+    html += `<li>${inner}`;
   }
-  return html + (list ? `</${list}>` : '');
+  closeTo(0);
+  return html;
 }
 
-/** HTML from the rich text field back to Portable Text, keeping non-text members. */
 export function htmlPortableText(
   html: string,
   previous: RemoteValue | undefined,
@@ -78,7 +76,7 @@ export function htmlPortableText(
   let nodes = 0;
   const tick = () => {
     nodes += 1;
-    assert(nodes <= NODES_MAX, 'Rich text stays within its node bound');
+    assert(nodes <= PLATFORM_LIMITS.arrayLengthMax, 'Rich text stays within what a list holds');
   };
   let loose: Node[] = [];
   const flush = () => {
@@ -89,24 +87,71 @@ export function htmlPortableText(
   };
   for (const node of Array.from(template.content.childNodes)) {
     const tag = isElement(node) ? node.localName : undefined;
-    if (tag === 'ul' || tag === 'ol') {
+    if (isElement(node) && (tag === 'ul' || tag === 'ol')) {
       flush();
-      for (const item of Array.from(node.childNodes)) {
-        const listItem = tag === 'ol' ? 'number' : 'bullet';
-        blocks.push(blockOf(Array.from(item.childNodes), { style: 'normal', listItem }, { ...context, tick }));
-      }
-    } else if (tag !== undefined && ['p', 'div', ...BLOCK_STYLES].includes(tag)) {
+      blocks.push(...listBlocks(node, { ...context, tick }));
+    } else if (tag !== undefined && ['p', 'div', 'pre', ...BLOCK_STYLES].includes(tag)) {
       flush();
       const style = BLOCK_STYLES.includes(tag) ? tag : 'normal';
-      blocks.push(blockOf(Array.from(node.childNodes), { style }, { ...context, tick }));
+      blocks.push(...styledBlocks(Array.from(node.childNodes), style, { ...context, tick }));
     } else {
       loose.push(node);
     }
   }
   flush();
   const kept = (remoteList(previous) ?? []).filter((item) => remoteObject(item)?.['_type'] !== 'block');
-  assert(blocks.length <= BLOCKS_MAX, 'An edit stays within the block bound');
   return [...blocks, ...kept];
+}
+
+function listBlocks(list: Element, reading: Reading): RemoteValue[] {
+  const blocks: RemoteValue[] = [];
+  const entries = (of: Element, level: number) => Array.from(of.childNodes, (node) => ({ node, level, listItem: of.localName === 'ol' ? 'number' : 'bullet' }));
+  const queue = entries(list, 1);
+  while (queue.length > 0) {
+    const next = queue.shift();
+    assert(next !== undefined, 'A queued list entry exists');
+    reading.tick();
+    const { node, level, listItem } = next;
+    if (!isElement(node) && (node.textContent ?? '').trim() === '') {
+      continue;
+    }
+    const children = isElement(node) ? Array.from(node.childNodes) : [node];
+    const own = children.filter((child) => !isList(child));
+    blocks.push(blockOf(inLines(own, reading), { style: 'normal', listItem, level }, reading));
+    queue.unshift(...children.filter(isList).flatMap((nested) => entries(nested, level + 1)));
+  }
+  return blocks;
+}
+
+function styledBlocks(nodes: readonly Node[], style: string, reading: Reading): RemoteValue[] {
+  if (!nodes.some((node) => isParagraph(node) || isList(node))) {
+    return [blockOf(nodes, { style }, reading)];
+  }
+  return nodes.flatMap((node): RemoteValue[] => {
+    if (isList(node)) {
+      return listBlocks(node, reading);
+    }
+    const words = isParagraph(node) ? Array.from(node.childNodes) : [node];
+    return (node.textContent ?? '').trim() === '' ? [] : [blockOf(words, { style }, reading)];
+  });
+}
+
+function inLines(nodes: readonly Node[], reading: Reading): readonly Node[] {
+  return nodes.flatMap((node, index): Node[] => {
+    if (!isParagraph(node)) {
+      return [node];
+    }
+    const before = index > 0 && (nodes[index - 1]?.textContent ?? '').trim() !== '';
+    return [...(before ? [reading.document.createElement('br')] : []), ...Array.from(node.childNodes)];
+  });
+}
+
+function isList(node: Node): node is Element {
+  return isElement(node) && (node.localName === 'ul' || node.localName === 'ol');
+}
+
+function isParagraph(node: Node): node is Element {
+  return isElement(node) && node.localName === 'p';
 }
 
 function spansHTML(block: Fields): string {
@@ -141,21 +186,22 @@ function spansHTML(block: Fields): string {
 interface Reading {
   readonly document: Document;
   readonly key: () => string;
-  /** Counts one node read against the edit's node limit. */
   readonly tick: () => void;
 }
 
-// Sanity's name for a block's annotation definitions (links), written as it spells it.
 const MARK_DEFINITIONS = 'markDefs';
 
-function blockOf(nodes: readonly Node[], shape: { readonly style: string; readonly listItem?: string }, reading: Reading): RemoteValue {
+function blockOf(
+  nodes: readonly Node[],
+  shape: { readonly style: string; readonly listItem?: string; readonly level?: number },
+  reading: Reading,
+): RemoteValue {
   const children: Fields[] = [];
   const definitions: Fields[] = [];
   const queue: { readonly node: Node; readonly marks: readonly string[] }[] = nodes.map((node) => ({
     node,
     marks: [],
   }));
-  // Depth first, in document order: each node's children go to the front.
   while (queue.length > 0) {
     const next = queue.shift();
     reading.tick();
@@ -178,13 +224,12 @@ function blockOf(nodes: readonly Node[], shape: { readonly style: string; readon
     _type: 'block',
     _key: reading.key(),
     style: shape.style,
-    ...(shape.listItem === undefined ? {} : { listItem: shape.listItem, level: 1 }),
+    ...(shape.listItem === undefined ? {} : { listItem: shape.listItem, level: shape.level ?? 1 }),
     [MARK_DEFINITIONS]: definitions,
     children: children.length > 0 ? children : [span('', [], reading)],
   };
 }
 
-// An element's own mark: a decorator by tag, or a link annotation it defines.
 function markOf(element: Element, definitions: Fields[], reading: Reading): string | undefined {
   const decorator = DECORATOR_TAGS[element.localName];
   if (decorator !== undefined) {
@@ -207,7 +252,6 @@ function escapeHTML(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-// By node type rather than `instanceof`, which fails across documents and windows.
 function isElement(node: Node): node is Element {
   return node.nodeType === node.ELEMENT_NODE;
 }

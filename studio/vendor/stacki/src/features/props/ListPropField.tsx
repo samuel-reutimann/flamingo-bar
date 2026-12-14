@@ -1,14 +1,3 @@
-// A component prop that holds one of its list's settings, as a page sets it:
-// `<SectionCampusPastors filters={{"filterFor": "ALL", "fields": […]}} />`.
-// The component reads the prop into its loop (listProps.ts finds which), so
-// the page edits it with the loop's own Filters or Sort editor over that
-// collection's fields, as a builder's component instance offers its linked
-// collection list settings. Until the page sets one, the component's default
-// shows; the first change writes the page's own and turns the label blue,
-// whose Reset goes back.
-//
-// Show and Skip are numbers and use the number field every prop has; a value
-// the editors cannot show (code naming a variable, say) keeps the code field.
 
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
@@ -27,14 +16,11 @@ import { settingIcon } from './LoopBinding';
 import type { ValueChange } from './bindingTypes';
 import './loopSettings.css';
 
-/** The settings editor for a list prop, or undefined when the value is one it cannot show. */
 export function ListPropField(props: {
-  /** The prop's name, labelled as every prop on an instance is. */
   readonly name: string;
   readonly listProp: ListProp;
   readonly value: Attr | undefined;
   readonly projectPath: string | undefined;
-  /** The field to show instead when the value is code the editor cannot read. */
   readonly fallback: ReactNode;
   readonly onChange: ValueChange;
 }) {
@@ -46,7 +32,6 @@ export function ListPropField(props: {
     () => queryOf(listProp, own ?? listProp.defaultCode, (path: string): LoopFieldKind | undefined => fieldNamed(fields, path)?.kind),
     [listProp, own, fields],
   );
-  // Anything set some other way (a string, a bare attribute) is not a list setting.
   const foreign = value !== undefined && value.type !== 'expr';
   if (foreign || query === undefined) {
     return props.fallback;
@@ -56,8 +41,6 @@ export function ListPropField(props: {
       listProp.setting === 'filter' ? filterValueText(next) : listProp.setting === 'curated' ? curatedText(next.selection ?? []) : sortValueText(next.sorts);
     props.onChange({ type: 'expr', value: text }, true);
   };
-  // Set on this page, the label turns blue and resets from a click, as any
-  // set field's label does; unset, the component's default shows.
   const label = (
     <ResetLabel
       label={
@@ -77,14 +60,12 @@ export function ListPropField(props: {
       )}
       {listProp.setting === 'sort' && <SortSection query={query} fields={fields} randomOrder="unavailable" label={label} onChange={write} />}
       {listProp.setting === 'curated' && (
-        // A builder's export and Stacki's listItems helper both match picks by `data._id`, else the entry id.
         <ItemsSection query={query} catalog={catalog} projectPath={props.projectPath} ids="export" label={label} onChange={write} />
       )}
     </div>
   );
 }
 
-// The query a filter or sort value states, over the list's collection.
 function queryOf(listProp: ListProp, text: string, kind: (path: string) => LoopFieldKind | undefined): LoopQuery | undefined {
   assert(listProp.setting === 'filter' || listProp.setting === 'sort' || listProp.setting === 'curated', 'Only filters, sorts and picks are edited as lists');
   const base = emptyQuery(listProp.source);

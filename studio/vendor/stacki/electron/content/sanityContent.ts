@@ -1,26 +1,11 @@
-// A connected Sanity dataset, as the CMS panel reads and writes it.
-//
-//   Collections  the document types in the dataset, with a count each. Sanity
-//                does not serve a project's schema over its API (a schema lives
-//                in the Studio's code), so types are read from the documents.
-//   Documents    the newest of one type. Read raw, so a draft and its published
-//                document are told apart: a draft alone is "draft", both is
-//                "changed", the published alone is "published".
-//   Fields       one document's fields, the draft's where there is one, typed
-//                by the site's schema code (sanitySchema.ts, sanityFields.ts),
-//                with the addresses of the images and files they point at.
-//   Writes       Sanity's own "edit" action, which creates the draft from the
-//                published document when there is none and sets or removes one
-//                field. Nothing is published (docs/contracts.md, "CMS
-//                connections"). Uploads store an asset; a write then points at it.
 
 import { assert } from '../../shared/core/assert';
+import { PLATFORM_LIMITS } from '../../shared/core/limits';
 import { isRank } from './sanityRank';
 import { assetRefs, documentFields } from './sanityFields';
 import type { SanityDocumentSchema, SanityPreview } from './sanitySchema';
 import { mediaProjection, previewOf, previewProjection } from './sanityPreview';
 import {
-  CMS_REMOTE_LIMITS,
   REMOTE_TEMPLATE_ID,
   remoteCell,
   type RemoteCell,
@@ -43,16 +28,16 @@ export interface SanityDataset {
   readonly token: string;
 }
 
-// A type a person made: a valid name, not one of Sanity's own (also excluded by
-// the query; checked here too, so a change there cannot list them).
+const SANITY_PAGE_ROWS = 1000;
+const SANITY_COUNT_BATCH = 100;
+
 function userType(name: string): boolean {
-  if (!/^[A-Za-z_][\w.-]{0,127}$/.test(name)) {
+  if (!/^[A-Za-z_][\w.-]*$/.test(name)) {
     return false;
   }
   return !name.startsWith('sanity.') && !name.startsWith('system.');
 }
 
-// Documents Sanity keeps for itself: system types, and ids in the `_.` namespace.
 const USER_DOCUMENTS = '!(_id in path("_.**")) && !(_type match "sanity.*") && !(_type match "system.*")';
 
 export async function sanityCollections(target: SanityDataset): Promise<RemoteCollection[]> {
@@ -60,22 +45,44 @@ export async function sanityCollections(target: SanityDataset): Promise<RemoteCo
   if (!Array.isArray(types)) {
     throw new Error('Sanity returned an unexpected type list.');
   }
-  const names = types
-    .filter((name): name is string => typeof name === 'string' && userType(name))
-    .slice(0, CMS_REMOTE_LIMITS.collectionsMax)
-    .sort((left, right) => left.localeCompare(right));
+  const names = types.filter((name): name is string => typeof name === 'string' && userType(name)).sort((left, right) => left.localeCompare(right));
   if (names.length === 0) {
     return [];
   }
-  // One request for every count: {"c0": count(*[_type == $t0 …]), …}.
-  const params = Object.fromEntries(names.map((name, index) => [`t${index}`, name]));
-  const counts = names.map((_name, index) => `"c${index}": count(*[_type == $t${index} && ${USER_DOCUMENTS}])`).join(', ');
-  const result = await sanityQuery(target, `{${counts}}`, params, 'published');
-  return names.map((name, index) => ({
-    name,
-    count: countOf(result, `c${index}`),
-    icon: undefined,
-  }));
+  const counted: RemoteCollection[] = [];
+  for (let start = 0; start < names.length; start += SANITY_COUNT_BATCH) {
+    const batch = names.slice(start, start + SANITY_COUNT_BATCH);
+    const params = Object.fromEntries(batch.map((name, index) => [`t${index}`, name]));
+    const counts = batch.map((_name, index) => `"c${index}": count(*[_type == $t${index} && ${USER_DOCUMENTS}])`).join(', ');
+    const result = await sanityQuery(target, `{${counts}}`, params, 'published');
+    for (const [index, name] of batch.entries()) {
+      counted.push({ name, count: countOf(result, `c${index}`), icon: undefined });
+    }
+  }
+  assert(counted.length === names.length, 'Every type is counted');
+  return counted;
+}
+
+async function sanityEveryRow(
+  target: SanityDataset,
+  asked: { readonly params: Readonly<Record<string, string | readonly string[]>>; readonly perspective: 'raw' | 'published' },
+  select: (slice: string) => string,
+): Promise<unknown[]> {
+  const { params, perspective } = asked;
+  const out: unknown[] = [];
+  for (let start = 0; start < PLATFORM_LIMITS.arrayLengthMax; start += SANITY_PAGE_ROWS) {
+    const rows = await sanityQuery(target, select('[$from...$to]'), { ...params, from: start, to: start + SANITY_PAGE_ROWS }, perspective);
+    if (!Array.isArray(rows)) {
+      throw new Error('Sanity returned an unexpected document list.');
+    }
+    for (const row of rows) {
+      out.push(row);
+    }
+    if (rows.length < SANITY_PAGE_ROWS) {
+      break;
+    }
+  }
+  return out;
 }
 
 export async function sanityDocuments(
@@ -84,19 +91,13 @@ export async function sanityDocuments(
   preview?: SanityPreview,
   columns: readonly string[] = [],
 ): Promise<RemoteDocumentList> {
-  const rows = await sanityQuery(
+  const rows = await sanityEveryRow(
     target,
-    `*[_type == $type && ${USER_DOCUMENTS}] | order(_updatedAt desc) [0...$limit]` +
-      `{_id, _updatedAt, orderRank, ${previewProjection(preview)}${cellsProjection(columns)}}`,
-    { type, limit: CMS_REMOTE_LIMITS.documentsMax * 2 },
-    'raw',
+    { params: { type }, perspective: 'raw' },
+    (slice) =>
+      `*[_type == $type && ${USER_DOCUMENTS}] | order(_updatedAt desc, _id) ${slice}{_id, _updatedAt, orderRank, ${previewProjection(preview)}${cellsProjection(columns)}}`,
   );
-  if (!Array.isArray(rows)) {
-    throw new Error('Sanity returned an unexpected document list.');
-  }
   const summaries = summarise(rows, columns);
-  // Ordered where every document carries a rank (the orderable plugin's list);
-  // otherwise newest first, as the query returned them.
   const orderable = summaries.length > 0 && summaries.every((entry) => entry.rank !== undefined);
   const ordered = orderable ? [...summaries].sort((left, right) => ((left.rank ?? '') < (right.rank ?? '') ? -1 : 1)) : summaries;
   return { orderable, documents: ordered.map(({ rank: _rank, ...summary }) => summary) };
@@ -134,7 +135,6 @@ export async function sanityDocument(target: SanityDataset, id: string, schemaOf
   };
 }
 
-/** A type's fields with no values: what a new document is edited as before it is created. */
 export function sanityTemplate(type: string, schemaOf: (type: string) => SanityDocumentSchema | undefined): RemoteDocument {
   const schema = schemaOf(type);
   const fields = documentFields({ _type: type }, schema);
@@ -155,28 +155,27 @@ export function sanityTemplate(type: string, schemaOf: (type: string) => SanityD
   };
 }
 
-// The tabs a document's schema splits its fields into, when it names any.
 function fieldGroupsOf(schema: SanityDocumentSchema | undefined): Pick<RemoteDocument, 'fieldGroups'> {
   return schema?.fieldGroups === undefined ? {} : { fieldGroups: schema.fieldGroups };
 }
 
-// The stored files behind asset references: their addresses and file names.
 async function sanityAssets(target: SanityDataset, ids: readonly string[]): Promise<RemoteAsset[]> {
-  const bounded = ids.slice(0, CMS_REMOTE_LIMITS.assetsMax);
-  const rows = await sanityQuery(target, '*[_id in $ids]{_id, url, originalFilename}', { ids: bounded }, 'raw');
+  const wanted = [...new Set(ids)];
   const out: RemoteAsset[] = [];
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const id = idOf(row);
-    const url = stringAt(row, 'url');
-    if (id !== undefined && url !== undefined && url.startsWith('https://')) {
-      out.push({ id, url, filename: stringAt(row, 'originalFilename') ?? id });
+  for (let start = 0; start < wanted.length; start += SANITY_PAGE_ROWS) {
+    const rows = await sanityQuery(target, '*[_id in $ids]{_id, url, originalFilename}', { ids: wanted.slice(start, start + SANITY_PAGE_ROWS) }, 'raw');
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const id = idOf(row);
+      const url = stringAt(row, 'url');
+      if (id !== undefined && url !== undefined && url.startsWith('https://')) {
+        out.push({ id, url, filename: stringAt(row, 'originalFilename') ?? id });
+      }
     }
   }
-  assert(out.length <= bounded.length, 'Each asset is found at most once');
+  assert(out.length <= wanted.length, 'Each asset is found at most once');
   return out;
 }
 
-/** Sets one field on the document's draft, or removes it; the draft is made when needed. */
 export async function sanityWriteDraft(target: SanityDataset, write: RemoteWrite): Promise<void> {
   assert(!write.id.startsWith('drafts.'), 'A write names the published id');
   assert(!write.field.startsWith('_'), 'A write never touches system keys');
@@ -190,7 +189,6 @@ export async function sanityWriteDraft(target: SanityDataset, write: RemoteWrite
   await sanityRequest(target, `actions/${target.dataset}`, { actions: [action] });
 }
 
-/** Published documents of these types, to pick one for a reference. */
 export async function sanityReferenceOptions(
   target: SanityDataset,
   types: readonly string[],
@@ -199,17 +197,17 @@ export async function sanityReferenceOptions(
   if (types.length === 0) {
     return [];
   }
-  const rows = await sanityQuery(
+  const rows = await sanityEveryRow(
     target,
-    `*[_type in $types && ${USER_DOCUMENTS}] | order(_updatedAt desc) [0...$limit]` +
+    { params: { types }, perspective: 'published' },
+    (slice) =>
+      `*[_type in $types && ${USER_DOCUMENTS}] | order(_updatedAt desc, _id) ${slice}` +
       `{_id, _type, "title": coalesce(title, name, heading, label, slug.current, _id)${mediaProjection(types, mediaOf)}}`,
-    { types, limit: CMS_REMOTE_LIMITS.documentsMax },
-    'published',
   );
-  const options = (Array.isArray(rows) ? rows : []).flatMap((row): RemoteReferenceOption[] => {
+  const options = rows.flatMap((row): RemoteReferenceOption[] => {
     const id = idOf(row);
     const type = stringAt(row, '_type');
-    if (id === undefined || type === undefined || !/^[\w][\w.-]{0,127}$/.test(id)) {
+    if (id === undefined || type === undefined || !/^[\w][\w.-]*$/.test(id)) {
       return [];
     }
     const media = stringAt(row, 'media');
@@ -219,13 +217,9 @@ export async function sanityReferenceOptions(
   return options.sort((left, right) => left.title.localeCompare(right.title));
 }
 
-// Raw rows hold drafts and published documents side by side; one summary each.
 type RankedSummary = RemoteDocumentSummary & { readonly rank: string | undefined };
 
-// The fields a list shows as columns, under `cells`: a reference by its document's name.
-// Names are passed through JSON quoting into `@[...]`, so no name is read as GROQ.
 function cellsProjection(columns: readonly string[]): string {
-  assert(columns.length <= CMS_REMOTE_LIMITS.columnsMax, 'A list asks for few columns');
   if (columns.length === 0) {
     return '';
   }
@@ -236,7 +230,6 @@ function cellsProjection(columns: readonly string[]): string {
   return `, "cells": {${cells.join(', ')}}`;
 }
 
-// A row's columns, each as its short value; a field with nothing to show is left out.
 function cellsOf(row: unknown, columns: readonly string[]): Record<string, RemoteCell> {
   const stored: unknown = typeof row === 'object' && row !== null ? Reflect.get(row, 'cells') : {};
   const out: Record<string, RemoteCell> = {};
@@ -263,7 +256,7 @@ function summarise(rows: readonly unknown[], columns: readonly string[]): Ranked
   const out: RankedSummary[] = [];
   for (const [id, entry] of byId) {
     const shown: unknown = entry.draft ?? entry.published;
-    if (out.length >= CMS_REMOTE_LIMITS.documentsMax || !/^[\w][\w.-]{0,127}$/.test(id)) {
+    if (!/^[\w][\w.-]*$/.test(id)) {
       continue;
     }
     const shownPreview = previewOf(shown);
@@ -323,7 +316,6 @@ export async function sanityQuery(
   params: Readonly<Record<string, string | number | readonly string[]>>,
   perspective: 'raw' | 'published',
 ): Promise<unknown> {
-  // A POST query takes its perspective in the address, its query and params in the body.
   const body = await sanityRequest(target, `query/${target.dataset}?perspective=${perspective}`, {
     query,
     params,
@@ -350,7 +342,6 @@ export async function sanityRequest(target: SanityDataset, path: string, body: o
   return parsed;
 }
 
-/** A GET against the dataset's API (history), its answer as text; NDJSON is the caller's. */
 export async function sanityGet(target: SanityDataset, url: string): Promise<string> {
   assert(url.startsWith('https://'), 'A Sanity read is over https');
   assert(/^[a-z0-9]{1,64}$/.test(target.projectId), 'A Sanity project id is lower-case');

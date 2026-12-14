@@ -1,38 +1,13 @@
-// Whether any text could produce a class or id name. A name counts as
-// mentioned when it appears as a whole word: between characters that cannot be
-// part of a class name. It also counts when code assembles it: a piece ending
-// in a separator right before `${` or a closing quote (`btn-${size}`,
-// 'btn-' + size), or a piece starting with one right after `}` or an opening
-// quote (`${base}--active`). Matching is deliberately loose in that direction:
-// a stray word in a README protects a rule, which costs a leftover; missing a
-// real use breaks a page.
-//
-// Scanning is one pass over each text with a token regex and set lookups, so
-// its cost grows with the bytes read, not with how many names are asked about.
 import { assert } from '../../shared/core/assert';
 
-export const MENTION_LIMITS = {
-  /** Distinct names one scan asks about. Bounded by the report's entries. */
-  namesMax: 100_000,
-  /** Separator runs one name is split at for its pieces. */
-  piecesPerNameMax: 16,
-} as const satisfies Record<string, number>;
-
-/** What a scan looks for: the names, and the pieces code could build them from. */
 export interface MentionInterest {
-  /** Names made only of word characters, found by token lookup. */
   readonly words: ReadonlySet<string>;
-  /** Names with other characters (`md:flex`, `w-1/2`), found by substring search. */
   readonly odd: readonly string[];
-  /** Leading pieces that end in a separator: `btn-`. */
   readonly heads: ReadonlySet<string>;
-  /** Leading pieces without their separator, joined with `+`: 'btn' + … */
   readonly bareHeads: ReadonlySet<string>;
-  /** Trailing pieces that start with a separator: `-active`. */
   readonly tails: ReadonlySet<string>;
 }
 
-/** What a scan found. Sets only grow, so a scan can add into an earlier one. */
 export interface MentionHits {
   readonly words: Set<string>;
   readonly heads: Set<string>;
@@ -61,7 +36,6 @@ export function mentionInterest(names: Iterable<string>): MentionInterest {
       tails.add(piece.tail);
     }
   }
-  assert(words.size + odd.length <= MENTION_LIMITS.namesMax, 'mentionInterest: the report bounds names');
   return { words, odd, heads, bareHeads, tails };
 }
 
@@ -69,15 +43,11 @@ export function emptyHits(): MentionHits {
   return { words: new Set(), heads: new Set(), tails: new Set() };
 }
 
-// Everything a scan asks about in one set, plus which token lengths can match:
-// most tokens in a package file have a length no name has, and are skipped
-// without being copied out of the text. Built once per interest.
 interface InterestIndex {
   readonly all: ReadonlySet<string>;
-  readonly lengths: Uint8Array;
+  readonly lengths: ReadonlySet<number>;
 }
 const indexes = new WeakMap<MentionInterest, InterestIndex>();
-const TOKEN_CHARS_MAX = 256;
 
 function indexOf(interest: MentionInterest): InterestIndex {
   const existing = indexes.get(interest);
@@ -85,23 +55,19 @@ function indexOf(interest: MentionInterest): InterestIndex {
     return existing;
   }
   const all = new Set([...interest.words, ...interest.heads, ...interest.bareHeads, ...interest.tails]);
-  const lengths = new Uint8Array(TOKEN_CHARS_MAX + 1);
+  const lengths = new Set<number>();
   for (const token of all) {
-    if (token.length <= TOKEN_CHARS_MAX) {
-      lengths[token.length] = 1;
-    }
+    lengths.add(token.length);
   }
   const index = { all, lengths };
   indexes.set(interest, index);
   return index;
 }
 
-/** Add what `text` mentions to `hits`. Bare heads are recorded as heads. */
 export function scanMentions(text: string, interest: MentionInterest, hits: MentionHits): void {
   const { all, lengths } = indexOf(interest);
   const length = text.length;
   let start = 0;
-  // One pass over the characters: a token is a maximal run of word characters.
   while (start < length) {
     if (!isWordCode(text.charCodeAt(start))) {
       start += 1;
@@ -112,7 +78,7 @@ export function scanMentions(text: string, interest: MentionInterest, hits: Ment
       end += 1;
     }
     const size = end - start;
-    if (size <= TOKEN_CHARS_MAX && lengths[size] === 1) {
+    if (lengths.has(size)) {
       const token = text.slice(start, end);
       if (all.has(token)) {
         recordToken(text, token, start, end, interest, hits);
@@ -163,7 +129,6 @@ export function mergeHits(target: MentionHits, source: MentionHits): void {
   }
 }
 
-/** The assembled piece that protects `name` in `hits`, if one does. */
 export function assembledPiece(name: string, hits: MentionHits): string | undefined {
   if (!WORD_ONLY.test(name)) {
     return undefined;
@@ -182,7 +147,6 @@ export function assembledPiece(name: string, hits: MentionHits): string | undefi
   return undefined;
 }
 
-/** Whether `interest` still asks about `name` or any piece it could be built from. */
 export function asksAbout(interest: MentionInterest, name: string): boolean {
   if (interest.words.has(name) || interest.odd.includes(name)) {
     return true;
@@ -193,7 +157,6 @@ export function asksAbout(interest: MentionInterest, name: string): boolean {
   return namePieces(name).some((piece) => interest.heads.has(piece.head) || interest.bareHeads.has(piece.bareHead) || interest.tails.has(piece.tail));
 }
 
-/** The interest left after `hits`: what a further scan still has to find. */
 export function remainingInterest(interest: MentionInterest, hits: MentionHits): MentionInterest {
   const words = new Set([...interest.words].filter((word) => !hits.words.has(word)));
   const odd = interest.odd.filter((name) => !hits.words.has(name));
@@ -216,17 +179,12 @@ interface NamePiece {
   readonly tail: string;
 }
 
-/** Every split of `name` at a separator run: `btn-large` → btn- / btn / -large. */
 function namePieces(name: string): readonly NamePiece[] {
   const pieces: NamePiece[] = [];
   SEPARATORS.lastIndex = 0;
   for (let match = SEPARATORS.exec(name); match !== null; match = SEPARATORS.exec(name)) {
-    if (pieces.length >= MENTION_LIMITS.piecesPerNameMax) {
-      break;
-    }
     const start = match.index;
     const end = start + match[0].length;
-    // A separator at either end leaves one side empty: no piece to build from.
     if (start > 0) {
       if (end < name.length) {
         pieces.push({ head: name.slice(0, end), bareHead: name.slice(0, start), tail: name.slice(start) });

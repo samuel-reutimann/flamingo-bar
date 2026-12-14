@@ -1,6 +1,3 @@
-// Reading clip-path CSS: top-level token splitting, lengths, percentages and
-// coordinates, and the basic shapes — polygon, circle, ellipse, inset — strict
-// and raw (ClipPath.tsx).
 
 import {
   type Point,

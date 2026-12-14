@@ -1,13 +1,7 @@
-// The control for one connected-CMS value, by its type (cmsRemoteSchema.ts).
-// Every type is editable here: text, numbers, switches, dates and options in
-// place; a group or a location opens into its own fields; lists, images, files,
-// references and rich text have their own editors beside this one. A control
-// reports the field's whole new value — `undefined` when emptied — and the field
-// above it decides when to save (RemoteFieldInput.tsx).
 import { useRef } from 'react';
-import { assert } from '../../../shared/core/assert';
-import { REMOTE_SCHEMA_LIMITS, remoteObject, type RemoteOption, type RemoteType, type RemoteValue } from '../../../shared/properties/cmsRemoteSchema';
+import { remoteObject, type RemoteOption, type RemoteType, type RemoteValue } from '../../../shared/properties/cmsRemoteSchema';
 import type { RemoteAsset } from '../../../shared/properties/cmsRemote';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 import AutoTextarea from '../../ui/AutoTextarea';
 import CalendarField from '../../ui/DateField';
 import DateTimePicker from '../../ui/DateTimePicker';
@@ -21,15 +15,13 @@ import { RemoteListEditor } from './RemoteListEditor';
 import { RemoteAssetInput } from './RemoteAssetInput';
 import { RemoteReferenceInput } from './RemoteReferenceInput';
 
-/** What every control below a document's field can reach. */
 export interface RemoteEditContext {
   readonly projectPath: string;
   readonly connectionId: string;
-  /** Stored images and files by asset id, including ones uploaded since the load. */
   readonly assets: ReadonlyMap<string, RemoteAsset>;
   readonly addAsset: (asset: RemoteAsset) => void;
-  /** The folder of the project file the document is stored in, when it is one. */
   readonly folder: string | undefined;
+  readonly file: string | undefined;
   readonly depth: number;
 }
 
@@ -43,7 +35,6 @@ export interface RemoteValueProps {
 
 export function RemoteValueEditor(props: RemoteValueProps) {
   const { type, value, onChange } = props;
-  assert(props.context.depth <= REMOTE_SCHEMA_LIMITS.valueDepthMax, 'Editors nest boundedly');
   switch (type.kind) {
     case 'string':
     case 'url':
@@ -86,7 +77,7 @@ function TextControl(
   },
 ) {
   const { kind, value, onChange } = props;
-  // A slug is stored as `{ _type: "slug", current }`; the control edits `current`.
+  const translate = useTranslate();
   const text = kind === 'slug' ? remoteObject(value)?.['current'] : value;
   const shown = typeof text === 'string' ? text : '';
   const emit = (next: string) => {
@@ -101,8 +92,7 @@ function TextControl(
     return (
       <Dropdown
         value={shown}
-        placeholder="Choose…"
-        // Choosing is a click: hovering a choice must not save it.
+        placeholder={translate('ui.choose')}
         livePreview={false}
         menuClassName={pictures ? OPTION_IMAGE_MENU : ''}
         options={props.options.map((option) => ({
@@ -122,7 +112,6 @@ function TextControl(
       value={shown}
       type={kind === 'url' ? 'url' : kind === 'email' ? 'email' : 'text'}
       spellCheck={kind === 'string'}
-      maxLength={REMOTE_SCHEMA_LIMITS.valueCharsMax}
       onChange={(event) => emit(event.target.value)}
     />
   );
@@ -147,15 +136,15 @@ function NumberControl(props: { readonly value: RemoteValue | undefined; readonl
 }
 
 function SwitchControl(props: { readonly on: boolean; readonly onChange: (value: RemoteValue | undefined) => void }) {
+  const translate = useTranslate();
   return (
     <button type="button" className={`cms-toggle ${props.on ? 'on' : ''}`} onClick={() => props.onChange(!props.on)}>
       <span className="cms-toggle-knob" />
-      <span className="cms-toggle-label">{props.on ? 'On' : 'Off'}</span>
+      <span className="cms-toggle-label">{translate(props.on ? 'cmsRemote.common.on' : 'cmsRemote.common.off')}</span>
     </button>
   );
 }
 
-// A Sanity datetime is an ISO instant; it is shown and chosen in local time.
 function DateTimeControl(props: {
   readonly value: RemoteValue | undefined;
   readonly label: string;
@@ -188,6 +177,7 @@ export function localDateTime(iso: string): string {
 }
 
 function GeopointControl(props: { readonly value: RemoteValue | undefined; readonly onChange: (value: RemoteValue | undefined) => void }) {
+  const translate = useTranslate();
   const point = remoteObject(props.value) ?? {};
   const change = (axis: 'lat' | 'lng', text: string) => {
     const next = Number(text);
@@ -199,7 +189,7 @@ function GeopointControl(props: { readonly value: RemoteValue | undefined; reado
     <div className="remote-cms-geopoint">
       {(['lat', 'lng'] as const).map((axis) => (
         <label key={axis}>
-          <span>{axis === 'lat' ? 'Latitude' : 'Longitude'}</span>
+          <span>{translate(axis === 'lat' ? 'cmsRemote.value.latitude' : 'cmsRemote.value.longitude')}</span>
           <input
             type="number"
             step="any"
@@ -217,13 +207,11 @@ function RichTextControl(props: {
   readonly label: string;
   readonly onChange: (value: RemoteValue | undefined) => void;
 }) {
-  // The value this editor last emitted, and the HTML it came from: while the
-  // field still holds that value, the editor keeps its own HTML, so a round
-  // trip through Portable Text never resets the text under the caret.
   const emitted = useRef<{ readonly value: RemoteValue; readonly html: string }>();
   const own = emitted.current?.value === props.value ? emitted.current?.html : undefined;
   return (
     <HtmlField
+      pasteAs="portable"
       value={own ?? (portableTextHTML(props.value) || '<p></p>')}
       label={props.label}
       onChange={(html) => {

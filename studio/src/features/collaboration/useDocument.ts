@@ -1,23 +1,34 @@
+import { studioTranslate, studioWireText } from '../../shared/studioTranslate';
 import { documentStorageName } from '../../shared/workspaceIdentity';
 import { EditorHistory } from './editorHistory';
 import { SelectionIntent } from './selectionIntent';
 import { watchConnection } from './connectionWatch';
 import { SaveWatch } from './saveWatch';
 import { parseSaveSequence } from './saveProtocol';
+import { addCause, causeFromServerError, type AttentionCause } from './attention';
+import { parseMessageRef } from '../../../vendor/stacki/shared/core/i18n/messageReference';
 import { receiveSharedPublish } from '../publishing/sharedPublish';
-import { getEditorRole, subscribeRole } from '../roles/roleStore';
+import { reportActionToast } from '../../../vendor/stacki/src/ui/errorNotices';
+import { noteToastEvent } from '../../../vendor/stacki/src/ui/toastRelevance';
+import { getEditorRole, getStudioRole, subscribeRole } from '../roles/roleStore';
+import { assertClientEditorEdit, clientActionRefusal } from '../roles/clientEditorGate';
 import { assertClientAction, assertClientSourceChange } from '../roles/clientPolicy';
 import { occurrenceOf, parsePeer, type Peer } from './presence';
-import { selectionOwner, selectionLockedMessage } from './selectionLock';
+import { selectionOwner } from './selectionLock';
 import { CursorChannel, participantId } from './cursorChannel';
 import { ActionableNotice } from '../notifications/notice';
+import { SourceStamp } from './sourceStamp';
 import * as Y from 'yjs';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { useEffect, useState } from 'react';
 import { record, string, textChange } from '../../shared/validation';
+import { isDataFile, messageCharsMax, sourceFits } from '../../shared/dataFileLimit';
+import { dataFileTooLargeText } from '../cms/cmsSaveLimit';
 import type { Edit, TreeAction } from '../source/source';
 
 export const LOCAL = Symbol('local');
+// An unanswered structural action releases an undo after this long, so a lost answer cannot freeze undo.
+const ACTION_ANSWER_WAIT_MS = 3000;
 const STRUCTURE = Symbol('structure');
 export class SharedDocument {
   readonly cursors = new CursorChannel((message) => this.send(message));
@@ -28,7 +39,7 @@ export class SharedDocument {
     trackedOrigins: new Set([LOCAL, STRUCTURE]),
     captureTimeout: 400,
   });
-  readonly history = new EditorHistory(this.undo);
+  readonly history = new EditorHistory(this.undo, () => this.actionAnswered());
   private readonly stopRoleCapture = subscribeRole(() => this.undo.stopCapturing());
   recordCommand = this.history.record.bind(this.history);
   revision = 0;
@@ -39,6 +50,8 @@ export class SharedDocument {
   private page = '';
   private occurrence = 0;
   status = 'Connecting';
+  // Why the status reads 'Needs attention': every path that sets that status records its cause here, and a confirmed save clears them.
+  attention: readonly AttentionCause[] = [];
   error = '';
   get selectionNotice(): ActionableNotice | undefined {
     const owner = selectionOwner(this.peers, this.selfId, this.file, this.selected);
@@ -51,6 +64,30 @@ export class SharedDocument {
   private attempts = 0;
   private synchronized = false;
   private saveRecoveries = 0;
+  // The save sequence of the last structural action sent and not yet answered. The
+  // server answers an applied action with its own update before the save
+  // acknowledgement; one acknowledged with no update, or answered with an error, was
+  // refused, and whatever the canvas showed ahead of it goes back (actionRefused).
+  private actionSaveValue: number | undefined;
+  // Actions between their call and their send: the checksum is computed first, and an undo in that gap
+  // would still take the step before the move.
+  private actionsStarting = 0;
+  private readonly actionWaiters = new Set<() => void>();
+  private get actionSave(): number | undefined {
+    return this.actionSaveValue;
+  }
+  // Whoever waits for the answer (undo, see actionAnswered) is released the moment the action stops being pending.
+  private set actionSave(value: number | undefined) {
+    this.actionSaveValue = value;
+    this.releaseActionWaiters();
+  }
+  private releaseActionWaiters() {
+    if (this.actionSaveValue === undefined && this.actionsStarting === 0) {
+      for (const release of [...this.actionWaiters]) {
+        release();
+      }
+    }
+  }
   private readonly saves = new SaveWatch(() => this.recoverSave());
   private reconnect?: ReturnType<typeof setTimeout>;
   private stopWatching?: () => void;
@@ -59,15 +96,18 @@ export class SharedDocument {
   private readonly selectionIntent = new SelectionIntent();
   private epoch = '';
   private readonly persistence: IndexeddbPersistence;
+  private readonly stamp: SourceStamp;
   private readonly name = sessionStorage.getItem('studio-name') ?? `Editor ${Math.floor(Math.random() * 900 + 100)}`;
   constructor(
     readonly file: string,
     readonly workspaceId?: string,
   ) {
+    this.stamp = new SourceStamp(file);
     this.persistence = new IndexeddbPersistence(documentStorageName(location.origin, file, workspaceId), this.doc);
     sessionStorage.setItem('studio-name', this.name);
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
       this.revision++;
+      this.stamp.refresh(this.text.toString());
       if (origin === LOCAL || origin === this.undo) {
         this.status = this.socket?.readyState === WebSocket.OPEN ? 'Saving' : 'Offline · edits pending';
         this.send({ type: 'update', epoch: this.epoch, update: encode(update) });
@@ -83,7 +123,7 @@ export class SharedDocument {
         this.connect();
       })
       .catch((error: unknown) => {
-        this.error = 'Offline storage unavailable: ' + String(error);
+        this.error = studioTranslate('studio.collab.offlineStorage', { message: String(error) });
         this.connect();
       });
   }
@@ -128,7 +168,7 @@ export class SharedDocument {
       this.saves.reset();
       if (event.code === 4001) {
         this.status = 'Sign-in required';
-        this.error = 'Your session expired or repository access changed. Your local edits are preserved. Sign in again.';
+        this.error = studioTranslate('studio.collab.sessionExpired');
         this.emit();
         return;
       }
@@ -167,14 +207,15 @@ export class SharedDocument {
       this.restartConnection();
     } else {
       this.disconnectConnection();
-      this.status = 'Needs attention';
-      this.error = 'Save confirmation did not arrive. Your local edits are preserved. Reload Studio to retry.';
+      this.needAttention({ kind: 'save-unconfirmed' });
+      this.error = studioTranslate('studio.collab.saveUnconfirmed');
       this.emit();
     }
   }
   private receive(event: MessageEvent) {
     try {
-      const message = record(JSON.parse(string(event.data, 12_000_000)));
+      // A data file's whole draft can arrive in one message, so its bound is the data-file one (dataFileLimit.ts).
+      const message = record(JSON.parse(string(event.data, messageCharsMax(this.file))));
       if (this.receiveSignal(message)) {
         return;
       }
@@ -182,12 +223,12 @@ export class SharedDocument {
         if (message['type'] === 'sync') {
           const epoch = string(message['epoch'], 100);
           if (this.epoch && this.epoch !== epoch) {
-            this.error = 'The server draft was replaced. This browser still has the previous draft; export its source before clearing this site’s stored data.';
+            this.error = studioTranslate('studio.collab.draftReplaced');
             // A different document identity cannot converge by reconnecting. Keep
             // the local draft intact and stop transport recovery until it is resolved.
             this.ready = false;
             this.disconnectConnection();
-            this.status = 'Needs attention';
+            this.needAttention({ kind: 'draft-replaced' });
             this.emit();
             return;
           }
@@ -196,12 +237,16 @@ export class SharedDocument {
           this.peers = [];
         }
         const shouldReplay = this.ready || this.doc.getMap('metadata').has('epoch');
+        if (message['ownAction'] === true) {
+          this.actionSave = undefined;
+        }
         this.applyServerUpdate(message);
         if (message['type'] === 'sync') {
           this.attempts = 0;
           this.saves.reset();
           this.synchronized = true;
           this.ready = true;
+          this.attention = [];
           this.status = shouldReplay ? 'Saving' : 'Saved';
           if (shouldReplay) {
             this.send({
@@ -216,12 +261,20 @@ export class SharedDocument {
           notifySourceUpdated(message);
         }
       } else if (message['type'] === 'saved') {
-        this.receiveSaved(parseSaveSequence(message['save']));
+        const sequence = parseSaveSequence(message['save']);
+        if (this.actionSave !== undefined && sequence !== undefined && sequence >= this.actionSave) {
+          this.refuseAction();
+        }
+        this.receiveSaved(sequence);
       } else if (message['type'] === 'selection') {
         this.receiveSelection(message);
+      } else if (message['type'] === 'notice') {
+        reportActionToast(studioWireText(message), 'warning', []);
       } else if (message['type'] === 'error') {
-        this.error = string(message['message']);
-        this.status = 'Needs attention';
+        this.refuseAction();
+        this.error = studioWireText(message);
+        const reference = parseMessageRef(message['messageRef']);
+        this.needAttention(causeFromServerError(reference.ok ? reference.value.key : undefined, this.error));
       } else if (message['type'] === 'presence' && Array.isArray(message['peers'])) {
         this.peers = message['peers'].slice(0, 3000).map((peer: unknown) => parsePeer(peer, this.file));
       }
@@ -252,6 +305,36 @@ export class SharedDocument {
         return false;
     }
   }
+  /**
+   * Resolves once the structural action sent last is answered (applied or refused), or after
+   * ACTION_ANSWER_WAIT_MS. Why: the navigator shows a move at once, but its undo step exists only
+   * when the server's update arrives; undoing in that gap would undo the step before the move, and
+   * the two edits then tangle (the 1.2.0 browser-test failure after a navigator drag).
+   */
+  actionAnswered(): Promise<void> {
+    if (this.actionSave === undefined && this.actionsStarting === 0) {
+      return Promise.resolve();
+    }
+    if (this.actionWaiters.size >= 100) {
+      throw new Error('Assertion failed: undo waiters stay bounded');
+    }
+    return new Promise<void>((resolve) => {
+      const release = () => {
+        clearTimeout(timer);
+        this.actionWaiters.delete(release);
+        resolve();
+      };
+      const timer = setTimeout(release, ACTION_ANSWER_WAIT_MS);
+      this.actionWaiters.add(release);
+    });
+  }
+  private refuseAction() {
+    if (this.actionSave === undefined) {
+      return;
+    }
+    this.actionSave = undefined;
+    window.dispatchEvent(new CustomEvent('studio:action-refused'));
+  }
   private receiveSaved(sequence: number | undefined) {
     if (!this.saves.saved(sequence)) {
       return;
@@ -260,14 +343,35 @@ export class SharedDocument {
     if (!this.saves.pending) {
       this.saveRecoveries = 0;
       this.error = '';
+      this.attention = [];
     }
+  }
+  private needAttention(cause: AttentionCause) {
+    this.status = 'Needs attention';
+    this.attention = addCause(this.attention, cause);
+    if (this.attention.length === 0) {
+      throw new Error('Assertion failed: a status that needs attention has a cause');
+    }
+  }
+  /**
+   * Sends the local edits again on a fresh connection, after a save that was not confirmed or stored. The sync handshake replays the whole
+   * local document, so nothing typed since is lost. A replaced draft is not repaired by this (see the epoch check in receive): that cause
+   * comes straight back, and the transport stays quiet.
+   */
+  retrySave() {
+    if (this.closed || this.suspended) {
+      return;
+    }
+    this.saveRecoveries = 0;
+    this.attempts = 0;
+    this.restartConnection();
   }
   private applyServerUpdate(message: Record<string, unknown>) {
     const ownAction = message['ownAction'] === true;
     if (ownAction) {
       this.undo.stopCapturing();
     }
-    Y.applyUpdate(this.doc, decode(string(message['update'], 12_000_000)), ownAction ? STRUCTURE : 'remote');
+    Y.applyUpdate(this.doc, decode(string(message['update'], messageCharsMax(this.file))), ownAction ? STRUCTURE : 'remote');
     if (ownAction) {
       this.undo.stopCapturing();
     }
@@ -281,7 +385,7 @@ export class SharedDocument {
     }
     this.selection = this.selected = string(message['selection'], 500);
     this.selectedOccurrence = occurrenceOf(message['occurrence']);
-    this.error = typeof message['message'] === 'string' ? message['message'] : '';
+    this.error = typeof message['message'] === 'string' ? studioWireText(message) : '';
   }
   select(selection: string, page = this.file, occurrence = 0) {
     if (this.socket?.readyState !== WebSocket.OPEN) {
@@ -289,6 +393,10 @@ export class SharedDocument {
     }
     this.page = page;
     this.occurrence = occurrence;
+    if (selection !== this.selected) {
+      // A toast about a field of the element that was selected leaves with it (toastRelevance.ts).
+      noteToastEvent('selection');
+    }
     this.selection = this.selected = selection;
     this.selectedOccurrence = occurrence;
     this.send({
@@ -306,13 +414,13 @@ export class SharedDocument {
     return !selectionOwner(this.peers, this.selfId, this.file, selection);
   }
   private lockNotice(owner: Peer, selection: string, page: string, occurrence: number) {
-    return new ActionableNotice(selectionLockedMessage(owner), {
+    return new ActionableNotice(studioTranslate('studio.collab.selectionLocked', { name: owner.name }), {
       person: { id: owner.githubId, name: owner.name },
       action: {
-        label: 'Take over',
+        label: studioTranslate('studio.collab.takeOver'),
         run: () => {
           if (this.closed || this.socket?.readyState !== WebSocket.OPEN) {
-            throw new Error('The session changed. Select the element again.');
+            throw new Error(studioTranslate('studio.collab.sessionChanged'));
           }
           this.page = page;
           this.occurrence = occurrence;
@@ -335,7 +443,7 @@ export class SharedDocument {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         off();
-        reject(new Error('The save did not finish.'));
+        reject(new Error(studioTranslate('studio.collab.saveUnfinished')));
       }, 15000);
       const off = this.subscribe(() => {
         if (this.status === 'Saved') {
@@ -359,10 +467,20 @@ export class SharedDocument {
     if (!this.ready || !this.canEdit(this.selection)) {
       return;
     }
-    if (getEditorRole() === 'client') {
-      const source = this.text.toString();
-      assertClientSourceChange(this.file, source, source.slice(0, edit.start) + edit.text + source.slice(edit.end));
+    const source = this.text.toString();
+    const next = source.slice(0, edit.start) + edit.text + source.slice(edit.end);
+    // A data file over its limit is refused before the edit is shared, with the sentence the server would send (dataFileLimit.ts).
+    // Every other file keeps the server's own check.
+    if (isDataFile(this.file)) {
+      if (!sourceFits(this.file, next)) {
+        reportActionToast(dataFileTooLargeText(), 'error', []);
+        return;
+      }
     }
+    if (getEditorRole() === 'client') {
+      assertClientSourceChange(this.file, source, next);
+    }
+    assertClientEditorEdit(getStudioRole(), this.file, source, next);
     const previous = this.text.toString().slice(edit.start, edit.end);
     const minimal = textChange(previous, edit.text);
     this.doc.transact(() => {
@@ -370,26 +488,45 @@ export class SharedDocument {
       this.text.insert(edit.start + minimal.start, minimal.insert);
     }, LOCAL);
   }
-  async action(action: TreeAction) {
+  /** The canvas stamp of the source as it is now, for a change shown before its edit is answered (sourceStamp.ts). */
+  sourceStamp(): string | undefined {
+    return this.stamp.of(this.text.toString());
+  }
+  /** Sends a structural action; false when it was not sent (nothing to edit). */
+  async action(action: TreeAction): Promise<boolean> {
+    this.actionsStarting++;
+    try {
+      return await this.sendAction(action);
+    } finally {
+      this.actionsStarting--;
+      this.releaseActionWaiters();
+    }
+  }
+  private async sendAction(action: TreeAction): Promise<boolean> {
     if (getEditorRole() === 'client') {
       if (!this.file.startsWith('src/pages/')) {
-        throw new Error('Component source is protected in Client mode.');
+        throw new Error(studioTranslate('studio.collab.sourceProtected'));
       }
       assertClientAction(this.text.toString(), action);
     }
+    const refused = clientActionRefusal(getStudioRole(), this.file, this.text.toString(), action);
+    if (refused !== undefined) {
+      throw refused;
+    }
     if ('node' in action && !this.canEdit(action.node)) {
-      return;
+      return false;
     }
     if (!this.synchronized || this.socket?.readyState !== WebSocket.OPEN) {
-      throw new Error('Reconnect before rearranging the page');
+      throw new Error(studioTranslate('studio.collab.reconnectFirst'));
     }
     const source = this.text.toString();
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
     if (source !== this.text.toString()) {
-      throw new Error('The page changed; repeat the action');
+      throw new Error(studioTranslate('studio.collab.pageChanged'));
     }
     const checksum = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
     this.send({ type: 'action', epoch: this.epoch, checksum, action });
+    return true;
   }
   private send(data: unknown) {
     if (this.socket?.readyState === WebSocket.OPEN) {
@@ -406,6 +543,9 @@ export class SharedDocument {
         if (save === undefined) {
           this.recoverSave();
           return;
+        }
+        if (data.type === 'action') {
+          this.actionSave = save;
         }
         this.status = 'Saving';
         this.socket.send(JSON.stringify({ ...data, save }));
@@ -429,6 +569,8 @@ export class SharedDocument {
     }
   }
   close() {
+    // The document's toasts (an Undo for one of its steps) end with it (toastRelevance.ts).
+    noteToastEvent('document');
     this.cursors.reset();
     this.stopRoleCapture();
     this.closed = true;

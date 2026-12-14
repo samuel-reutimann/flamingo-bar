@@ -8,8 +8,6 @@ const DIFF_CELLS_MAX = 250_000;
 const TOKENS_MAX = 2_000;
 const DIFF_TEXT_CHARS_MAX = 40_000;
 
-// A presentation diff only. Returning undefined on budget exhaustion keeps the
-// original combined decision instead of guessing at independent editable ranges.
 export function conflictTextChanges(source: string, target: string): readonly ConflictTextChange[] | undefined {
   if (source === target) {
     return [];
@@ -43,7 +41,6 @@ function conflictTextChangesWalk(left: readonly string[], right: readonly string
   let sourceOffset = 0;
   let targetOffset = 0;
   let start: { readonly from: number; readonly targetFrom: number } | undefined;
-  // Each pass consumes at least one of the bounded tokens.
   while (i < left.length || j < right.length) {
     if (i < left.length && j < right.length && left[i] === right[j]) {
       if (start !== undefined) {

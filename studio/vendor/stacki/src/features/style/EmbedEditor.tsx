@@ -1,3 +1,4 @@
+import { ErrorToast } from '../../ui/ErrorToast';
 import { ProvenanceEmbedNav } from './ProvenanceList';
 import { type RuleModel } from './model/cascade';
 import { type ScanState, type Phase, SaveIndicator } from './embed/EditorBasics';
@@ -27,6 +28,8 @@ import {
   useChangeSubscriptions,
   useRefreshDerived,
 } from './embed/useEditorScanning';
+import { getHost } from './model/host';
+import { elementSelectionKey, nodeById } from './model/webflowElement';
 import { useSplitForEdit, useApplyEdit, usePropEdits, useLiveEdits, useRuleActions, useOpenEmbed, useElementTokens } from './embed/useEditorRuleEdits';
 import {
   useTokenDefault,
@@ -67,7 +70,9 @@ import {
   useNativeCreate,
   useAutoSelect,
 } from './embed/useEditorResolution';
+import { useInlineCard, useInlineState } from './embed/useInlineTarget';
 import './embedEditor.css';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 import {
   useSetProp,
   useClearProp,
@@ -79,11 +84,16 @@ import {
   useSourceCard,
 } from './embed/useEditorWrites';
 
+import { useNewStyleTagSettings } from './embed/useNewStyleTagSettings';
+
 export { SelectorPicker } from './embed/SelectorPicker';
 
 export { useRemovedClasses, withoutClasses } from './embed/editorModel';
 
+const STYLE_TAG = '<style>';
+
 export default function EmbedEditor() {
+  useNewStyleTagSettings();
   const editorFoundation = useEditorFoundation();
   const editorScanning = useEditorScanning(editorFoundation);
   const editorSelection = useEditorSelection(editorFoundation, editorScanning);
@@ -118,7 +128,6 @@ export default function EmbedEditor() {
   return <EditorRoot view={editorCardView.editorView.view} />;
 }
 
-// The panel's refs and state.
 function useEditorFoundation() {
   const editorRefs = useEditorRefs();
   const busyState = useBusyState(editorRefs);
@@ -126,10 +135,10 @@ function useEditorFoundation() {
   const selectionState = useSelectionState();
   const nativeState = useNativeState(selectionState);
   const pendingWrites = usePendingWrites(editorRefs, busyState, scanState, nativeState);
-  return { busyState, editorRefs, nativeState, pendingWrites, scanState, selectionState };
+  const inlineState = useInlineState();
+  return { busyState, editorRefs, inlineState, nativeState, pendingWrites, scanState, selectionState };
 }
 
-// Scanning the embeds and resolving the element against them.
 function useEditorScanning(editorFoundation: ReturnType<typeof useEditorFoundation>) {
   const { editorRefs, nativeState, scanState } = editorFoundation;
 
@@ -143,12 +152,15 @@ function useEditorScanning(editorFoundation: ReturnType<typeof useEditorFoundati
   return { applyResolveHook, backgroundRefreshHook, contentRebuild, designerSync };
 }
 
-// Following the Designer's selection and keeping the panel in sync.
 function useEditorSelection(editorFoundation: ReturnType<typeof useEditorFoundation>, editorScanning: ReturnType<typeof useEditorScanning>) {
   const { editorRefs, nativeState, scanState, selectionState } = editorFoundation;
   const { applyResolveHook, backgroundRefreshHook, contentRebuild, designerSync } = editorScanning;
 
   const elementReset = useElementReset(editorRefs, scanState, selectionState, nativeState);
+  const hostElement = nodeById(getHost().selectedId);
+  if (elementSelectionKey(hostElement) !== editorRefs.selectedElementKeyRef.current) {
+    elementReset.resetForElement(hostElement);
+  }
   const scanWithoutSelectionHook = useScanWithoutSelection(editorRefs, scanState, contentRebuild);
   const scanSelectionHook = useScanSelection(editorRefs, scanState, contentRebuild, applyResolveHook, backgroundRefreshHook);
   const refreshHook = useRefresh(editorRefs, elementReset, scanWithoutSelectionHook, scanSelectionHook);
@@ -158,7 +170,6 @@ function useEditorSelection(editorFoundation: ReturnType<typeof useEditorFoundat
   return { refreshDerivedHook, refreshHook };
 }
 
-// Edits to embed rules.
 function useEditorRuleEdits(editorFoundation: ReturnType<typeof useEditorFoundation>, editorSelection: ReturnType<typeof useEditorSelection>) {
   const { busyState, editorRefs, nativeState, pendingWrites, scanState } = editorFoundation;
   const { refreshDerivedHook } = editorSelection;
@@ -172,7 +183,6 @@ function useEditorRuleEdits(editorFoundation: ReturnType<typeof useEditorFoundat
   return { applyEditHook, liveEdits, openEmbed, propEdits, ruleActions };
 }
 
-// The element's tokens, native styles, and picked selector.
 function useEditorElement(editorFoundation: ReturnType<typeof useEditorFoundation>, editorRuleEdits: ReturnType<typeof useEditorRuleEdits>) {
   const { editorRefs, nativeState, scanState, selectionState } = editorFoundation;
   const { applyEditHook } = editorRuleEdits;
@@ -181,9 +191,9 @@ function useEditorElement(editorFoundation: ReturnType<typeof useEditorFoundatio
   const tokenDefault = useTokenDefault(scanState, selectionState, elementTokens);
   const cachedNative = useCachedNative(nativeState);
   useNativeRead(editorRefs, nativeState, tokenDefault, cachedNative);
-  const activeSelectorHook = useActiveSelector(scanState, selectionState, nativeState, elementTokens);
+  const activeSelectorHook = useActiveSelector(scanState, selectionState, nativeState, elementTokens, editorFoundation.inlineState);
   const selectorPick = useSelectorPick(editorRefs, selectionState, elementTokens);
-  const typedSelector = useTypedSelector(editorRefs, selectionState, applyEditHook, selectorPick);
+  const typedSelector = useTypedSelector(editorRefs, selectionState, applyEditHook, selectorPick, elementTokens);
   const focusPropHook = useFocusProp(editorRefs, selectorPick);
   usePseudoRequest(typedSelector, selectorPick, elementTokens, selectionState);
   return {
@@ -196,7 +206,6 @@ function useEditorElement(editorFoundation: ReturnType<typeof useEditorFoundatio
   };
 }
 
-// The source stylesheet, its queries, and the style contexts.
 function useEditorContexts(
   editorFoundation: ReturnType<typeof useEditorFoundation>,
   editorSelection: ReturnType<typeof useEditorSelection>,
@@ -212,8 +221,16 @@ function useEditorContexts(
   const querySuggestionsHook = useQuerySuggestions(pendingWrites);
   const embedContexts = useEmbedContexts(selectionState, elementTokens, sourceDocumentHook, contextKeys);
   const wrapperReachHook = useWrapperReach(editorRefs, elementTokens, contextKeys);
-  const styleContextsHook = useStyleContexts(selectionState, nativeState, contextKeys, embedContexts, wrapperReachHook);
-  const nativeTarget = useNativeTarget(selectionState, nativeState, pendingWrites);
+  const styleContextsHook = useStyleContexts(
+    selectionState,
+    nativeState,
+    contextKeys,
+    embedContexts,
+    wrapperReachHook,
+    editorFoundation.inlineState,
+    elementTokens,
+  );
+  const nativeTarget = useNativeTarget(selectionState, nativeState, pendingWrites, styleContextsHook);
   const componentSource = useComponentSource(scanState, nativeState, nativeTarget);
   return {
     componentSource,
@@ -225,13 +242,12 @@ function useEditorContexts(
   };
 }
 
-// The resolved style, the selector chips, and the default pick.
 function useEditorResolution(
   editorFoundation: ReturnType<typeof useEditorFoundation>,
   editorElement: ReturnType<typeof useEditorElement>,
   editorContexts: ReturnType<typeof useEditorContexts>,
 ) {
-  const { nativeState, pendingWrites, scanState, selectionState } = editorFoundation;
+  const { inlineState, nativeState, pendingWrites, scanState, selectionState } = editorFoundation;
   const { activeSelectorHook, elementTokens, selectorPick, tokenDefault } = editorElement;
   const { componentSource, nativeTarget, styleContextsHook } = editorContexts;
 
@@ -244,14 +260,23 @@ function useEditorResolution(
     styleContextsHook,
     nativeTarget,
     componentSource,
+    inlineState,
   );
-  const selectorChipsHook = useSelectorChips(scanState, selectionState, nativeState, elementTokens, activeSelectorHook, styleContextsHook, pendingWrites);
-  const contextChange = useContextChange(selectionState, nativeState, elementTokens, activeSelectorHook, selectorPick, styleContextsHook);
+  const selectorChipsHook = useSelectorChips(
+    scanState,
+    selectionState,
+    nativeState,
+    elementTokens,
+    activeSelectorHook,
+    styleContextsHook,
+    pendingWrites,
+    selectorPick,
+  );
+  const contextChange = useContextChange(selectionState, nativeState, elementTokens, activeSelectorHook, selectorPick, styleContextsHook, inlineState);
   useDefaultUpgrade(selectionState, nativeState, elementTokens, tokenDefault, selectorPick, styleContextsHook);
   return { contextChange, resolvedHook, selectorChipsHook };
 }
 
-// Native reads and writes, and creating embed rules and queries.
 function useEditorRuleWrites(
   editorFoundation: ReturnType<typeof useEditorFoundation>,
   editorSelection: ReturnType<typeof useEditorSelection>,
@@ -268,13 +293,12 @@ function useEditorRuleWrites(
   const nativeRefresh = useNativeRefresh(editorRefs, nativeState);
   useFocusResync(editorRefs, refreshHook, nativeRefresh);
   const nativeOps = useNativeOps(editorRefs, busyState, scanState, nativeState, nativeRefresh);
-  const writeNewRuleHook = useWriteNewRule(busyState, scanState, pendingWrites, refreshDerivedHook, selectorPick, resolvedHook);
-  const createRule = useCreateRule(scanState, pendingWrites, elementTokens, activeSelectorHook, styleContextsHook, resolvedHook, writeNewRuleHook);
+  const writeNewRuleHook = useWriteNewRule(busyState, scanState, pendingWrites, refreshDerivedHook, selectorPick, resolvedHook, editorRefs, nativeState);
+  const createRule = useCreateRule(busyState, scanState, pendingWrites, elementTokens, activeSelectorHook, styleContextsHook, resolvedHook, writeNewRuleHook);
   const emptyContext = useEmptyContext(busyState, scanState, pendingWrites, refreshDerivedHook, elementTokens, resolvedHook);
   return { createRule, emptyContext, nativeOps, nativeRefresh, writeNewRuleHook };
 }
 
-// Native property writes with their embed fallbacks.
 function useEditorNativeCalls(
   editorFoundation: ReturnType<typeof useEditorFoundation>,
   editorRuleEdits: ReturnType<typeof useEditorRuleEdits>,
@@ -310,7 +334,6 @@ function useEditorNativeCalls(
   return { addQuery, nativeCreate, nativeSet };
 }
 
-// The property writes the sections call.
 function useEditorPropWrites(
   editorFoundation: ReturnType<typeof useEditorFoundation>,
   editorRuleEdits: ReturnType<typeof useEditorRuleEdits>,
@@ -358,7 +381,6 @@ function useEditorPropWrites(
   return { clearPropHook, liveSetPropHook, setPropHook };
 }
 
-// The source dropdown, embed navigation, and the card's selector props.
 function useEditorSources(
   editorFoundation: ReturnType<typeof useEditorFoundation>,
   editorRuleEdits: ReturnType<typeof useEditorRuleEdits>,
@@ -366,7 +388,7 @@ function useEditorSources(
   editorContexts: ReturnType<typeof useEditorContexts>,
   editorResolution: ReturnType<typeof useEditorResolution>,
 ) {
-  const { nativeState, selectionState } = editorFoundation;
+  const { nativeState } = editorFoundation;
   const { openEmbed } = editorRuleEdits;
   const { activeSelectorHook, elementTokens, focusPropHook, selectorPick, typedSelector } = editorElement;
   const { nativeTarget, styleContextsHook } = editorContexts;
@@ -374,11 +396,10 @@ function useEditorSources(
 
   const sourceOptionsHook = useSourceOptions(nativeState, elementTokens, styleContextsHook, nativeTarget, resolvedHook);
   const embedNavHook = useEmbedNav(nativeState, openEmbed, sourceOptionsHook);
-  const selectionCard = useSelectionCard(selectionState, elementTokens, activeSelectorHook, selectorPick, typedSelector, focusPropHook, selectorChipsHook);
+  const selectionCard = useSelectionCard(elementTokens, activeSelectorHook, selectorPick, typedSelector, focusPropHook, selectorChipsHook);
   return { embedNavHook, selectionCard, sourceOptionsHook };
 }
 
-// The card's remaining props and the root's view.
 function useEditorCardView(
   editorFoundation: ReturnType<typeof useEditorFoundation>,
   editorSelection: ReturnType<typeof useEditorSelection>,
@@ -394,7 +415,7 @@ function useEditorCardView(
   const { busyState, editorRefs, nativeState, scanState, selectionState } = editorFoundation;
   const { refreshHook } = editorSelection;
   const { ruleActions } = editorRuleEdits;
-  const { elementTokens } = editorElement;
+  const { elementTokens, typedSelector } = editorElement;
   const { nativeTarget, querySuggestionsHook, renameQuery, sourceDocumentHook } = editorContexts;
   const { contextChange, resolvedHook, selectorChipsHook } = editorResolution;
   const { writeNewRuleHook } = editorRuleWrites;
@@ -429,10 +450,14 @@ function useEditorCardView(
     sourceOptionsHook,
   );
   const editorView = useEditorView(editorRefs, busyState, scanState, nativeState, elementTokens, embedNavHook, selectionCard, contextCard, sourceCard);
-  return { editorView };
+  const card = useInlineCard(editorView.view.card, editorFoundation.inlineState, {
+    deselect: typedSelector.deselect,
+    setSaveError: busyState.setSaveError,
+    showBase: contextChange.showBaseForAttribute,
+  });
+  return { editorView: { view: { ...editorView.view, card } } };
 }
 
-// What the panel's root renders from.
 function useEditorView(
   editorRefs: ReturnType<typeof useEditorRefs>,
   busyState: ReturnType<typeof useBusyState>,
@@ -446,7 +471,7 @@ function useEditorView(
 ) {
   const { rootRef } = editorRefs;
   const { busy, saveError } = busyState;
-  const { nativeFallback, phase, scan, scanningMore, setNativeFallback } = scanState;
+  const { nativeFallback, phase, scan, scanningMore } = scanState;
   const { pendingKeys } = nativeState;
   const { model } = elementTokens;
   const { embedNav, nativeHasAny } = embedNavHook;
@@ -462,7 +487,6 @@ function useEditorView(
     saveError,
     pendingCount: pendingKeys.size,
     nativeFallback,
-    dismissFallback: () => setNativeFallback(undefined),
     phase,
     card,
     scanningMore,
@@ -473,7 +497,6 @@ function useEditorView(
   return { view };
 }
 
-// What the panel's root renders from.
 interface EditorView {
   embedNav: { open: (embedKey: string) => void; labelFor: (key: string) => string };
   rootRef: React.RefObject<HTMLDivElement>;
@@ -481,7 +504,6 @@ interface EditorView {
   saveError: string | undefined;
   pendingCount: number;
   nativeFallback: string | undefined;
-  dismissFallback: () => void;
   phase: Phase;
   card: StyleCardProps;
   scanningMore: boolean;
@@ -492,25 +514,20 @@ interface EditorView {
 
 function EditorRoot({ view }: { view: EditorView }) {
   const { phase, model, pendingCount } = view;
+  const translate = useTranslate();
   return (
     <ProvenanceEmbedNav.Provider value={view.embedNav}>
       <div className="embed-editor_root" ref={view.rootRef}>
-        {/* Save/context state lives in the header (spinner / check / error /
-          in-component warning) — hover the header icon for details, no body text. */}
+        {}
         <SaveIndicator
           busy={view.busy}
           error={view.saveError}
-          pending={
-            pendingCount
-              ? `${pendingCount} change${pendingCount === 1 ? '' : 's'} ` + "to the page's styles — not on the canvas until you leave this component"
-              : undefined
-          }
+          pending={pendingCount ? translate('style.embedEditor.pendingTooltip', { count: pendingCount }) : undefined}
         />
-        <PendingNote count={pendingCount} />
-        {view.nativeFallback ? <FallbackNote note={view.nativeFallback} onDismiss={view.dismissFallback} /> : undefined}
+        {}
+        <ErrorToast message={view.nativeFallback} />
 
-        {/* The panel is always usable once Webflow responds, including when no canvas
-          element is selected. Embeds and native class values fill in as they load. */}
+        {}
         {phase === 'scanning' || phase === 'ready' || phase === 'no-selection' ? (
           <section className="embed-editor_section">
             <div className="embed-editor_list">
@@ -527,41 +544,10 @@ function EditorRoot({ view }: { view: EditorView }) {
   );
 }
 
-// Edits to the page's own <style> blocks held while a component is open.
-function PendingNote({ count }: { count: number }) {
-  if (!count) {
-    return undefined;
-  }
-  return (
-    <p className="embed-editor_pending-note">
-      {count} change{count === 1 ? '' : 's'} to the page's own &lt;style&gt; block
-      {count === 1 ? '' : 's'} {count === 1 ? 'is' : 'are'} held here — the canvas won't show {count === 1 ? 'it' : 'them'} until you leave this component, and{' '}
-      {count === 1 ? 'it saves' : 'they save'} when you do.
-    </p>
-  );
-}
-
-// Why a native write fell back to an embed, until dismissed.
-function FallbackNote({ note, onDismiss }: { note: string; onDismiss: () => void }) {
-  return (
-    <p className="embed-editor_fallback-note" role="status">
-      {note}
-      <button type="button" className="embed-editor_fallback-dismiss" aria-label="Dismiss" onClick={onDismiss}>
-        ✕
-      </button>
-    </p>
-  );
-}
-
-// Nothing targets the element: how many embeds were scanned, or that there were none.
 function EmptyScanNote({ scan }: { scan: ScanState | undefined }) {
-  return (
-    <div className="embed-editor_empty">
-      {scan?.embedCount
-        ? `Scanned ${scan.embedCount} embed${scan.embedCount === 1 ? '' : 's'}` +
-          (scan.componentEmbedCount ? ` (${scan.componentEmbedCount} in components)` : '') +
-          ', but none target this element.'
-        : 'No HTML embeds with <style> blocks were found on this page.'}
-    </div>
-  );
+  const translate = useTranslate();
+  const scannedMessage = scan?.componentEmbedCount
+    ? translate('style.embedEditor.scannedWithComponents', { count: scan.embedCount, components: scan.componentEmbedCount })
+    : translate('style.embedEditor.scanned', { count: scan?.embedCount ?? 0 });
+  return <div className="embed-editor_empty">{scan?.embedCount ? scannedMessage : translate('style.embedEditor.noEmbeds', { tag: STYLE_TAG })}</div>;
 }

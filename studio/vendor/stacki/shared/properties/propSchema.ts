@@ -1,10 +1,8 @@
-// Component schemas travel as arrays over IPC and as Maps in local symbol reads.
-// Parse the metadata the props panel consumes, including branch-specific defaults,
-// rather than carrying unknown shapes into control and visibility decisions.
 import { assert } from '../core/assert';
-import { LIMITS } from '../core/limits';
+import { LIMITS, PLATFORM_LIMITS } from '../core/limits';
 import { toArray, toRecord } from '../core/record';
 import { definedFields } from '../core/boundary';
+import { parseValueShape, type ValueShape } from './valueShape';
 
 export type PropDefault = string | number | boolean;
 export interface DefaultRule {
@@ -27,30 +25,51 @@ export interface PropUnion {
 export interface PropShapeField {
   readonly name: string;
   readonly type: string;
+  readonly format?: string;
+  readonly options?: readonly string[];
+  readonly shape?: readonly PropShapeField[];
+  readonly shapeIsList?: boolean;
+  readonly optional?: boolean;
 }
-// What a value only code can give is (see propModelSchema.ts schemaTypeOf): an object,
-// a function (an action) or a type no field can fill in (`any`, a promise).
+export type PropItemVariant = { readonly kind: 'text' } | { readonly kind: 'object'; readonly shape: readonly PropShapeField[]; readonly tag?: PropVariantTag };
+export interface PropVariantTag {
+  readonly key: string;
+  readonly value: string;
+}
+export const PROP_ITEM_VARIANTS_MAX = PLATFORM_LIMITS.arrayLengthMax;
 export const CODE_KINDS = ['object', 'function', 'opaque'] as const;
 export type CodeKind = (typeof CODE_KINDS)[number];
+export const PROP_ITEM_KINDS = ['text', 'number', 'switch', 'choice'] as const;
+export type PropItemKind = (typeof PROP_ITEM_KINDS)[number];
+export interface ComputedDefault {
+  readonly code: string;
+  readonly locals: Readonly<Record<string, string>>;
+  readonly tables: Readonly<Record<string, Readonly<Record<string, string>>>>;
+}
+export type PropValueType =
+  | { readonly kind: 'entry'; readonly collection: string }
+  | { readonly kind: 'date' }
+  | { readonly kind: 'image' }
+  | { readonly kind: 'shape'; readonly shape: ValueShape };
+export const PROP_VALUE_TYPE_KINDS = ['entry', 'date', 'image', 'shape'] as const satisfies readonly PropValueType['kind'][];
+
 export interface PropField {
   readonly name: string;
-  // Type text stays open: local schema readers may retain the authored type name.
   readonly type: string;
   readonly optional: boolean;
   readonly options?: readonly string[];
   readonly numeric?: boolean;
-  // Options of a mixed choice written as expressions (`flag={true}`), not strings.
   readonly expressionOptions?: readonly string[];
   readonly codeKind?: CodeKind;
-  // The declared type as written, one line, on props whose value is set in code.
   readonly typeText?: string;
+  readonly valueType?: PropValueType;
   readonly default?: PropDefault | undefined;
   readonly defaultExpr?: boolean;
-  // The project file an expression default imports, for its thumbnail only:
-  // the default itself is still the expression.
+  readonly computedDefault?: ComputedDefault;
   readonly defaultAsset?: string;
   readonly hint?: string;
   readonly doc?: string;
+  readonly format?: string;
   readonly min?: number;
   readonly max?: number;
   readonly step?: number;
@@ -58,13 +77,13 @@ export interface PropField {
   readonly maxExclusive?: boolean;
   readonly shape?: readonly PropShapeField[];
   readonly shapeIsList?: boolean;
+  readonly itemKind?: PropItemKind;
+  readonly itemVariants?: readonly PropItemVariant[];
   readonly unions?: readonly PropUnion[];
-  // The prop's `@deprecated` notice ('' for the bare tag); absent when it is not deprecated.
   readonly deprecated?: string;
-  // 'unread' when the component never reads the prop (the "Not used" tag); absent when it does or cannot tell.
   readonly usage?: PropFieldUsage;
+  readonly forwardedFrom?: string;
 }
-/** Whether a component reads a prop, as the prop model states it (propModel.ts PROP_USAGES). */
 export const PROP_FIELD_USAGES = ['read', 'unread', 'unknown'] as const;
 export type PropFieldUsage = (typeof PROP_FIELD_USAGES)[number];
 export type PropSchema = ReadonlyMap<string, PropField>;
@@ -84,12 +103,17 @@ export function parseField(input: unknown, where: string): PropField {
       options: schemaOptional(value, 'options', where, (input, at) => schemaStrings(input, at, LIMITS.propOptionsMax)),
       expressionOptions: schemaOptional(value, 'expressionOptions', where, (input, at) => schemaStrings(input, at, LIMITS.propOptionsMax)),
       codeKind: schemaOptional(value, 'codeKind', where, schemaCodeKind),
+      valueType: schemaOptional(value, 'valueType', where, schemaValueType),
+      itemKind: schemaOptional(value, 'itemKind', where, schemaItemKind),
+      itemVariants: schemaOptional(value, 'itemVariants', where, schemaItemVariants),
       usage: schemaOptional(value, 'usage', where, schemaUsage),
-      shape: schemaOptional(value, 'shape', where, schemaShape),
+      format: schemaOptional(value, 'format', where, schemaText),
+      forwardedFrom: schemaOptional(value, 'forwardedFrom', where, schemaComponentName),
+      computedDefault: schemaOptional(value, 'computedDefault', where, schemaComputedDefault),
+      shape: schemaOptional(value, 'shape', where, (input, at) => schemaShape(input, at, 1, shapeBudget())),
       unions: schemaOptional(value, 'unions', where, (input, at) => schemaArray(input, at, LIMITS.propOptionsMax).map((union) => schemaUnion(union, at))),
     }),
   };
-  // An explicit undefined default is part of the existing in-process protocol.
   return 'default' in value
     ? {
         ...field,
@@ -193,7 +217,6 @@ function schemaStrings(input: unknown, where: string, maximum: number): readonly
   return strings;
 }
 
-// Undefined metadata is omitted because absence has meaning to the field renderer.
 function schemaOptional<T>(record: Readonly<Record<string, unknown>>, key: string, where: string, parse: (input: unknown, where: string) => T): T | undefined {
   return record[key] === undefined ? undefined : parse(record[key], `${where}.${key}`);
 }
@@ -214,12 +237,81 @@ function schemaOptionalMetadata(value: Readonly<Record<string, unknown>>, where:
     deprecated: schemaOptional(value, 'deprecated', where, schemaText),
   });
 }
+function schemaValueType(input: unknown, where: string): PropValueType {
+  const value = schemaRecord(input, where);
+  const kind = PROP_VALUE_TYPE_KINDS.find((candidate) => candidate === value['kind']);
+  if (kind === undefined) {
+    fail(`${where}.kind`, `expected one of ${PROP_VALUE_TYPE_KINDS.join(', ')}`);
+  }
+  if (kind === 'shape') {
+    return { kind, shape: parseValueShape(value['shape'], `${where}.shape`) };
+  }
+  if (kind !== 'entry') {
+    return { kind };
+  }
+  const collection = schemaText(value['collection'], `${where}.collection`);
+  if (!/^[A-Za-z0-9_$-]+$/.test(collection)) {
+    fail(`${where}.collection`, 'expected a collection name');
+  }
+  return { kind, collection };
+}
 function schemaCodeKind(input: unknown, where: string): CodeKind {
   const kind = CODE_KINDS.find((candidate) => candidate === input);
   if (kind === undefined) {
     fail(where, `expected one of ${CODE_KINDS.join(', ')}`);
   }
   return kind;
+}
+function schemaItemKind(input: unknown, where: string): PropItemKind {
+  const kind = PROP_ITEM_KINDS.find((candidate) => candidate === input);
+  if (kind === undefined) {
+    fail(where, `expected one of ${PROP_ITEM_KINDS.join(', ')}`);
+  }
+  return kind;
+}
+function schemaItemVariants(input: unknown, where: string): readonly PropItemVariant[] {
+  const variants = schemaArray(input, where, PROP_ITEM_VARIANTS_MAX).map((item, index): PropItemVariant => {
+    const at = `${where}[${index}]`;
+    const value = schemaRecord(item, at);
+    if (value['kind'] === 'text') {
+      return { kind: 'text' };
+    }
+    if (value['kind'] !== 'object') {
+      fail(`${at}.kind`, 'expected text or object');
+    }
+    const shape = schemaShape(value['shape'], `${at}.shape`, 1, shapeBudget());
+    if (shape.length === 0) {
+      fail(`${at}.shape`, 'an object kind has a member');
+    }
+    const tag = schemaOptional(value, 'tag', at, schemaVariantTag);
+    if (tag !== undefined && !shape.some((member) => member.name === tag.key)) {
+      fail(`${at}.tag`, 'the tag names a member of the shape');
+    }
+    return tag === undefined ? { kind: 'object', shape } : { kind: 'object', shape, tag };
+  });
+  if (variants.length < 2) {
+    fail(where, 'a list of a union has at least two kinds of item');
+  }
+  return variants;
+}
+function schemaVariantTag(input: unknown, where: string): PropVariantTag {
+  const value = schemaRecord(input, where);
+  const key = schemaText(value['key'], `${where}.key`);
+  if (key.length === 0) {
+    fail(`${where}.key`, 'expected non-empty string');
+  }
+  return { key, value: schemaText(value['value'], `${where}.value`) };
+}
+const COMPONENT_NAME_RE = /^[^\u0000-\u001f\u007f]+$/;
+function schemaComponentName(input: unknown, where: string): string {
+  const name = schemaText(input, where);
+  if (name.length > LIMITS.tagNameCharsMax) {
+    fail(where, `exceeds ${LIMITS.tagNameCharsMax} characters`);
+  }
+  if (!COMPONENT_NAME_RE.test(name)) {
+    fail(where, 'expected a component name');
+  }
+  return name;
 }
 function schemaUsage(input: unknown, where: string): PropFieldUsage {
   const usage = PROP_FIELD_USAGES.find((candidate) => candidate === input);
@@ -228,12 +320,57 @@ function schemaUsage(input: unknown, where: string): PropFieldUsage {
   }
   return usage;
 }
-function schemaShape(input: unknown, where: string): readonly PropShapeField[] {
+function schemaComputedDefault(input: unknown, where: string): ComputedDefault {
+  const value = schemaRecord(input, where);
+  const code = schemaText(value['code'], `${where}.code`).trim();
+  if (code.length === 0) {
+    fail(`${where}.code`, 'expected non-empty string');
+  }
+  const locals = schemaDictionary(value['locals'], `${where}.locals`, schemaText);
+  const tablesRecord = schemaRecord(value['tables'] ?? {}, `${where}.tables`);
+  if (Object.keys(tablesRecord).length > LIMITS.propOptionsMax) {
+    fail(`${where}.tables`, `exceeds ${LIMITS.propOptionsMax} tables`);
+  }
+  const tables = schemaDictionary(tablesRecord, `${where}.tables`, (entries, at) => {
+    const record = schemaRecord(entries, at);
+    if (Object.keys(record).length > LIMITS.propOptionsMax) {
+      fail(at, `exceeds ${LIMITS.propOptionsMax} entries`);
+    }
+    return schemaDictionary(record, at, schemaText);
+  });
+  assert(Object.keys(locals).length <= LIMITS.propSchemaFieldsMax, 'schemaComputedDefault: locals are bounded');
+  return { code, locals, tables };
+}
+interface ShapeBudget {
+  readonly take: () => boolean;
+}
+function shapeBudget(): ShapeBudget {
+  let remaining = LIMITS.propSchemaFieldsMax;
+  return {
+    take: () => {
+      remaining -= 1;
+      return remaining >= 0;
+    },
+  };
+}
+function schemaShape(input: unknown, where: string, depth: number, budget: ShapeBudget): readonly PropShapeField[] {
+  if (depth > LIMITS.listFieldDepthMax) {
+    fail(where, `shape nesting exceeds ${LIMITS.listFieldDepthMax}`);
+  }
   return schemaArray(input, where, LIMITS.propSchemaFieldsMax).map((item) => {
+    if (!budget.take()) {
+      fail(where, `shape exceeds ${LIMITS.propSchemaFieldsMax} members`);
+    }
     const value = schemaRecord(item, where);
+    const nested = schemaOptional(value, 'shape', where, (input, at) => schemaShape(input, at, depth + 1, budget));
+    const options = schemaOptional(value, 'options', where, (input, at) => schemaStrings(input, at, LIMITS.propOptionsMax));
+    const format = schemaOptional(value, 'format', where, schemaText);
+    const isList = schemaOptional(value, 'shapeIsList', where, schemaBoolean);
+    const optional = schemaOptional(value, 'optional', where, schemaBoolean);
     return {
       name: schemaText(value['name'], `${where}.name`),
       type: schemaText(value['type'], `${where}.type`),
+      ...definedFields({ format, options, shape: nested, shapeIsList: isList, optional }),
     };
   });
 }

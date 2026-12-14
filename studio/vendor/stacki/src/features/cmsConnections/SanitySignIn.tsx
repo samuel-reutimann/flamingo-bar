@@ -1,11 +1,9 @@
-// "Log in with Sanity": Sanity's own login page opens in the browser (it offers
-// Google, GitHub and email), then the person picks the project and dataset this
-// site uses. The main process turns the login into a project key and logs the
-// login out (electron/content/sanityLogin.ts).
 import { useEffect, useRef, useState } from 'react';
 import Popup from '../../ui/Popup';
+import Dropdown from '../../ui/Dropdown';
 import { ErrorToast } from '../../ui/ErrorToast';
 import { SanityIcon } from '../../ui/Icons';
+import { useTranslate, useTranslateDescribed } from '../../lib/i18n/useTranslate';
 import { openSanitySignIn, sanityLogin } from '../../ipc/cmsConnectionsBridge';
 import { SANITY_LOGIN_TIMEOUT_MS, type SanityLoginState, type SanityProjectChoice } from '../../../shared/properties/cmsConnections';
 
@@ -13,7 +11,7 @@ const POLL_INTERVAL_MS = 1000;
 const POLLS_MAX = Math.ceil(SANITY_LOGIN_TIMEOUT_MS / POLL_INTERVAL_MS);
 
 export function SanitySignIn(props: { readonly projectPath: string; readonly close: () => void }) {
-  // A new id starts a new sign-in: on opening, and on Try again.
+  const translate = useTranslate();
   const [session, setSession] = useState(() => crypto.randomUUID());
   const state = useSanitySession(props.projectPath, session);
   const { close } = props;
@@ -23,11 +21,11 @@ export function SanitySignIn(props: { readonly projectPath: string; readonly clo
     }
   }, [state?.kind, close]);
   return (
-    <Popup className="modal publish-settings cms-sanity-sign-in" label="Log in with Sanity" onClose={close} dismissible>
+    <Popup className="modal publish-settings cms-sanity-sign-in" label={translate('cmsConnections.actions.logInSanity')} onClose={close} dismissible>
       {() => (
         <>
           <div className="modal-header">
-            <SanityIcon size={18} /> Log in with Sanity
+            <SanityIcon size={18} /> {translate('cmsConnections.actions.logInSanity')}
           </div>
           <div className="modal-body publish-fields" aria-live="polite">
             <SignInStep
@@ -51,31 +49,33 @@ export function SanitySignIn(props: { readonly projectPath: string; readonly clo
 
 function SignInStep(props: { readonly state: SanityLoginState; readonly choose: (projectId: string, dataset: string) => void; readonly retry: () => void }) {
   const { state } = props;
+  const translate = useTranslate();
+  const describe = useTranslateDescribed();
   switch (state.kind) {
     case 'starting':
-      return <p>Starting…</p>;
+      return <p>{translate('cmsConnections.signIn.starting')}</p>;
     case 'browser':
       return (
         <>
-          <p>Sign in on Sanity’s page in your browser, then come back here. Stacki creates an Editor key for this site’s project and keeps only that key.</p>
+          <p>{translate('cmsConnections.signIn.browser')}</p>
           <button type="button" className="primary" onClick={() => void openSanitySignIn(state.url)}>
-            Open the browser again
+            {translate('cmsConnections.signIn.openAgain')}
           </button>
         </>
       );
     case 'choosing':
       return <ProjectChoice state={state} choose={props.choose} />;
     case 'creating':
-      return <p>Creating an Editor key for this project…</p>;
+      return <p>{translate('cmsConnections.signIn.creating')}</p>;
     case 'complete':
-      return <p>Connected.</p>;
+      return <p>{translate('cmsConnections.signIn.complete')}</p>;
     case 'cancelled':
     case 'failed':
       return (
         <>
-          <ErrorToast message={state.kind === 'failed' ? state.message : 'Sign-in cancelled.'} />
+          <ErrorToast message={state.kind === 'failed' ? describe(state) : translate('cmsConnections.signIn.cancelled')} />
           <button type="button" onClick={props.retry}>
-            Try again
+            {translate('cmsConnections.signIn.tryAgain')}
           </button>
         </>
       );
@@ -90,6 +90,7 @@ function ProjectChoice(props: {
   readonly state: Extract<SanityLoginState, { readonly kind: 'choosing' }>;
   readonly choose: (projectId: string, dataset: string) => void;
 }) {
+  const translate = useTranslate();
   const { projects, suggestion } = props.state;
   const first = projects[0];
   const [projectId, setProjectId] = useState(suggestion?.projectId ?? first?.id ?? '');
@@ -98,42 +99,41 @@ function ProjectChoice(props: {
   const datasets = project?.datasets ?? [];
   return (
     <>
-      {suggestion && <p>This site’s .env names the project and dataset chosen below.</p>}
-      <label>
-        Project
-        <select
+      {suggestion && <p>{translate('cmsConnections.signIn.envNote')}</p>}
+      <div className="publish-field">
+        <label>{translate('cmsConnections.signIn.project')}</label>
+        <Dropdown
+          ariaLabel={translate('cmsConnections.signIn.project')}
           value={projectId}
-          onChange={(event) => {
-            setProjectId(event.target.value);
-            const next = projects.find((entry) => entry.id === event.target.value);
+          options={projects.map((entry) => ({ value: entry.id, label: `${entry.name} (${entry.id})` }))}
+          searchable={projects.length > 6}
+          menuClassName="publish-dropdown"
+          livePreview={false}
+          onChange={(nextId) => {
+            setProjectId(nextId);
+            const next = projects.find((entry) => entry.id === nextId);
             setDataset(next?.datasets[0] ?? '');
           }}
-        >
-          {projects.map((entry) => (
-            <option key={entry.id} value={entry.id}>
-              {entry.name} ({entry.id})
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Dataset
-        <select value={dataset} onChange={(event) => setDataset(event.target.value)}>
-          {datasets.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
+        />
+      </div>
+      <div className="publish-field">
+        <label>{translate('cmsConnections.form.dataset')}</label>
+        <Dropdown
+          ariaLabel={translate('cmsConnections.form.dataset')}
+          value={dataset}
+          options={datasets.map((name) => ({ value: name, label: name }))}
+          menuClassName="publish-dropdown"
+          livePreview={false}
+          onChange={setDataset}
+        />
+      </div>
       <button type="button" className="primary" disabled={!project || !datasets.includes(dataset)} onClick={() => props.choose(projectId, dataset)}>
-        Connect
+        {translate('cmsConnections.signIn.connect')}
       </button>
     </>
   );
 }
 
-// Polls one sign-in session; the first request starts it and opens the browser.
 function useSanitySession(projectPath: string, id: string): SanityLoginState | undefined {
   const [state, setState] = useState<SanityLoginState | undefined>(undefined);
   const opened = useRef<string | undefined>(undefined);

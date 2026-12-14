@@ -7,7 +7,7 @@ import { handle } from "@astrojs/cloudflare/handler";
  * `/__studio-deployment` reports the Git commit this Worker version was built
  * from, so Stacki Studio can confirm a Publish is live. Workers Builds deploys
  * with `--tag "$WORKERS_CI_COMMIT_SHA"`; anything that is not a full SHA
- * reports `null`. Everything else goes to Astro (Keystatic, robots.txt, 404).
+ * reports `null`. Everything else goes to Astro (robots.txt, 404).
  */
 export default {
   fetch(request, env, context) {

@@ -1,5 +1,3 @@
-// One balanced tag reader serves template parsing and conditional scanning so
-// operators and braces inside props cannot turn surrounding markup into code.
 import { assert } from '../../shared/core/assert';
 import { findMatchingBrace } from './astroLexical';
 
@@ -39,7 +37,7 @@ export function scanTag(source: string, start: number): ScannedTag | undefined {
       };
     }
     if (character === '<') {
-      return undefined; // Comments and child tags cannot occur inside an opening tag.
+      return undefined;
     }
     if (character === '{') {
       const end = findMatchingBrace(source, position);

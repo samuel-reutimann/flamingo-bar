@@ -3,7 +3,6 @@ import { assert } from '../core/assert';
 
 export const STUDIO_INSTALL_STAGES = ['release', 'files', 'dependencies', 'check', 'build', 'activate', 'complete'] as const;
 export type StudioInstallStage = (typeof STUDIO_INSTALL_STAGES)[number];
-// Keep snapshots small even when npm emits extensive dependency diagnostics.
 export const STUDIO_LOG_CHARS_MAX = 24_000;
 export interface StudioInstallProgress {
   readonly projectPath: string;

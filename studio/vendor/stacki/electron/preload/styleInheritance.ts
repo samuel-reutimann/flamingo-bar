@@ -1,6 +1,3 @@
-// CSS properties inherited by default. The probe registration must use the same
-// inheritance as the real property, so a parent's width cannot masquerade as its
-// child's width. Explicit inherit/unset/revert are handled by Chromium itself.
 const INHERITED = new Set([
   'accent-color',
   'border-collapse',

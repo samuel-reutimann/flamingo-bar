@@ -11,8 +11,6 @@ export interface CalendarValue {
   readonly suffix: string;
 }
 
-// Keep the written calendar day and timestamp suffix. Converting through local
-// Date getters shifts midnight UTC to yesterday in many editors' timezones.
 export function calendarValue(value: string): CalendarValue | undefined {
   if (value.length > 40) {
     return undefined;
@@ -44,11 +42,6 @@ export function replaceCalendarDay(value: string, day: string): string {
   return day + parsed.suffix;
 }
 
-/**
- * A timestamp's day and wall-clock time as the date-and-time picker edits them
- * (`2026-09-09T18:41`), read as written: a UTC value shows its UTC time, so a
- * day never shifts with the editor's timezone, and the zone is kept on write.
- */
 export function calendarLocalValue(value: CalendarValue): string {
   assert(value.suffix !== '', 'Date field: only a timestamp has a time');
   const time = value.suffix.slice(1, 6);
@@ -56,10 +49,6 @@ export function calendarLocalValue(value: CalendarValue): string {
   return `${value.day}T${time}`;
 }
 
-/**
- * The timestamp with the picker's day and time, keeping the original separator
- * and zone; its seconds are kept only while the minute is unchanged.
- */
 export function replaceCalendarLocal(value: string, local: string): string {
   const parsed = calendarValue(value);
   assert(parsed !== undefined, 'Date field: existing timestamp must be understood');

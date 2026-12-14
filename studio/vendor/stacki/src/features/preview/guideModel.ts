@@ -1,27 +1,14 @@
-// The column guide: what it is drawn from, and where each column falls.
-//
-// Each of the margin, the gutter and the maximum width is taken, in order,
-// from the menu (a fixed length, or a variable of the project's own read from
-// the page), then from the project's Lumos variable, measured in the frame at
-// the current preview width (electron/preload/frameGuide.ts), then, for the
-// margin, gutter and width, from the fixed rem defaults. The project's value
-// is a default: the guide only draws and never writes to the project, and
-// resetting a field brings that value back. Columns follow --site-columns
-// by default and when a connected variable is unusable, then fall back to 12.
 
 import { assert } from '../../../shared/core/assert';
 
 export { GUIDE_LIMITS } from '../../../shared/properties/guideLimits';
 import { GUIDE_LIMITS } from '../../../shared/properties/guideLimits';
 
-/** Automatic project defaults remain distinct from deliberate menu overrides. */
 export type GuideColumnSetting =
   { readonly kind: 'automatic' } | { readonly kind: 'count'; readonly count: number } | { readonly kind: 'variable'; readonly name: string };
 
-/** The initial count and the fallback when a connected variable cannot supply one. */
 export const GUIDE_COLUMN_COUNT_DEFAULT = 12;
 export const GUIDE_COLUMN_VARIABLE_DEFAULT = '--site-columns';
-/** The numbers are the column colour, this much more opaque than the column. */
 export const GUIDE_NUMBER_OPACITY = 0.5;
 
 export type GuideLengthUnit = 'px' | 'rem';
@@ -30,39 +17,29 @@ export interface GuideLength {
   readonly unit: GuideLengthUnit;
 }
 
-/** What the menu holds for a margin, gutter or maximum width. */
 export type GuideSize = { readonly kind: 'length'; readonly length: GuideLength } | { readonly kind: 'variable'; readonly name: string };
 
-/**
- * The variables a Lumos project declares the layout with, measured by the
- * frame under these names (electron/preload/frameGuide.ts keeps its own copy).
- */
 export const GUIDE_PROJECT_VARIABLES = {
   margin: '--site-margin',
   gutter: '--site-gutter',
   widthMax: '--max-width-main',
 } as const;
 
-/** A custom property name the menu accepts: two dashes, then a CSS identifier. */
 export const GUIDE_VARIABLE_PATTERN = /^--[A-Za-z0-9_-]+$/;
 
-/** Used only when neither a menu setting nor a project variable supplies a size. */
 export const GUIDE_LENGTH_DEFAULTS = {
   margin: { amount: 3, unit: 'rem' },
   gutter: { amount: 1, unit: 'rem' },
   widthMax: { amount: 90, unit: 'rem' },
 } as const satisfies Record<string, GuideLength>;
 
-/** What the frame measured, in CSS pixels of the frame. Absent: not declared. */
 export interface GuideMetrics {
   readonly viewportWidthPx: number;
   readonly rootFontPx: number;
   readonly marginPx: number | undefined;
   readonly gutterPx: number | undefined;
   readonly widthMaxPx: number | undefined;
-  /** The menu's own variables, by name; a name the page does not declare is absent. */
   readonly variablesPx: Readonly<Record<string, number | undefined>>;
-  /** The same names read as column counts; absent unless a whole number. */
   readonly variableCounts: Readonly<Record<string, number | undefined>>;
 }
 
@@ -72,18 +49,14 @@ export interface GuideSettings {
   readonly color: string;
   readonly opacity: number;
   readonly numbers: boolean;
-  /** Absent: the project variable, otherwise the fixed rem default. */
   readonly margin: GuideSize | undefined;
-  /** Absent: the project variable, otherwise the fixed rem default. */
   readonly gutter: GuideSize | undefined;
-  /** Absent: the project variable, otherwise 90rem. */
   readonly widthMax: GuideSize | undefined;
 }
 
 export const GUIDE_DEFAULTS: GuideSettings = {
   visible: false,
   columns: { kind: 'automatic' },
-  // A neutral grey, barely there.
   color: 'rgb(146, 146, 146)',
   opacity: 0.06,
   numbers: true,
@@ -92,7 +65,6 @@ export const GUIDE_DEFAULTS: GuideSettings = {
   widthMax: undefined,
 };
 
-/** Where a value came from: Lumos's variable, the menu's variable or length, or the default. */
 export type GuideSource = 'project' | 'variable' | 'fixed' | 'default';
 export interface GuideValue {
   readonly px: number;
@@ -100,7 +72,6 @@ export interface GuideValue {
 }
 export type GuideColumnSource = 'project' | 'stacki';
 
-/** Every value the guide is drawn with, and where each one came from. */
 export interface ResolvedGuide {
   readonly viewportWidthPx: number;
   readonly rootFontPx: number;
@@ -108,11 +79,9 @@ export interface ResolvedGuide {
   readonly columnSource: GuideColumnSource;
   readonly margin: GuideValue;
   readonly gutter: GuideValue;
-  /** Absent: the content box is never capped. */
   readonly widthMax: GuideValue | undefined;
 }
 
-/** One column's horizontal extent, in CSS pixels of the frame. */
 export interface GuideColumn {
   readonly xPx: number;
   readonly widthPx: number;
@@ -131,11 +100,6 @@ export function resolveGuide(metrics: GuideMetrics, settings: GuideSettings): Re
   };
 }
 
-/**
- * The columns of the content box: as wide as the viewport less a margin on
- * each side, capped at the maximum width and centred — Lumos's `.container`.
- * Empty when the gutters leave no room for a column.
- */
 export function guideColumns(guide: ResolvedGuide): readonly GuideColumn[] {
   assert(Number.isSafeInteger(guide.columnCount), 'Guide: column count is an integer');
   assert(guide.columnCount >= GUIDE_LIMITS.columnPickMin, 'Guide: column count within range');
@@ -165,7 +129,6 @@ export function lengthPx(length: GuideLength, rootFontPx: number): number {
 
 const LENGTH_PATTERN = /^(\d+(?:\.\d+)?|\.\d+)\s*(px|rem)?$/i;
 
-/** A length typed into the menu: a number in px or rem; a bare number is px. */
 export function parseGuideLength(text: string): GuideLength | undefined {
   const match = LENGTH_PATTERN.exec(text.trim());
   if (match === null) {
@@ -186,10 +149,6 @@ export function guideLengthText(length: GuideLength): string {
 
 const VARIABLE_REFERENCE_PATTERN = /^var\(\s*(--[^\s()]+)\s*\)$/;
 
-/**
- * A value typed into the menu: a length, or a variable of the project's own,
- * written as `--name` or `var(--name)`. Undefined for anything else.
- */
 export function parseGuideSize(text: string): GuideSize | undefined {
   const trimmed = text.trim();
   const reference = VARIABLE_REFERENCE_PATTERN.exec(trimmed)?.[1] ?? trimmed;
@@ -201,7 +160,6 @@ export function parseGuideSize(text: string): GuideSize | undefined {
   return length === undefined ? undefined : { kind: 'length', length };
 }
 
-/** A custom property name, within the length bound, or undefined. */
 export function parseGuideVariableName(input: unknown): string | undefined {
   if (typeof input !== 'string') {
     return undefined;
@@ -212,7 +170,6 @@ export function parseGuideVariableName(input: unknown): string | undefined {
   return GUIDE_VARIABLE_PATTERN.test(input) ? input : undefined;
 }
 
-/** A menu value as the field shows it: the length as typed, a variable as `var()`. */
 export function guideSizeText(size: GuideSize): string {
   switch (size.kind) {
     case 'length':
@@ -226,7 +183,6 @@ export function guideSizeText(size: GuideSize): string {
   }
 }
 
-/** The variables the frame has to measure for these settings, each once. */
 export function guideVariableNames(settings: GuideSettings): readonly string[] {
   const names = new Set<string>();
   for (const size of [settings.margin, settings.gutter, settings.widthMax]) {
@@ -244,14 +200,12 @@ export function guideVariableNames(settings: GuideSettings): readonly string[] {
   return [...names];
 }
 
-/** An opacity on the menu's own scale: clamped to its range, on its step. */
 export function clampGuideOpacity(value: number): number {
   const stepped = Math.round(value / GUIDE_LIMITS.opacityStep) * GUIDE_LIMITS.opacityStep;
   const clamped = Math.min(GUIDE_LIMITS.opacityMax, Math.max(GUIDE_LIMITS.opacityMin, stepped));
   return roundTo(clamped, 100);
 }
 
-/** A count the menu takes: a whole number within its range. */
 export function isGuideColumnPick(value: unknown): value is number {
   if (typeof value !== 'number') {
     return false;
@@ -265,10 +219,8 @@ export function isGuideColumnPick(value: unknown): value is number {
   return value <= GUIDE_LIMITS.columnPickMax;
 }
 
-// The digits of a count up to the pick maximum, and nothing else.
 const COUNT_PATTERN = /^\d{1,2}$/;
 
-/** A count typed into the menu: a whole number within the pick range, else undefined. */
 export function parseGuideColumnCount(text: string): number | undefined {
   assert(String(GUIDE_LIMITS.columnPickMax).length <= 2, 'Guide: the pattern holds every pick');
   if (!COUNT_PATTERN.test(text)) {
@@ -278,7 +230,6 @@ export function parseGuideColumnCount(text: string): number | undefined {
   return isGuideColumnPick(count) ? count : undefined;
 }
 
-/** A count or variable typed into the same field, with the same bounded name parser. */
 export function parseGuideColumnSetting(text: string): GuideColumnSetting | undefined {
   const count = parseGuideColumnCount(text.trim());
   if (count !== undefined) {
@@ -305,8 +256,6 @@ export function guideColumnText(setting: GuideColumnSetting, metrics: GuideMetri
   }
 }
 
-// A missing or unusable connection follows the project's default before using
-// 12, matching the spacing fields' fallback to their project variables.
 function columnCountOf(metrics: GuideMetrics, settings: GuideSettings): Pick<ResolvedGuide, 'columnCount' | 'columnSource'> {
   const setting = settings.columns;
   if (setting.kind === 'count') {
@@ -325,9 +274,6 @@ function columnCountOf(metrics: GuideMetrics, settings: GuideSettings): Pick<Res
   return { columnCount: GUIDE_COLUMN_COUNT_DEFAULT, columnSource: 'stacki' };
 }
 
-// A margin or gutter: the menu's, else the project's own, else the
-// fixed rem default. A menu variable the page does not declare
-// falls through to the next source.
 function spacingValue(projectPx: number | undefined, setting: GuideSize | undefined, metrics: GuideMetrics, fallback: GuideLength): GuideValue {
   const chosen = settingValue(setting, metrics);
   if (chosen !== undefined) {
@@ -340,8 +286,6 @@ function spacingValue(projectPx: number | undefined, setting: GuideSize | undefi
   return { px, source: 'default' };
 }
 
-// The maximum width follows the same priority as the margin. Unusable or
-// missing values fall back to the project width, then to 90rem.
 function widthMaxValue(metrics: GuideMetrics, setting: GuideSize | undefined): GuideValue | undefined {
   const chosen = settingValue(setting, metrics);
   if (chosen !== undefined) {
@@ -357,8 +301,6 @@ function widthMaxValue(metrics: GuideMetrics, setting: GuideSize | undefined): G
   return { px: lengthPx(GUIDE_LENGTH_DEFAULTS.widthMax, metrics.rootFontPx), source: 'default' };
 }
 
-// What the menu sets, in pixels: a length as written, a variable as the page
-// resolves it. Undefined when nothing is set or the variable is not declared.
 function settingValue(setting: GuideSize | undefined, metrics: GuideMetrics): GuideValue | undefined {
   if (setting === undefined) {
     return undefined;

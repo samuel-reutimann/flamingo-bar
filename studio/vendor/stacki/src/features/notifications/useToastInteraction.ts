@@ -89,7 +89,6 @@ function useToastDrag({ leaving }: { readonly leaving: boolean }, dismiss: () =>
 }
 
 function toastDragFinish(dragRef: MutableRefObject<Drag | undefined>, event: PointerEvent<HTMLDivElement>) {
-  // Clear ownership before releasing capture so its loss cannot reset the exit position.
   dragRef.current = undefined;
   if (event.currentTarget.hasPointerCapture(event.pointerId)) {
     event.currentTarget.releasePointerCapture(event.pointerId);

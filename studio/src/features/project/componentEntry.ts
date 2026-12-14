@@ -1,6 +1,8 @@
+import { studioTranslate } from '../../shared/studioTranslate';
 import { isCanvasPage, isDefaultsCanvas } from '../../../vendor/stacki/shared/properties/defaultsCanvas';
 import type { SharedDocument } from '../collaboration/useDocument';
-import { getEditorRole } from '../roles/roleStore';
+import { getStudioRole } from '../roles/roleStore';
+import { can } from '../../../vendor/stacki/shared/properties/projectRoles';
 import { flatten, type parsePage } from '../source/source';
 import { resolveImport } from '../source/imports';
 import type { Project } from './projectClient';
@@ -30,7 +32,7 @@ export function componentEntry(context: Context) {
     if (isDefaultsCanvas(context.file)) {
       return;
     }
-    if (getEditorRole() === 'client') {
+    if (!can(getStudioRole(), 'component:edit')) {
       return;
     }
     const component = componentAt(context.project, context.file, context.parsed, id, name);
@@ -38,7 +40,7 @@ export function componentEntry(context: Context) {
       return;
     }
     if (component.origin?.kind === 'package') {
-      context.report(new Error('Package components are read-only. Edit instance properties on the page.'));
+      context.report(new Error(studioTranslate('studio.component.packageReadOnly')));
       return;
     }
     const focus =

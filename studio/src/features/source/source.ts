@@ -26,6 +26,7 @@ export type TreeAction =
     }
   | { readonly kind: 'delete'; readonly node: string }
   | { readonly kind: 'duplicate'; readonly node: string }
+  | { readonly kind: 'wrap-text'; readonly node: string; readonly name: 'div' | 'span' }
   | {
       readonly kind: 'move';
       readonly node: string;
@@ -166,6 +167,13 @@ export function parseAction(input: unknown): TreeAction {
   if (kind === 'delete' || kind === 'duplicate') {
     return { kind, node: string(action['node'], 200) };
   }
+  if (kind === 'wrap-text') {
+    const name = action['name'];
+    if (name !== 'div' && name !== 'span') {
+      throw new Error('Invalid text tag');
+    }
+    return { kind, node: string(action['node'], 200), name };
+  }
   if (kind === 'move') {
     const placement = action['placement'];
     if (placement !== 'before' && placement !== 'after' && placement !== 'inside') {
@@ -190,8 +198,10 @@ export function parseAction(input: unknown): TreeAction {
   }
   throw new Error('Unknown operation');
 }
+// Project customization (Flamingo Bar, STUDIO.md): Stacki reads attribute values back as raw
+// source text, so escaping `&` re-escapes it on every save (`&amp;amp;`).
+// Only the delimiter needs escaping.
 function escapeAttribute(text: string): string {
-  // Stacki passes attribute values as raw source text; escaping & here re-escapes on every save (project customization, see STUDIO.md).
   return text.replaceAll('"', '&quot;');
 }
 function escapeText(text: string): string {

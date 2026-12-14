@@ -3,13 +3,18 @@ import { useMemo } from 'react';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { search } from '@codemirror/search';
 import { Decoration, EditorView } from '@codemirror/view';
+import type { Extension } from '@codemirror/state';
 import { tags } from '@lezer/highlight';
 import { cssEditorIndentExtensions } from './cssEditorIndent';
+import { lockedEdgeExtensions, type CodeEditorLockedEdges } from '../../../ui/codeEditorLockedEdges';
 import { type CodeVariableScope } from '../model/codeVariableScope';
 import { useCodeVariables } from './CodeVariables';
+import { useCodeChips } from '../codeChips/CodeChips';
+import { snippetTarget, useFieldFormat } from '../../../ui/codeFormat/fieldFormat';
 import './CssCodeEditor.css';
 
 type CodeEditorLanguage = 'css';
+type CodeEditorLineOverflow = 'scroll' | 'wrap';
 export type CodeEditorTokenHighlight = {
   from: number;
   to: number;
@@ -22,19 +27,18 @@ type CodeEditorProps = {
   language?: CodeEditorLanguage;
   readOnly?: boolean;
   ariaLabel: string;
-  /**
-   * What the text is, for the variables typed into it: one property's value
-   * (the whole of it can be bound, from the purple dot) or a declaration list
-   * (`--` offers variables in each declaration's value). Required, so no CSS
-   * editor is added without them (CodeVariables.tsx).
-   */
   variables: CodeVariableScope;
   className?: string;
   minHeight?: string;
   tokenHighlights?: CodeEditorTokenHighlight[];
+  lineOverflow?: CodeEditorLineOverflow;
+  lockedEdges?: CodeEditorLockedEdges;
   onChange?: (value: string) => void;
   onSelectionChange?: (position: number) => void;
+  extensions?: readonly Extension[];
 };
+
+const NO_EXTENSIONS: readonly Extension[] = [];
 
 const codeEditorHighlightStyle = HighlightStyle.define([
   { tag: tags.keyword, color: 'var(--color-info)' },
@@ -49,13 +53,12 @@ const codeEditorHighlightStyle = HighlightStyle.define([
   { tag: tags.comment, color: 'var(--color-text-tertiary)', fontStyle: 'italic' },
 ]);
 
-// CodeMirror paints its selection as its own layer; this selector covers both the unfocused
-// and the focused selection backgrounds.
 const SELECTION_BACKGROUND_SELECTOR = '.cm-selectionBackground, ' + '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground';
 
 const codeEditorTheme = EditorView.theme(
   {
     '&': {
+      direction: 'ltr',
       width: '100%',
       color: 'var(--color-text-primary)',
       backgroundColor: 'var(--color-bg-surface)',
@@ -69,22 +72,15 @@ const codeEditorTheme = EditorView.theme(
     '.cm-cursor': {
       borderLeftColor: 'var(--color-text-primary)',
     },
-    // Matches the selection used everywhere else; CodeMirror paints its own
-    // layer instead of using ::selection.
     [SELECTION_BACKGROUND_SELECTOR]: {
       backgroundColor: 'var(--selection)',
     },
-    // Find results: a quiet wash on every hit, amber on the current one. Set here
-    // rather than in CSS because CodeMirror's defaults for these live in a base
-    // theme, which only a theme reliably outranks.
     '.cm-searchMatch': {
       backgroundColor: 'rgba(0, 153, 255, 0.22)',
       borderRadius: '2px',
     },
     '.cm-searchMatch.cm-searchMatch-selected': {
       backgroundColor: 'rgba(255, 214, 10, 0.16)',
-      // A ring rather than a heavier fill: CodeMirror also SELECTS the current
-      // match, and two washes over each other came out a muddy third colour.
       outline: '1px solid rgba(255, 214, 10, 0.9)',
       outlineOffset: '-1px',
     },
@@ -97,9 +93,7 @@ const codeEditorTheme = EditorView.theme(
 );
 
 const codeEditorExtensions = {
-  // ⌘F opens at the top: this editor is short, and a panel at the bottom covers
-  // the end of the file — which is where a search that has run leaves you.
-  css: [...cssEditorIndentExtensions(), search({ top: true }), EditorView.lineWrapping, syntaxHighlighting(codeEditorHighlightStyle), codeEditorTheme],
+  css: [...cssEditorIndentExtensions(), search({ top: true }), syntaxHighlighting(codeEditorHighlightStyle), codeEditorTheme],
 };
 
 const codeEditorBasicSetup = {
@@ -109,7 +103,6 @@ const codeEditorBasicSetup = {
   highlightActiveLineGutter: false,
   highlightSelectionMatches: false,
   syntaxHighlighting: false,
-  // cssEditorIndentExtensions adds it with the indent unit it works to.
   indentOnInput: false,
   searchKeymap: true,
   foldKeymap: false,
@@ -117,8 +110,6 @@ const codeEditorBasicSetup = {
   lintKeymap: false,
 };
 
-// Report the caret whenever the selection moves, and after a click, a key or focus
-// (the frame's wait lets CodeMirror settle the selection first).
 function selectionListeners(onSelectionChange: (head: number) => void) {
   return [
     EditorView.updateListener.of((update) => {
@@ -143,7 +134,6 @@ function selectionListeners(onSelectionChange: (head: number) => void) {
   ];
 }
 
-// Mark each token highlight, dropping any that no longer fit the document.
 function highlightDecorations(highlights: ReadonlyArray<CodeEditorTokenHighlight>) {
   return EditorView.decorations.of((view) => {
     const documentLength = view.state.doc.length;
@@ -164,24 +154,68 @@ export function CodeEditor({
   className,
   minHeight: heightMin = '124px',
   tokenHighlights = [],
+  lineOverflow = 'wrap',
+  lockedEdges,
   onChange,
   onSelectionChange,
+  extensions: extraExtensions = NO_EXTENSIONS,
 }: CodeEditorProps) {
   const codeVariables = useCodeVariables(variables, { readOnly });
   const variableExtension = codeVariables.extension;
+  const codeChips = useCodeChips(variables.kind === 'declarations' ? 'stylesheet' : undefined, { typing: 'elsewhere' });
+  const chipExtension = codeChips.extension;
+  const prefixLength = lockedEdges?.prefixLength ?? 0;
+  const suffixLength = lockedEdges?.suffixLength ?? 0;
+  const formatExtension = useFieldFormat((text) => {
+    if (readOnly || prefixLength > 0 || suffixLength > 0 || language !== 'css') {
+      return undefined;
+    }
+    return snippetTarget(text.includes('{') ? 'css' : 'declarations', 'css');
+  });
   const extensions = useMemo(() => {
     const highlights = tokenHighlights
       .filter((highlight) => highlight.from >= 0 && highlight.to > highlight.from && highlight.to <= value.length)
       .sort((left, right) => left.from - right.from || left.to - right.to);
     const selectionExtensions = onSelectionChange ? selectionListeners(onSelectionChange) : [];
+    const locked = lockedEdgeExtensions({ prefixLength, suffixLength });
+    const wrapping = lineOverflow === 'wrap' ? [EditorView.lineWrapping] : [];
     if (!highlights.length) {
-      return [...codeEditorExtensions[language], variableExtension, ...selectionExtensions];
+      return [
+        ...codeEditorExtensions[language],
+        ...wrapping,
+        variableExtension,
+        chipExtension,
+        formatExtension,
+        ...locked,
+        ...selectionExtensions,
+        ...extraExtensions,
+      ];
     }
-    return [...codeEditorExtensions[language], variableExtension, highlightDecorations(highlights), ...selectionExtensions];
-  }, [language, onSelectionChange, tokenHighlights, value.length, variableExtension]);
+    return [
+      ...codeEditorExtensions[language],
+      ...wrapping,
+      variableExtension,
+      chipExtension,
+      formatExtension,
+      ...locked,
+      highlightDecorations(highlights),
+      ...selectionExtensions,
+      ...extraExtensions,
+    ];
+  }, [
+    language,
+    lineOverflow,
+    onSelectionChange,
+    prefixLength,
+    suffixLength,
+    tokenHighlights,
+    value.length,
+    variableExtension,
+    chipExtension,
+    formatExtension,
+    extraExtensions,
+  ]);
 
-  // The frame holds the bind dot in the editor's top-left corner, shown on
-  // hover as it is over every value field (embed-editor_varconnect's rules).
   return (
     <div ref={codeVariables.frameRef} className="embed-editor_varconnect code-editor_frame">
       <ReactCodeMirror
@@ -194,11 +228,12 @@ export function CodeEditor({
         minHeight={heightMin}
         readOnly={readOnly}
         editable={!readOnly}
-        indentWithTab={!readOnly}
+        indentWithTab={false}
         {...(onChange === undefined ? {} : { onChange })}
         aria-label={ariaLabel}
       />
       {codeVariables.overlay}
+      {codeChips.overlay}
     </div>
   );
 }

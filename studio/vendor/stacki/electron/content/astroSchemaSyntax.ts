@@ -1,13 +1,11 @@
-// The syntax under a content config's collection edits (astroSchemaEdit.ts):
-// finding a collection in `export const collections = { … }`, the
-// defineCollection call it names and its schema's z.object, reading keys, and
-// writing span edits back in the layout the file already has. Nothing here
-// runs the config: it is parsed as TypeScript text.
 
+import { PLATFORM_LIMITS } from '../../shared/core/limits';
 import ts from 'typescript';
 
 import { assert } from '../../shared/core/assert';
-import type { Result } from '../../shared/core/result';
+import { indentUnitOf } from '../../shared/core/indent';
+import { err, type Result } from '../../shared/core/result';
+import { described, type Described } from '../../shared/properties/i18n/messageRef';
 
 export interface SpanEdit {
   readonly start: number;
@@ -17,18 +15,15 @@ export interface SpanEdit {
 
 export interface Located {
   readonly file: ts.SourceFile;
-  /** The collection's entry in `collections`: its key node, and how it is written. */
   readonly entry: ts.ObjectLiteralElementLike;
   readonly call: ts.CallExpression | undefined;
   readonly object: ts.ObjectLiteralExpression | undefined;
 }
 
-export const CONFIG_CHARS_MAX = 2_000_000;
+export const CONFIG_CHARS_MAX = PLATFORM_LIMITS.stringUnitsMax;
 
-export const CHAIN_STEPS_MAX = 32;
+export const CHAIN_STEPS_MAX = PLATFORM_LIMITS.arrayLengthMax;
 
-// The object's properties written as `texts`, in the layout it already has: one
-// per line when it spans lines, side by side when it is written on one.
 export function propertyList(object: ts.ObjectLiteralExpression, file: ts.SourceFile, texts: readonly string[]): SpanEdit {
   const open = object.getStart(file);
   const close = object.getEnd();
@@ -40,20 +35,19 @@ export function propertyList(object: ts.ObjectLiteralExpression, file: ts.Source
     return { start: open, end: close, text: `{ ${texts.join(', ')} }` };
   }
   const first = object.properties[0];
-  const indent = first === undefined ? '  ' : lineIndent(file.text, first.getStart(file));
   const closing = lineIndent(file.text, close - 1);
+  const indent = first === undefined ? closing + indentUnitOf(file.text) : lineIndent(file.text, first.getStart(file));
   const trailing = object.properties.hasTrailingComma || object.properties.length === 0 ? ',' : '';
   const body = texts.map((part) => `${indent}${part}`).join(',\n');
   return { start: open, end: close, text: `{\n${body}${trailing}\n${closing}}` };
 }
 
-/** The collection a field's reference (or list of them) points at. */
 export function referenceTarget(property: ts.ObjectLiteralElementLike): string | undefined {
   if (!ts.isPropertyAssignment(property)) {
     return undefined;
   }
   const pending: ts.Node[] = [property.initializer];
-  for (let visited = 0; pending.length > 0 && visited < CHAIN_STEPS_MAX * 4; visited += 1) {
+  for (let visited = 0; pending.length > 0 && visited < CHAIN_STEPS_MAX; visited += 1) {
     const node = pending.pop();
     if (node === undefined) {
       continue;
@@ -67,22 +61,18 @@ export function referenceTarget(property: ts.ObjectLiteralElementLike): string |
   return undefined;
 }
 
-// Finding the collection: the `collections` export, its key, and the schema's z.object.
-export function locate(source: string, collection: string): Result<Located, string> {
+export function locate(source: string, collection: string): Result<Located, Described> {
   if (source.length > CONFIG_CHARS_MAX) {
-    return { ok: false, error: 'The content config is too large to edit here.' };
+    return err(described('cmsBackend.config.tooLarge'));
   }
   const file = ts.createSourceFile('content.config.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const collections = collectionsObject(file);
   if (collections === undefined) {
-    return {
-      ok: false,
-      error: 'Stacki could not find `export const collections = { … }` in the content config.',
-    };
+    return err(described('cmsBackend.config.noCollections'));
   }
   const entry = collections.properties.find((property) => propertyName(property) === collection);
   if (entry === undefined) {
-    return { ok: false, error: `${collection} is not in the content config’s collections.` };
+    return err(described('cmsBackend.config.notListed', { collection }));
   }
   const call = defineCall(entry, file);
   return { ok: true, value: { file, entry, call, object: schemaObject(call) } };
@@ -103,7 +93,6 @@ export function collectionsObject(file: ts.SourceFile): ts.ObjectLiteralExpressi
   return undefined;
 }
 
-// The defineCollection call a collection's entry names: inline, or by a const.
 export function defineCall(entry: ts.ObjectLiteralElementLike, file: ts.SourceFile): ts.CallExpression | undefined {
   const value = ts.isPropertyAssignment(entry) ? unwrap(entry.initializer) : ts.isShorthandPropertyAssignment(entry) ? entry.name : undefined;
   if (value !== undefined && ts.isCallExpression(value)) {
@@ -139,11 +128,15 @@ export function schemaObject(call: ts.CallExpression | undefined): ts.ObjectLite
   if (schema === undefined) {
     return undefined;
   }
-  let node: ts.Node | undefined = unwrap(schema.initializer);
+  let node: ts.Expression | undefined = unwrap(schema.initializer);
   if (node !== undefined && ts.isArrowFunction(node)) {
     node = ts.isBlock(node.body) ? returned(node.body) : unwrap(node.body);
   }
-  // Down the chain (`z.object({…}).passthrough()`) to the z.object call itself.
+  return objectShape(node);
+}
+
+export function objectShape(start: ts.Expression | undefined): ts.ObjectLiteralExpression | undefined {
+  let node: ts.Expression | undefined = unwrap(start);
   for (let step = 0; step < CHAIN_STEPS_MAX && node !== undefined && ts.isCallExpression(node); step += 1) {
     const callee = node.expression;
     if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'object' && callee.expression.getText() === 'z') {
@@ -171,7 +164,6 @@ export function propertyName(property: ts.ObjectLiteralElementLike): string | un
   return undefined;
 }
 
-// A key as the config writes it: bare when it can be, quoted when it must be or was.
 export function keyText(name: string, style: { readonly quoted: boolean }): string {
   return !style.quoted && /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
 }
@@ -197,7 +189,6 @@ export function lineIndent(text: string, offset: number): string {
   return /^[ \t]*/.exec(text.slice(lineStart, offset))?.[0] ?? '';
 }
 
-/** Applies span edits, the last first, so earlier offsets hold. */
 export function applyEdits(source: string, edits: readonly SpanEdit[]): string {
   const ordered = [...edits].sort((left, right) => right.start - left.start);
   let text = source;

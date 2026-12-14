@@ -1,32 +1,26 @@
+import { centralIcon } from '../../ui/central/CentralIcon';
+import { cursorClick as centralCursorClick } from '../../ui/central/centralGeometry';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { IconProps } from '../../ui/Icons';
-import { CanvasIcon, ChevronRightIcon, DesktopIcon, PhoneIcon, TabletIcon } from '../../ui/Icons';
+import { ChevronRightIcon, PanelRightIcon } from '../../ui/Icons';
+import type { ResolvedBreakpoint } from '../../../shared/properties/projectBreakpoints';
+import { barDevices, shortcutOf, type BarDevice, type PreviewDevice } from './breakpointDevices';
+import { deviceIconComponent } from './deviceIcons';
+import { breakpointLabel } from '../../lib/breakpointLabel';
 import { PreviewSizeControls } from './PreviewSizeControls';
 import { GuideMenu, type GuideMenuProps } from './GuideMenu';
 import type { PreviewSizeControlsProps } from './PreviewSizeControls';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
 import { ToolbarOverflow, type ToolbarItem } from './ToolbarOverflow';
 
-export type PreviewDevice = 'desktop' | 'tablet' | 'phone' | 'canvas' | 'custom';
-type FixedDevice = Exclude<PreviewDevice, 'custom'>;
+const InteractIcon = centralIcon(centralCursorClick);
 
-interface DeviceDefinition {
-  readonly key: FixedDevice;
-  readonly Icon: React.ComponentType<IconProps>;
-  readonly title: string;
-  /** The viewport width it simulates; undefined for the full available width. */
-  readonly width: number | undefined;
-  readonly from?: number;
-}
+export type { PreviewDevice } from './breakpointDevices';
+export { deviceForWidth, deviceWidth } from './breakpointDevices';
 
-export const DEVICES: readonly DeviceDefinition[] = [
-  { key: 'desktop', Icon: DesktopIcon, title: 'Desktop — 1', width: undefined, from: 1024 },
-  { key: 'tablet', Icon: TabletIcon, title: 'Tablet (768px) — 2', width: 768, from: 768 },
-  { key: 'phone', Icon: PhoneIcon, title: 'Phone (375px) — 3', width: 375, from: 0 },
-  { key: 'canvas', Icon: CanvasIcon, title: 'Canvas — all breakpoints — 4', width: undefined },
-];
+export { deviceIconComponent } from './deviceIcons';
 
 export interface PreviewCrumb {
-  /** The node the crumb selects; undefined for the page itself. */
   readonly id: string | undefined;
   readonly label: string;
 }
@@ -43,29 +37,19 @@ interface VisibleCrumb {
 
 type ToolbarCrumb = FoldedCrumb | VisibleCrumb;
 
-export function deviceForWidth(px: number): FixedDevice | undefined {
-  if (!Number.isFinite(px) || px <= 0) {
-    return undefined;
-  }
-  return DEVICES.find((device) => device.from !== undefined && px >= device.from)?.key;
-}
-
-export function deviceWidth(device: PreviewDevice): number | undefined {
-  return DEVICES.find((entry) => entry.key === device)?.width;
-}
-
 export interface PreviewInspectorActions {
-  readonly settings: () => void;
-  readonly style: (() => void) | undefined;
+  readonly open: boolean;
+  readonly toggle: () => void;
 }
 
 interface PreviewToolbarProps {
+  readonly breakpoints: readonly ResolvedBreakpoint[];
   readonly crumbs: readonly PreviewCrumb[];
   readonly onCrumb?: (id: string | undefined) => void;
   readonly activeDevice: PreviewDevice;
   readonly onDevice: (device: PreviewDevice) => void;
   readonly sizing?: PreviewSizeControlsProps;
-  readonly guide: GuideMenuProps;
+  readonly guide: GuideMenuProps | undefined;
   readonly interaction?: {
     readonly active: boolean;
     readonly available: boolean;
@@ -74,34 +58,33 @@ interface PreviewToolbarProps {
   readonly inspector?: PreviewInspectorActions | undefined;
 }
 
+const CRUMBS_WIDTH_PX_MIN = 120;
+
 export function PreviewToolbar(props: PreviewToolbarProps) {
+  const translate = useTranslate();
   const shownCrumbs = useFoldedCrumbs(props.crumbs);
   return (
-    <ToolbarOverflow items={toolbarItems(props)}>
+    <ToolbarOverflow items={toolbarItems(props, translate)} childrenWidthPxMin={CRUMBS_WIDTH_PX_MIN}>
       <CrumbTrail crumbs={shownCrumbs.crumbs} {...(props.onCrumb === undefined ? {} : { onCrumb: props.onCrumb })} onExpand={shownCrumbs.expand} />
     </ToolbarOverflow>
   );
 }
 
-function toolbarItems(props: PreviewToolbarProps): readonly ToolbarItem[] {
+export function InspectorOnlyBar({ inspector }: { readonly inspector: PreviewInspectorActions }) {
+  const translate = useTranslate();
+  return (
+    <ToolbarOverflow items={inspectorItems(inspector, translate)} childrenWidthPxMin={0}>
+      <div className="crumbs" />
+    </ToolbarOverflow>
+  );
+}
+
+function toolbarItems(props: PreviewToolbarProps, translate: Translator): readonly ToolbarItem[] {
   const devices: ToolbarItem = {
     id: 'devices',
     priority: 90,
-    content: <DeviceButtons activeDevice={props.activeDevice} onDevice={props.onDevice} />,
-    menu: (finish) =>
-      DEVICES.map(({ key, Icon, title }) => (
-        <button
-          key={key}
-          className="preview-toolbar-action"
-          data-tooltip={title}
-          aria-label={title}
-          aria-pressed={props.activeDevice === key}
-          onClick={() => finish(() => props.onDevice(key))}
-        >
-          <Icon size={15} />
-          <span>{title.split(' — ')[0]}</span>
-        </button>
-      )),
+    content: <DeviceButtons activeDevice={props.activeDevice} onDevice={props.onDevice} breakpoints={props.breakpoints} />,
+    afterPress: 'close',
   };
   const sizing: readonly ToolbarItem[] = props.sizing
     ? [
@@ -109,85 +92,93 @@ function toolbarItems(props: PreviewToolbarProps): readonly ToolbarItem[] {
           id: 'sizing',
           priority: 20,
           content: <PreviewSizeControls {...props.sizing} />,
-          menu: () => props.sizing && <PreviewSizeControls {...props.sizing} />,
+          afterPress: 'stay',
         },
       ]
     : [];
-  return [
-    {
-      id: 'guide',
-      priority: 30,
-      content: <GuideMenu {...props.guide} />,
-      menu: () => (
-        <div className="preview-toolbar-menu-control">
-          <span>Column guide</span>
-          <GuideMenu {...props.guide} />
-        </div>
-      ),
-    },
-    ...interactionItems(props.interaction),
-    ...sizing,
-    devices,
-    ...inspectorItems(props.inspector),
-  ];
+  return [...guideItems(props.guide), ...interactionItems(props.interaction, translate), ...sizing, devices, ...inspectorItems(props.inspector, translate)];
 }
 
-// Treat the original segmented switch as one overflow item so its shared surface
-// and sliding selection remain intact whenever the toolbar has room for it.
-function DeviceButtons({ activeDevice, onDevice }: Pick<PreviewToolbarProps, 'activeDevice' | 'onDevice'>) {
-  const buttons = useRef(new Map<FixedDevice, HTMLButtonElement>());
+function guideItems(guide: GuideMenuProps | undefined): readonly ToolbarItem[] {
+  if (guide === undefined) {
+    return [];
+  }
+  return [{ id: 'guide', priority: 30, content: <GuideMenu {...guide} />, afterPress: 'stay' }];
+}
+
+export function DeviceButtons({ activeDevice, onDevice, breakpoints }: Pick<PreviewToolbarProps, 'activeDevice' | 'onDevice' | 'breakpoints'>) {
+  const translate = useTranslate();
+  const devices = barDevices(breakpoints);
+  const buttons = useRef(new Map<PreviewDevice, HTMLButtonElement>());
   const [indicator, setIndicator] = useState<{ readonly left: number; readonly width: number } | undefined>();
+  const devicesSignature = devices.map((device) => device.key).join(',');
   useLayoutEffect(() => {
     const element = activeDevice === 'custom' ? undefined : buttons.current.get(activeDevice);
     setIndicator(element ? { left: element.offsetLeft, width: element.offsetWidth } : undefined);
-  }, [activeDevice]);
+  }, [activeDevice, devicesSignature]);
   return (
-    <div className="device-btns" role="group" aria-label="Preview device">
+    <div className="device-btns" role="group" aria-label={translate('preview.device.group')}>
       {indicator && <span className="device-indicator" style={indicator} />}
-      {DEVICES.map(({ key, Icon, title }) => (
-        <button
-          key={key}
-          ref={(element) => {
-            if (element) {
-              buttons.current.set(key, element);
-            } else {
-              buttons.current.delete(key);
-            }
-          }}
-          className={activeDevice === key ? 'on' : ''}
-          data-tooltip={title}
-          aria-label={title}
-          aria-pressed={activeDevice === key}
-          onClick={() => onDevice(key)}
-        >
-          <Icon size={13} />
-        </button>
-      ))}
+      {devices.map((device) => {
+        const Icon = deviceIconComponent(device.icon);
+        const title = deviceTitle(device, devices, translate);
+        return (
+          <button
+            key={device.key}
+            ref={(element) => {
+              if (element) {
+                buttons.current.set(device.key, element);
+              } else {
+                buttons.current.delete(device.key);
+              }
+            }}
+            className={activeDevice === device.key ? 'on' : ''}
+            data-tooltip={title}
+            aria-label={title}
+            aria-pressed={activeDevice === device.key}
+            onClick={() => onDevice(device.key)}
+          >
+            <Icon size={13} />
+          </button>
+        );
+      })}
     </div>
   );
 }
 
-function inspectorItems(inspector: PreviewInspectorActions | undefined): readonly ToolbarItem[] {
+function deviceTitle(device: BarDevice, devices: readonly BarDevice[], translate: Translator): string {
+  const key = shortcutOf(device, devices);
+  if (device.breakpoint === undefined) {
+    if (device.key === 'desktop') {
+      return key === undefined ? translate('preview.device.desktopNoKey') : translate('preview.device.desktop', { key });
+    }
+    return key === undefined ? translate('preview.device.canvasNoKey') : translate('preview.device.canvas', { key });
+  }
+  const name = breakpointLabel(device.breakpoint, translate);
+  const width = device.breakpoint.widthPx;
+  return key === undefined ? translate('preview.device.itemNoKey', { name, width }) : translate('preview.device.item', { name, width, key });
+}
+
+function inspectorItems(inspector: PreviewInspectorActions | undefined, translate: Translator): readonly ToolbarItem[] {
   if (!inspector) {
     return [];
   }
-  return [
-    { id: 'settings', label: 'Settings', run: inspector.settings },
-    ...(inspector.style ? [{ id: 'style', label: 'Style', run: inspector.style }] : []),
-  ].map(({ id, label, run }) => ({
-    id,
-    priority: 100,
-    content: (
-      <button className="preview-toolbar-action" onClick={run}>
-        {label}
+  const label = inspector.open ? translate('preview.inspector.hide') : translate('preview.inspector.show');
+  const button = (
+    <div className="device-btns guide-btns">
+      <button
+        type="button"
+        aria-label={label}
+        data-tooltip={label}
+        aria-pressed={inspector.open}
+        className={inspector.open ? 'on' : ''}
+        onClick={inspector.toggle}
+      >
+        <PanelRightIcon size={13} />
       </button>
-    ),
-    menu: (finish) => (
-      <button className="preview-toolbar-action" onClick={() => finish(run)}>
-        {label}
-      </button>
-    ),
-  }));
+    </div>
+  );
+  return [{ id: 'inspector', priority: 100, content: button, afterPress: 'close' }];
 }
 
 function useFoldedCrumbs(crumbs: readonly PreviewCrumb[]): {
@@ -224,6 +215,7 @@ function CrumbTrail({
   readonly onCrumb?: (id: string | undefined) => void;
   readonly onExpand: () => void;
 }) {
+  const translate = useTranslate();
   return (
     <div className="crumbs">
       {crumbs.map((item, index) => (
@@ -234,11 +226,11 @@ function CrumbTrail({
             </span>
           )}
           {item.kind === 'folded' ? (
-            <span className="crumb crumb-more" title={foldedTitle(item)} onClick={onExpand}>
+            <span className="crumb crumb-more" data-tooltip={foldedTitle(item, translate)} onClick={onExpand}>
               …
             </span>
           ) : (
-            <span className={`crumb ${index === crumbs.length - 1 ? 'last' : ''}`} title={item.crumb.label} onClick={() => onCrumb?.(item.crumb.id)}>
+            <span className={`crumb ${index === crumbs.length - 1 ? 'last' : ''}`} data-tooltip={item.crumb.label} onClick={() => onCrumb?.(item.crumb.id)}>
               {item.crumb.label}
             </span>
           )}
@@ -248,40 +240,28 @@ function CrumbTrail({
   );
 }
 
-function foldedTitle(item: FoldedCrumb): string {
-  return `Show ${item.hidden.length} more: ${item.hidden.map((crumb) => crumb.label).join(' › ')}`;
+function foldedTitle(item: FoldedCrumb, translate: Translator): string {
+  return translate('preview.crumbs.more', { count: item.hidden.length, names: item.hidden.map((crumb) => crumb.label).join(' › ') });
 }
 
-function interactionItems(interaction: PreviewToolbarProps['interaction']): readonly ToolbarItem[] {
+function interactionItems(interaction: PreviewToolbarProps['interaction'], translate: Translator): readonly ToolbarItem[] {
   if (!interaction) {
     return [];
   }
   const button = (
-    <div className="device-btns guide-btns">
+    <div className="device-btns guide-btns is-interaction">
       <button
         type="button"
-        aria-label="Interact with canvas"
-        data-tooltip="Interact with canvas — links, buttons and forms"
+        aria-label={translate('preview.interact.label')}
+        data-tooltip={translate('preview.interact.tip')}
         aria-pressed={interaction.active}
         className={interaction.active ? 'on' : ''}
         disabled={!interaction.available}
         onClick={interaction.toggle}
       >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path
-            d={
-              'M9 12V4.5a1.5 1.5 0 0 1 3 0V9a1.5 1.5 0 0 1 3 0v1' +
-              'a1.5 1.5 0 0 1 3 0v1a1.5 1.5 0 0 1 3 0v4c0 4-2 6-6 6h-2' +
-              'c-2 0-3-1-4-2l-5-6a1.5 1.5 0 0 1 2.2-2L9 14zM12 9v3m3-2v3m3-2v3'
-            }
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+        <InteractIcon />
       </button>
     </div>
   );
-  return [{ id: 'interaction', priority: 40, content: button, menu: () => button }];
+  return [{ id: 'interaction', priority: 40, content: button, afterPress: 'close' }];
 }

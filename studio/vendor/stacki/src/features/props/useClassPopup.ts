@@ -20,7 +20,6 @@ export function useClassPopup(anchor: RefObject<HTMLElement>, count: number, opt
       const width = viewport?.width ?? window.innerWidth;
       const offsetTop = viewport?.offsetTop ?? 0;
       const offsetLeft = viewport?.offsetLeft ?? 0;
-      // Keep the menu compact while every matching class remains scrollable.
       const wanted = Math.min(count * 26 + 10, 322);
       const box = popupBox({ top: rect.top - offsetTop, bottom: rect.bottom - offsetTop }, wanted, height);
       const heightMax = Math.min(box.maxHeight ?? wanted, height - 16, matchWidth ? wanted : 300);

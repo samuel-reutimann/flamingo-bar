@@ -1,14 +1,15 @@
-// Astro's official editor support is a TextMate grammar with embedded TSX,
-// TypeScript, CSS and JSON grammars. Shiki is the small adapter that runs that
-// grammar in the browser; a hand-written approximation would drift from the
-// Astro VS Code extension whenever Astro adds syntax.
 
-import { StateEffect, StateField, type Extension } from '@codemirror/state';
+import type { GrammarState } from '@shikijs/core';
+import { StateEffect, StateField, type Extension, type Range, type Text } from '@codemirror/state';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { LIMITS } from '../../shared/core/limits';
+import { assert } from '../../shared/core/assert';
+import type { CodeLine, CodeTokenStyle } from './codeHighlight';
+import { lineSlices, nextDocumentLineSlice, yieldToEventLoop } from './codeSlices';
 
 const highlightDelayMs = 60;
+const highlightWaitMsMax = 150;
 const fontItalic = 1;
 const fontBold = 2;
 const fontUnderline = 4;
@@ -42,143 +43,309 @@ const mutedColorReplacements = {
   '#ffdb69': '#C3A477',
 } as const;
 
-const replaceAstroHighlight = StateEffect.define<DecorationSet>();
+interface AstroSlice {
+  readonly from: number;
+  readonly to: number;
+  readonly ranges: readonly Range<Decoration>[];
+}
+
+const replaceAstroSlice = StateEffect.define<AstroSlice>();
 const astroHighlightField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
+  create: (state) => initialAstroDecorations(state.doc),
   update: (decorations, transaction) => {
-    const replacement = transaction.effects.find((effect) => effect.is(replaceAstroHighlight));
-    return replacement ? replacement.value : decorations.map(transaction.changes);
+    let next = transaction.docChanged ? decorations.map(transaction.changes) : decorations;
+    for (const effect of transaction.effects) {
+      if (effect.is(replaceAstroSlice)) {
+        next = next.update({ add: [...effect.value.ranges], filter: () => false, filterFrom: effect.value.from, filterTo: effect.value.to, sort: true });
+      }
+    }
+    return next;
   },
   provide: (field) => EditorView.decorations.from(field),
 });
 
+const revealAstroText = StateEffect.define<undefined>();
+const astroPendingField = StateField.define<boolean>({
+  create: () => highlighterReady === undefined,
+  update: (pending, transaction) => (transaction.effects.some((effect) => effect.is(revealAstroText)) ? false : pending),
+  provide: (field) => EditorView.editorAttributes.from(field, (pending) => (pending ? { class: 'cm-astro-pending' } : {})),
+});
+
+const astroTokenOptions = { lang: 'astro', theme: 'tokyo-night', colorReplacements: mutedColorReplacements } as const;
+
+type AstroToken = { readonly color?: string | undefined; readonly fontStyle?: number | undefined };
 type AstroHighlighter = Awaited<ReturnType<typeof createAstroHighlighter>>;
 let highlighterPromise: Promise<AstroHighlighter> | undefined;
+let highlighterReady: AstroHighlighter | undefined;
 
 export const astroHighlight: Extension = [
-  // Keep text neutral while Shiki loads instead of flashing basicSetup's fallback colors.
   syntaxHighlighting(HighlightStyle.define([])),
   astroHighlightField,
+  astroPendingField,
   EditorView.baseTheme({
     '.cm-astro-token, .cm-astro-token *': {
       color: 'var(--astro-token-color) !important',
     },
+    '&.cm-astro-pending .cm-content': {
+      visibility: 'hidden',
+    },
   }),
   ViewPlugin.fromClass(
     class {
-      private revision = 0;
+      private generation = 0;
       private timer: ReturnType<typeof setTimeout> | undefined;
+      private readonly revealTimer: ReturnType<typeof setTimeout> | undefined;
+      private destroyed = false;
+      private checkpoints: Checkpoint[] = [{ offset: 0, state: undefined }];
+      private firstPass = true;
 
       constructor(private readonly view: EditorView) {
-        this.schedule();
+        const small = view.state.doc.length <= LIMITS.syntaxHighlightSliceCharsMax;
+        if (!view.state.field(astroPendingField) && small) {
+          this.revealTimer = undefined;
+          this.firstPass = false;
+          return;
+        }
+        if (view.state.field(astroPendingField)) {
+          this.revealTimer = setTimeout(() => this.reveal(), highlightWaitMsMax);
+        }
+        this.schedule(0);
       }
 
       update(update: ViewUpdate): void {
         if (update.docChanged) {
-          this.schedule();
+          let changeStart = update.startState.doc.length;
+          update.changes.iterChangedRanges((changeFrom) => {
+            changeStart = Math.min(changeStart, changeFrom);
+          });
+          this.checkpoints = this.checkpoints.filter((checkpoint) => checkpoint.offset <= changeStart);
+          if (this.checkpoints.length === 0) {
+            this.checkpoints = [{ offset: 0, state: undefined }];
+          }
+          this.schedule(highlightDelayMs);
+        } else if (update.viewportChanged && this.firstPass && highlighterReady !== undefined) {
+          const generation = this.generation;
+          queueMicrotask(() => this.colorViewport(generation));
         }
       }
 
       destroy(): void {
-        this.revision += 1;
+        this.destroyed = true;
+        this.generation += 1;
         clearTimeout(this.timer);
+        clearTimeout(this.revealTimer);
       }
 
-      private schedule(): void {
-        this.revision += 1;
-        const revision = this.revision;
+      private reveal(): void {
+        clearTimeout(this.revealTimer);
+        if (this.destroyed) {
+          return;
+        }
+        if (this.view.state.field(astroPendingField)) {
+          this.view.dispatch({ effects: revealAstroText.of(undefined) });
+        }
+      }
+
+      private schedule(delayMs: number): void {
+        assert(delayMs >= 0, 'astroHighlight: a highlight is never scheduled in the past');
+        assert(delayMs <= highlightDelayMs, 'astroHighlight: a highlight waits at most one typing pause');
+        this.generation += 1;
+        const generation = this.generation;
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
-          void highlightAstro(this.view, revision, () => this.revision).catch((error: unknown) => {
-            // Highlighting is presentation, so a grammar failure must not
-            // take editing down with it. Keep the plain structural parser.
-            console.error('Astro syntax highlighting failed', error);
-          });
-        }, highlightDelayMs);
+          void this.colorPage(generation)
+            .catch((error: unknown) => {
+              console.error('Astro syntax highlighting failed', error);
+            })
+            .finally(() => this.reveal());
+        }, delayMs);
+      }
+
+      private colorViewport(generation: number): void {
+        const instance = highlighterReady;
+        const reached = this.checkpoints.at(-1)?.offset ?? 0;
+        if (instance === undefined || this.view.viewport.from <= reached) {
+          return;
+        }
+        const document = this.view.state.doc;
+        const start = document.lineAt(this.view.viewport.from).from;
+        const slice = nextDocumentLineSlice(document, start, LIMITS.syntaxHighlightSliceCharsMax);
+        const colored = colorSlice(instance, document, slice, undefined);
+        if (generation === this.generation && this.view.state.doc === document && this.firstPass && !this.destroyed) {
+          this.view.dispatch({ effects: replaceAstroSlice.of(colored.slice) });
+        }
+      }
+
+      private async colorPage(generation: number): Promise<void> {
+        const instance = await astroHighlighter();
+        const document = this.view.state.doc;
+        const resumeFrom = this.checkpoints.at(-1);
+        assert(resumeFrom !== undefined, 'astroHighlight: a pass has a checkpoint to start from');
+        let { offset, state } = resumeFrom;
+        this.colorViewport(generation);
+        for (let steps = 0; steps <= document.length + 1; steps++) {
+          const slice = nextDocumentLineSlice(document, offset, LIMITS.syntaxHighlightSliceCharsMax);
+          const colored = colorSlice(instance, document, slice, state);
+          if (generation !== this.generation || this.view.state.doc !== document) {
+            return;
+          }
+          this.view.dispatch({ effects: replaceAstroSlice.of(colored.slice) });
+          if (slice.last) {
+            this.firstPass = false;
+            return;
+          }
+          offset = slice.end + 1;
+          state = colored.state;
+          this.checkpoints.push({ offset, state });
+          await yieldToEventLoop();
+          if (generation !== this.generation) {
+            return;
+          }
+        }
+        assert(false, 'astroHighlight: the document ran out before the slices did');
       }
     },
   ),
 ];
 
-async function highlightAstro(view: EditorView, revision: number, currentRevision: () => number): Promise<void> {
-  const source = view.state.doc.toString();
-  if (source.length > LIMITS.syntaxHighlightCharsMax) {
-    replaceHighlight(view, Decoration.none, revision, source, currentRevision);
-    return;
+export async function astroCodeLines(source: string): Promise<readonly CodeLine[]> {
+  const lines: CodeLine[] = [];
+  for await (const batch of astroCodeLineBatches(source)) {
+    lines.push(...batch);
   }
+  return lines;
+}
+
+export async function* astroCodeLineBatches(source: string): AsyncGenerator<readonly CodeLine[]> {
   const instance = await astroHighlighter();
-  const lines = instance.codeToTokensBase(source, {
-    lang: 'astro',
-    theme: 'tokyo-night',
-    colorReplacements: mutedColorReplacements,
-  });
-  const ranges = lines.flatMap((line) =>
+  let state: GrammarState | undefined;
+  for (const slice of lineSlices(source, 0, LIMITS.syntaxHighlightSliceCharsMax)) {
+    const code = source.slice(slice.start, slice.end);
+    const tokens = instance.codeToTokensBase(code, withGrammarState(state));
+    state = slice.last ? undefined : instance.getLastGrammarState(tokens);
+    yield tokens.map((line) => line.map((token) => ({ text: token.content, style: astroCodeStyle(token) })));
+    if (!slice.last) {
+      await yieldToEventLoop();
+    }
+  }
+}
+
+export function astroCodeLinesNow(source: string): readonly CodeLine[] | undefined {
+  if (source.length > LIMITS.syntaxHighlightSliceCharsMax || highlighterReady === undefined) {
+    return undefined;
+  }
+  return astroLinesOf(highlighterReady, source);
+}
+
+export async function prefetchAstroHighlighter(): Promise<void> {
+  const instance = await astroHighlighter();
+  assert(highlighterReady === instance, 'prefetchAstroHighlighter: the loaded grammar is ready to read');
+}
+
+function astroLinesOf(instance: AstroHighlighter, source: string): readonly CodeLine[] {
+  const lines = instance.codeToTokensBase(source, astroTokenOptions);
+  return lines.map((line) => line.map((token) => ({ text: token.content, style: astroCodeStyle(token) })));
+}
+
+function withGrammarState(state: GrammarState | undefined) {
+  return state === undefined ? astroTokenOptions : { ...astroTokenOptions, grammarState: state };
+}
+
+interface Checkpoint {
+  readonly offset: number;
+  readonly state: GrammarState | undefined;
+}
+
+function colorSlice(
+  instance: AstroHighlighter,
+  document: Text,
+  slice: { readonly start: number; readonly end: number },
+  state: GrammarState | undefined,
+): { readonly slice: AstroSlice; readonly state: GrammarState | undefined } {
+  const code = document.sliceString(slice.start, slice.end);
+  const tokens = instance.codeToTokensBase(code, withGrammarState(state));
+  const ranges = tokens.flatMap((line) =>
     line.flatMap((token) => {
-      const to = token.offset + token.content.length;
       const style = astroTokenStyle(token);
       if (token.content.length === 0 || style.length === 0) {
         return [];
       }
-      if (token.offset < 0 || to > source.length) {
+      if (token.offset < 0 || token.offset + token.content.length > code.length) {
         throw new Error('Astro highlighter returned a token outside the document');
       }
-      return [
-        Decoration.mark({
-          class: 'cm-astro-token',
-          attributes: { style },
-        }).range(token.offset, to),
-      ];
+      const from = slice.start + token.offset;
+      return [Decoration.mark({ class: 'cm-astro-token', attributes: { style } }).range(from, from + token.content.length)];
     }),
   );
-  replaceHighlight(view, Decoration.set(ranges, true), revision, source, currentRevision);
+  return { slice: { from: slice.start, to: slice.end, ranges }, state: instance.getLastGrammarState(tokens) };
 }
 
-function replaceHighlight(view: EditorView, decorations: DecorationSet, revision: number, source: string, currentRevision: () => number): void {
-  if (revision !== currentRevision()) {
-    return;
+function initialAstroDecorations(document: Text): DecorationSet {
+  if (highlighterReady === undefined) {
+    return Decoration.none;
   }
-  if (view.state.doc.toString() !== source) {
-    return;
+  try {
+    const first = nextDocumentLineSlice(document, 0, LIMITS.syntaxHighlightSliceCharsMax);
+    return Decoration.set([...colorSlice(highlighterReady, document, first, undefined).slice.ranges], true);
+  } catch (error: unknown) {
+    console.error('Astro syntax highlighting failed', error);
+    return Decoration.none;
   }
-  view.dispatch({ effects: replaceAstroHighlight.of(decorations) });
 }
 
-function astroTokenStyle(token: { readonly color?: string | undefined; readonly fontStyle?: number | undefined }): string {
+function astroTokenStyle(token: AstroToken): string {
+  const { color, fontStyle, fontWeight, textDecoration } = astroCodeStyle(token);
   const styles: string[] = [];
-  if (token.color && colorPattern.test(token.color)) {
-    styles.push(`--astro-token-color:${token.color};color:${token.color}`);
+  if (color !== undefined) {
+    styles.push(`--astro-token-color:${color};color:${color}`);
   }
-  const fontStyle = token.fontStyle ?? 0;
-  if ((fontStyle & fontItalic) !== 0) {
-    styles.push('font-style:italic');
+  if (fontStyle !== undefined) {
+    styles.push(`font-style:${fontStyle}`);
   }
-  if ((fontStyle & fontBold) !== 0) {
-    styles.push('font-weight:700');
+  if (fontWeight !== undefined) {
+    styles.push(`font-weight:${fontWeight}`);
   }
-  const lines = [];
-  if ((fontStyle & fontUnderline) !== 0) {
-    lines.push('underline');
-  }
-  if ((fontStyle & fontStrikethrough) !== 0) {
-    lines.push('line-through');
-  }
-  if (lines.length > 0) {
-    styles.push(`text-decoration:${lines.join(' ')}`);
+  if (textDecoration !== undefined) {
+    styles.push(`text-decoration:${textDecoration}`);
   }
   return styles.join(';');
+}
+
+function astroCodeStyle(token: AstroToken): CodeTokenStyle {
+  const flags = token.fontStyle ?? 0;
+  const lines = [];
+  if ((flags & fontUnderline) !== 0) {
+    lines.push('underline');
+  }
+  if ((flags & fontStrikethrough) !== 0) {
+    lines.push('line-through');
+  }
+  return {
+    ...(token.color !== undefined && colorPattern.test(token.color) ? { color: token.color } : {}),
+    ...((flags & fontItalic) !== 0 ? { fontStyle: 'italic' } : {}),
+    ...((flags & fontBold) !== 0 ? { fontWeight: '700' } : {}),
+    ...(lines.length > 0 ? { textDecoration: lines.join(' ') } : {}),
+  };
 }
 
 function astroHighlighter(): Promise<AstroHighlighter> {
   if (highlighterPromise) {
     return highlighterPromise;
   }
-  highlighterPromise = createAstroHighlighter();
+  highlighterPromise = createAstroHighlighter().then(
+    (instance) => {
+      highlighterReady = instance;
+      return instance;
+    },
+    (error: unknown) => {
+      highlighterPromise = undefined;
+      throw error;
+    },
+  );
   return highlighterPromise;
 }
 
 async function createAstroHighlighter() {
-  // Dynamic imports keep the grammar and regex compiler out of the initial
-  // application bundle. They are paid for only when an Astro editor opens.
   const [core, engine, language, theme] = await Promise.all([
     import('@shikijs/core'),
     import('@shikijs/engine-javascript'),

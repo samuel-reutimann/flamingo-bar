@@ -16,7 +16,12 @@ export function usePopupLifecycle({ open }: { readonly open: boolean }, onClose:
     setPhase('closing');
   }, []);
   const close = useCallback(() => finish(() => callback.current()), [finish]);
+  const wasOpen = useRef(open);
   useEffect(() => {
+    if (wasOpen.current === open) {
+      return;
+    }
+    wasOpen.current = open;
     completion.current = undefined;
     setPhase((current) => (open ? 'opening' : current === 'closed' ? 'closed' : 'closing'));
   }, [open]);
@@ -24,7 +29,6 @@ export function usePopupLifecycle({ open }: { readonly open: boolean }, onClose:
     if (phase === 'opening') {
       let frame = window.requestAnimationFrame(() => {
         frame = window.requestAnimationFrame(() => {
-          // An Escape or outside press can arrive before the opening frame paints.
           setPhase((current) => (current === 'opening' ? 'open' : current));
         });
       });
@@ -39,7 +43,6 @@ export function usePopupLifecycle({ open }: { readonly open: boolean }, onClose:
       setPhase('closed');
       action?.();
     };
-    // Keep content mounted through exit; reduced-motion users get immediate dismissal.
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     if (reduced) {
       let active = true;

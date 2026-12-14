@@ -1,52 +1,32 @@
-// An Astro content entry's slug: the editable part of its id, as the CMS
-// panel's Slug field shows it, and the one rule both sides apply to it.
-//
-// An entry's id is what `reference()` fields and `getEntry()` calls hold, so a
-// renamed id must be one the site can still use in a URL: lower case letters,
-// digits and single hyphens, no hyphen at either end. What is typed is
-// normalised to that and the field says so; a slug that is empty, too long, or
-// already another entry's in the same folder is refused, on every keystroke in
-// the panel and again when the rename reaches the main process.
-//
-// A glob entry's id carries its folder (`blog/first-post`). Only the last
-// segment is the slug; the folder is kept, so a rename never moves an entry to
-// another folder.
 
 import { record, text } from '../core/boundary';
 import { assert } from '../core/assert';
+import { LIMITS } from '../core/limits';
+import { parseOptionalMessageRef, type MessageRef } from '../core/i18n/messageReference';
+import { ENGLISH_TRANSLATE } from './i18n/englishTranslator';
+import type { Translator } from './i18n/messageRef';
 
 export const ENTRY_SLUG_LIMITS = {
-  /** Sanity's own slug default, and a URL segment anyone can still read. */
-  charsMax: 96,
-  /** Sibling slugs a document carries for the duplicate check; a collection past it is checked on rename. */
-  takenMax: 2000,
-  /** A folder prefix as long as a project path may be. */
-  folderCharsMax: 512,
+  charsMax: 250,
+  generatedCharsMax: 96,
   reasonCharsMax: 400,
 } as const;
 
-/** Whether an entry's id can be renamed here, and why not when it cannot. */
-export type EntrySlugRename = { readonly kind: 'editable' } | { readonly kind: 'locked'; readonly reason: string };
+export type EntrySlugRename = { readonly kind: 'editable' } | { readonly kind: 'locked'; readonly reason: string; readonly reasonRef?: MessageRef | undefined };
 
-/** What the Slug field edits: the id's last segment, its folder, and the slugs beside it. */
 export interface EntrySlug {
-  /** The id before its last segment, with its trailing slash; empty at the collection's root. */
   readonly folder: string;
-  /** The id's last segment, as stored. */
   readonly value: string;
-  /** The other entries' slugs in the same folder. */
   readonly taken: readonly string[];
   readonly rename: EntrySlugRename;
 }
 
-/** What typed text makes as a slug, and whether it can be saved. */
 export type SlugCheck =
   | { readonly kind: 'ok'; readonly slug: string; readonly normalised: boolean }
   | { readonly kind: 'empty' }
   | { readonly kind: 'tooLong'; readonly slug: string }
   | { readonly kind: 'taken'; readonly slug: string; readonly normalised: boolean };
 
-/** Typed text as slug words, uncut: "61.4%" → "61-4", "Héllo & World" → "hello-and-world". */
 export function slugWords(typed: string): string {
   const words = typed
     .normalize('NFKD')
@@ -60,16 +40,14 @@ export function slugWords(typed: string): string {
   return words;
 }
 
-/** A name made into a slug within the bound, cut at a word where it can be. */
 export function slugify(typed: string): string {
   const words = slugWords(typed);
-  const slug = cut(words, ENTRY_SLUG_LIMITS.charsMax);
-  assert(slug.length <= ENTRY_SLUG_LIMITS.charsMax, 'A slug stays within its bound');
+  const slug = cut(words, ENTRY_SLUG_LIMITS.generatedCharsMax);
+  assert(slug.length <= ENTRY_SLUG_LIMITS.generatedCharsMax, 'A made slug stays readable');
   assert(!slug.startsWith('-'), 'A slug never starts with a hyphen');
   return slug;
 }
 
-/** Typed text checked as an entry's slug against the other slugs in its folder. */
 export function checkEntrySlug(typed: string, context: { readonly taken: readonly string[] }): SlugCheck {
   const slug = slugWords(typed);
   if (slug === '') {
@@ -86,17 +64,16 @@ export function checkEntrySlug(typed: string, context: { readonly taken: readonl
   return { kind: 'ok', slug, normalised };
 }
 
-/** What stops a slug being saved, said under the field; nothing when it can be. */
-export function slugProblem(check: SlugCheck): string | undefined {
+export function slugProblem(check: SlugCheck, translate: Translator = ENGLISH_TRANSLATE): string | undefined {
   switch (check.kind) {
     case 'ok':
       return undefined;
     case 'empty':
-      return 'A slug needs at least one letter or number';
+      return translate('cmsBackend.slug.empty');
     case 'tooLong':
-      return `At most ${ENTRY_SLUG_LIMITS.charsMax} characters`;
+      return translate('cmsBackend.slug.tooLong', { count: ENTRY_SLUG_LIMITS.charsMax });
     case 'taken':
-      return 'Another item already uses this slug';
+      return translate('cmsBackend.slug.taken');
     default: {
       const exhaustive: never = check;
       return exhaustive;
@@ -104,12 +81,11 @@ export function slugProblem(check: SlugCheck): string | undefined {
   }
 }
 
-/** The slug typed text is saved as, when that differs from what was typed. */
-export function slugNote(check: SlugCheck): string | undefined {
+export function slugNote(check: SlugCheck, translate: Translator = ENGLISH_TRANSLATE): string | undefined {
   switch (check.kind) {
     case 'ok':
     case 'taken':
-      return check.normalised ? `Saved as “${check.slug}”` : undefined;
+      return check.normalised ? translate('cmsBackend.slug.saved', { slug: check.slug }) : undefined;
     case 'empty':
     case 'tooLong':
       return undefined;
@@ -120,7 +96,6 @@ export function slugNote(check: SlugCheck): string | undefined {
   }
 }
 
-/** An id split into its folder and its slug: `blog/first-post` → `blog/`, `first-post`. */
 export function splitEntryId(id: string): { readonly folder: string; readonly value: string } {
   const slash = id.lastIndexOf('/');
   const folder = slash < 0 ? '' : id.slice(0, slash + 1);
@@ -129,7 +104,6 @@ export function splitEntryId(id: string): { readonly folder: string; readonly va
   return { folder, value };
 }
 
-/** A rename's new slug, at the boundary: already normalised, never empty, within the bound. */
 export function parseEntrySlugText(input: unknown): string {
   const slug = text(input);
   if (slug.length === 0) {
@@ -145,26 +119,24 @@ export function parseEntrySlugText(input: unknown): string {
   return slug;
 }
 
-/** A document's Slug field, from the wire. */
 export function parseEntrySlug(input: unknown): EntrySlug {
   const value = record(input);
   const folder = text(value['folder']);
-  if (folder.length > ENTRY_SLUG_LIMITS.folderCharsMax) {
+  if (folder.length > LIMITS.ipcPathCharsMax) {
     throw new Error('The entry folder is too long.');
   }
   if (folder !== '' && !folder.endsWith('/')) {
     throw new Error('An entry folder ends with a slash.');
   }
   const stored = text(value['value']);
-  if (stored.length > ENTRY_SLUG_LIMITS.folderCharsMax || stored.includes('/')) {
+  if (stored.length > LIMITS.ipcPathCharsMax || stored.includes('/')) {
     throw new Error('Invalid entry slug.');
   }
   const taken = value['taken'];
-  if (!Array.isArray(taken) || taken.length > ENTRY_SLUG_LIMITS.takenMax) {
-    throw new Error('Expected the slugs already taken, within the bound.');
+  if (!Array.isArray(taken)) {
+    throw new Error('Expected the slugs already taken.');
   }
   const slugs = taken.map((each: unknown) => text(each));
-  assert(slugs.length <= ENTRY_SLUG_LIMITS.takenMax, 'Taken slugs are bounded');
   return { folder, value: stored, taken: slugs, rename: parseRename(value['rename']) };
 }
 
@@ -180,10 +152,10 @@ function parseRename(input: unknown): EntrySlugRename {
   if (reason.length === 0 || reason.length > ENTRY_SLUG_LIMITS.reasonCharsMax) {
     throw new Error('A locked slug says why, briefly.');
   }
-  return { kind: 'locked', reason };
+  const reasonRef = parseOptionalMessageRef(value['reasonRef']);
+  return reasonRef === undefined ? { kind: 'locked', reason } : { kind: 'locked', reason, reasonRef };
 }
 
-// Cut at the last hyphen before the bound, so a long name loses whole words.
 function cut(slug: string, max: number): string {
   if (slug.length <= max) {
     return slug;

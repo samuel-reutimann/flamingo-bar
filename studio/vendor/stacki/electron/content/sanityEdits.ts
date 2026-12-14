@@ -1,14 +1,3 @@
-// Edits to a Sanity collection as a whole, from the CMS panel: a new document,
-// deleting documents, and dragging one into a new place.
-//
-//   New      a draft of the collection's type, nothing published; in an ordered
-//            collection it is ranked after the last document.
-//   Delete   what Sanity Studio's Delete does, after the panel has confirmed it:
-//            a published document goes with its draft; a draft that was never
-//            published is discarded. Sanity keeps the history of both.
-//   Move     what the orderable-document-list plugin does: the moved document's
-//            rank, on its published document and its draft alike, becomes one
-//            between its new neighbours' (sanityRank.ts). Only it is written.
 
 import { randomUUID } from 'node:crypto';
 import { assert } from '../../shared/core/assert';
@@ -87,14 +76,12 @@ export async function sanityMove(target: SanityDataset, move: RemoteMove): Promi
   await sanityRequest(target, `mutate/${target.dataset}`, { mutations: patches });
 }
 
-// Which of these documents, and their drafts, exist.
 async function existingIds(target: SanityDataset, ids: readonly string[]): Promise<Set<string>> {
   const all = ids.flatMap((id) => [id, `drafts.${id}`]);
   const found = await sanityQuery(target, '*[_id in $ids]._id', { ids: all }, 'raw');
   return new Set(Array.isArray(found) ? found.filter((id) => typeof id === 'string') : []);
 }
 
-// Each document's rank: its published document's, which the plugin writes, else its draft's.
 async function ranksOf(target: SanityDataset, ids: readonly string[]): Promise<Map<string, string>> {
   const all = ids.flatMap((id) => [id, `drafts.${id}`]);
   const rows = await sanityQuery(target, '*[_id in $ids]{_id, orderRank}', { ids: all }, 'raw');
@@ -117,12 +104,6 @@ async function lastRank(target: SanityDataset, type: string): Promise<string | u
   return isRank(rank) ? rank : undefined;
 }
 
-/**
- * Publish, discard or unpublish, with Sanity's own actions — what the Studio's
- * Publish button and its menu do. Publishing needs a draft; discarding a draft
- * that was never published removes the document; unpublishing keeps its
- * content as a draft.
- */
 export async function sanityAct(target: SanityDataset, id: string, action: RemoteDocumentAction): Promise<void> {
   assert(!id.startsWith('drafts.'), 'An action names the published id');
   const existing = await existingIds(target, [id]);

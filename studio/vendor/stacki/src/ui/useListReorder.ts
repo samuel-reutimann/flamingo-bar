@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HTMLAttributes, MutableRefObject, RefCallback } from 'react';
 import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
+import { dropEdgeOf, type DropEdge } from './DropLine';
 
 interface ReorderOptions {
   readonly count: number;
@@ -21,8 +22,6 @@ interface ReorderState {
 }
 type RowProps = HTMLAttributes<HTMLElement> & { readonly ref: RefCallback<HTMLElement> };
 
-// The renderer owns one gesture and at most one element slot per bounded row.
-// Drop indices are measured before removal, preserving the editor's splice API.
 export default function useListReorder({ count, onMove, disabled = false }: ReorderOptions) {
   assert(Number.isSafeInteger(count), 'Reorder count must be a safe integer');
   assert(count >= 0, 'Reorder count must be nonnegative');
@@ -52,7 +51,6 @@ export default function useListReorder({ count, onMove, disabled = false }: Reor
     },
     [count],
   );
-  // A press arms the gesture; the drag starts once the pointer has moved far enough.
   const arm = useCallback((index: number, y: number) => {
     start.current = { index, y };
     setTo(index);
@@ -69,6 +67,7 @@ export default function useListReorder({ count, onMove, disabled = false }: Reor
     rowProps: (index: number) => reorderRowProps(index, state, { disabled }),
     slotProps: (index: number) => ({ ref: reorderRowRef(rows, index) }),
     rowClass: (index: number) => reorderRowClass(index, { from, to, count }),
+    dropEdge: (index: number): DropEdge | undefined => (from === undefined ? undefined : dropEdgeOf(index, to, count)),
   };
 }
 
@@ -110,8 +109,6 @@ function useReorderEvents(state: ReorderState, onMove: ReorderOptions['onMove'])
       window.removeEventListener('pointercancel', finish);
       window.removeEventListener('keydown', key);
     };
-    // Arming a click changes `to`, so stable onMove callbacks still install
-    // listeners before the first move crosses the drag threshold.
   }, [start, from, to, setFrom, setTo, indexAt, onMove, finish]);
 }
 

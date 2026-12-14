@@ -30,8 +30,6 @@ export function withDeclaredTypes(fields: readonly CmsField[], declared: Declare
       return field;
     }
     if (field.type === 'list' && chosen === 'objects') {
-      // A new repeater holds no entries yet, and `[]` reads as a list; the
-      // declaration is the only record of what it was made to hold.
       return { ...field, type: chosen };
     }
     if (STRUCTURAL.includes(field.type)) {
@@ -41,15 +39,12 @@ export function withDeclaredTypes(fields: readonly CmsField[], declared: Declare
   });
 }
 
-// A declared textual role survives odd literal values; a structural change must
-// select the matching control so an object cannot be overwritten by a text input.
 export function bestType(collectionType: FieldType, value: unknown): FieldType {
   const own = inferType(value);
   if (own === 'empty') {
     return collectionType;
   }
   if (own === 'list' && collectionType === 'objects' && toArray(value)?.length === 0) {
-    // An empty array fits either array control; the collection's type decides.
     return collectionType;
   }
   if (STRUCTURAL.includes(own)) {

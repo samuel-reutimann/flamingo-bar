@@ -1,4 +1,3 @@
-// Main-process state is owned here; mutable fields never cross IPC by reference.
 import type { ChildProcess } from 'child_process';
 import type { Data } from '../../shared/core/boundary';
 
@@ -12,7 +11,7 @@ export type AssetEntry = {
   readonly name: string;
   readonly parent: string;
   readonly root: string;
-} & ({ readonly isDir: true; readonly isRoot?: true } | { readonly isDir: false; readonly size: number; readonly abs: string });
+} & ({ readonly isDir: true; readonly isRoot?: true } | { readonly isDir: false; readonly size: number; readonly abs: string; readonly modifiedMs?: number });
 export interface CmsFile {
   readonly rel: string;
   readonly name: string;
@@ -41,10 +40,11 @@ export interface GitInfo {
   head?: string | undefined;
   userEmail?: string | undefined;
   trunk?: string | undefined;
+  defaultBranch?: string | undefined;
   dirtyFiles?: string[];
+  changedLines?: number | undefined;
   hasUpstream?: boolean;
 }
-// Null remains the existing process-lifecycle sentinel and wire representation.
 export type DevServer = {
   readonly url: string;
   readonly projectPath: string;

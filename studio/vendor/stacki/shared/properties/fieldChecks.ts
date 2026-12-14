@@ -1,31 +1,8 @@
-// The checks a content collection's field can state, each one a zod method in
-// the content config (astroSchemaEdit.ts writes and reads them):
-//
-//   text      .min() .max() .length()  characters; .regex() a pattern;
-//             .startsWith() .endsWith() .includes(); .trim(); .toLowerCase()
-//             or .toUpperCase()
-//   number    .min() .max(); .gt() .lt() (exclusive); .int(); .positive()
-//             .negative() .nonnegative() .nonpositive(); .multipleOf()
-//   date      .min(new Date(…)) .max(new Date(…))
-//   list      .min() .max() .length()  items
-//   image     a width and height range, as Astro's docs refine an image
-//   any       .nullable()
-//
-// with, beside them, an option field's values (`z.enum([…])`) and a default
-// (`.default(…)`). Image file size is not among them: Astro's image metadata
-// holds a width, a height and a format, not a size.
 
 import { record, text } from '../core/boundary';
 import { assert } from '../core/assert';
 import type { SettingsFieldKind } from './collectionSettings';
 
-export const FIELD_CHECK_LIMITS = {
-  textCharsMax: 500,
-  optionsMax: 100,
-  optionCharsMax: 200,
-} as const;
-
-/** Every check, with the kind of value it takes. */
 export const FIELD_CHECKS = {
   min: 'number',
   max: 'number',
@@ -63,17 +40,14 @@ type CheckValue<K extends FieldCheckKey> = {
   readonly date: string;
 }[(typeof FIELD_CHECKS)[K]];
 
-/** A field's checks: each one set, or absent. */
 export type FieldChecks = { readonly [K in FieldCheckKey]?: CheckValue<K> };
 
-/** A default as a config can write it: text, a number, or a switch's state. */
 export type FieldDefault = string | number | boolean;
 
 const SIGNS: readonly NumberSign[] = ['positive', 'negative', 'nonnegative', 'nonpositive'];
 const CASES: readonly LetterCase[] = ['lower', 'upper'];
 const CHECK_KEYS = Object.keys(FIELD_CHECKS).filter(isCheckKey);
 
-/** The checks a field of `kind` offers, in the order its settings show them. */
 export function checksFor(kind: SettingsFieldKind): readonly FieldCheckKey[] {
   switch (kind) {
     case 'text':
@@ -94,6 +68,7 @@ export function checksFor(kind: SettingsFieldKind): readonly FieldCheckKey[] {
     case 'multiImage':
     case 'multiReference':
     case 'list':
+    case 'repeater':
       return ['min', 'max', 'length', 'nullable'];
     case 'switch':
     case 'option':
@@ -112,7 +87,6 @@ export function checksFor(kind: SettingsFieldKind): readonly FieldCheckKey[] {
   }
 }
 
-/** A field's checks from the wire: known keys, values of their kinds, ranges in order. */
 export function parseFieldChecks(input: unknown): FieldChecks {
   const value = input === undefined ? {} : record(input);
   const checks: Record<string, unknown> = {};
@@ -134,23 +108,22 @@ export function parseFieldChecks(input: unknown): FieldChecks {
   return parsed;
 }
 
-/** An option field's values: a few, each a short line, none twice. */
 export function parseFieldOptions(input: unknown): readonly string[] | undefined {
   if (input === undefined) {
     return undefined;
   }
-  if (!Array.isArray(input) || input.length === 0 || input.length > FIELD_CHECK_LIMITS.optionsMax) {
-    throw new Error('An option field has 1 to 100 options.');
+  if (!Array.isArray(input) || input.length === 0) {
+    throw new Error('An option field has at least one option.');
   }
   const items: readonly unknown[] = input;
   const options = items.map((item) => text(item).trim());
-  if (options.some((option) => option.length === 0 || option.length > FIELD_CHECK_LIMITS.optionCharsMax)) {
-    throw new Error('An option is 1 to 200 characters.');
+  if (options.some((option) => option.length === 0)) {
+    throw new Error('An option cannot be empty.');
   }
   if (new Set(options).size !== options.length) {
     throw new Error('An option is listed twice.');
   }
-  assert(options.length <= FIELD_CHECK_LIMITS.optionsMax, 'Options are bounded');
+  assert(options.length === items.length, 'Every option is kept');
   return options;
 }
 
@@ -161,11 +134,7 @@ export function parseFieldDefault(input: unknown): FieldDefault | undefined {
   if (typeof input === 'number' && Number.isFinite(input)) {
     return input;
   }
-  const value = text(input);
-  if (value.length > FIELD_CHECK_LIMITS.textCharsMax) {
-    throw new Error('A default is at most 500 characters.');
-  }
-  return value;
+  return text(input);
 }
 
 function checkValue(key: FieldCheckKey, input: unknown): unknown {
@@ -193,8 +162,8 @@ function checkValue(key: FieldCheckKey, input: unknown): unknown {
     }
     case 'text': {
       const value = text(input);
-      if (value.length === 0 || value.length > FIELD_CHECK_LIMITS.textCharsMax) {
-        throw new Error(`${key} is 1 to 500 characters.`);
+      if (value.length === 0) {
+        throw new Error(`${key} cannot be empty.`);
       }
       if (key === 'pattern') {
         assertPattern(value);
@@ -206,7 +175,6 @@ function checkValue(key: FieldCheckKey, input: unknown): unknown {
   }
 }
 
-// A pattern is written into the config as a regular expression literal: it must be one.
 function assertPattern(pattern: string): void {
   try {
     new RegExp(pattern);
@@ -232,7 +200,6 @@ function ordered(low: number | undefined, high: number | undefined, message: str
   }
 }
 
-// The record's values were each checked against their key's kind just above.
 function fromRecord(checks: Record<string, unknown>): FieldChecks {
   const out: { -readonly [K in FieldCheckKey]?: CheckValue<K> } = {};
   for (const key of CHECK_KEYS) {

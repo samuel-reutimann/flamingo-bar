@@ -1,7 +1,3 @@
-// Whether a folder is an installed Astro Studio. Studio's own source (and the
-// Stacki editor it vendors) lives inside the website as `studio/`, but its
-// styles and code belong to the editor, never to the site. Its package identity
-// is checked, so an unrelated website folder named studio is still the site's.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -31,7 +27,6 @@ export function isStudioDirectory(directory: string, name: string): boolean {
     }
     return false;
   } catch {
-    // Missing, unreadable or malformed metadata does not identify an editor installation.
     return false;
   }
 }

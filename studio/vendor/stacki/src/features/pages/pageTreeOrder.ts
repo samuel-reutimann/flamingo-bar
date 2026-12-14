@@ -26,6 +26,5 @@ export function orderedPageTree(tree: PageTreeNode, relative: string, order: Pag
     ...pages.filter((page) => !leadsFolders(page.base)).map(pageEntry),
   ];
   const rank = new Map(order.entries.map((key, index) => [key, index]));
-  // Stable sorting retains the default order for newly discovered files and folders.
   return [...defaults].sort((left, right) => (rank.get(left.key) ?? order.entries.length) - (rank.get(right.key) ?? order.entries.length));
 }

@@ -6,8 +6,8 @@ Built on the **Lumos** Astro starter framework, reskinned to a dark
 neon-pink/black brand instead of Lumos's default lime-green look.
 
 German (`de-CH`) content throughout. Events, the drink menu and the opening
-hours come from content collections and are edited in Keystatic (`/keystatic`)
-or Stacki; the remaining page copy is hardcoded in `.astro` files.
+hours come from content collections and are edited in Stacki Studio
+(`studio.flamingobar.ch/studio`) or the Stacki desktop app; the remaining page copy is hardcoded in `.astro` files.
 
 The design source of truth is the static HTML/CSS mockup at
 `../Website UI mockups project/` (sibling directory, `index.html` +
@@ -349,7 +349,7 @@ the comment above `BUSINESS` in `src/consts.ts`: the legal form and the
 CHE numbers for the Impressum (those lines are omitted until they exist —
 don't reintroduce bracket placeholders on a page the law requires), the
 never-confirmed Instagram URL, and the deliberately absent `geo` block.
-Event dates are sample content the bar replaces in Keystatic. The drink
+Event dates are sample content the bar replaces in Stacki Studio. The drink
 prices are **real**: they come from the bar's printed Getränkekarte
 (`~/Downloads/Getraenkekarte.pdf`, Stand 20. August 2026). The printed card
 has no cocktail or longdrink section, so the site has none either — don't
@@ -396,33 +396,35 @@ Events, the drink menu and the opening hours live in
 
 Three tools read and write the same files:
 
-- **Keystatic** at `/keystatic` — this is what the bar owner uses.
-  Configured in `keystatic.config.ts`, labels in German.
-- **Stacki** — reads `src/content.config.ts` and renders matching fields.
+- **Stacki Studio** (`https://studio.flamingobar.ch/studio`, see
+  `STUDIO.md`) and the Stacki desktop app — both read
+  `src/content.config.ts` and render matching fields in the CMS panel. This
+  is what the bar owner uses. There is no other CMS: Keystatic was removed
+  in December 2026.
 - **The build** — pages call the helpers in `src/utils/content.ts`.
 
 The rules:
 
-- A field added to `keystatic.config.ts` must be added to
-  `src/content.config.ts` too, or the build fails with a Zod error.
+- `src/content.config.ts` is the only schema. Keep collections on Astro's
+  `glob()` (one YAML file per entry) or `file()` (all entries in one YAML
+  file) loaders: those are the kinds Stacki Studio can edit. A custom loader
+  would show up read-only.
 - The **option lists live in `src/content/options.ts`** and nowhere else.
-  Keystatic needs `{ label, value }` for its dropdowns, Zod needs the bare
-  values for `z.enum()`; both derive from that one file. They used to be
-  typed out separately in the two configs, so a new category broke one side
-  or silently never appeared on the other.
+  Pages need `{ label, value }` for headings and chips, Zod needs the bare
+  values for `z.enum()` (Stacki builds its dropdowns from them); both derive
+  from that one file.
 - Event `start`/`end` are **local time without an offset**
-  (`2026-08-21T21:00`) — the only format Keystatic's `fields.datetime`
-  accepts. Read them with `parseLocal()` from `src/utils/dates.ts`, which
+  (`2026-08-21T21:00`). Read them with `parseLocal()` from `src/utils/dates.ts`, which
   resolves them in `Europe/Zurich`; plain `new Date()` would read them as
   the build machine's time, which is UTC on Cloudflare. `isoWithOffset()`
   produces the full form for structured data. The Zod field is a regex, so a
   wrong format stops the build instead of shifting every event by an hour.
-- Optional text fields go through `optionalText`, which turns Keystatic's
-  empty string into `undefined`. Without it `opens: ""` reaches `toMinutes()`
+- Optional text fields go through `optionalText`, which turns an emptied
+  field's `""` into `undefined`. Without it `opens: ""` reaches `toMinutes()`
   and yields `NaN`.
 - `menuSections` entries are found by their `section` field, not by
-  filename — Keystatic derives the filename from the heading, so renaming a
-  heading would otherwise drop the intro text.
+  filename — the filename comes from the heading when an entry is created, so
+  renaming a heading would otherwise drop the intro text.
 - `price` is the display string (`"CHF 13.–"`, `"Auf Anfrage"`) and may be
   absent; `priceCHF` is the same amount as a number and is set **only** when
   the price is fixed. Structured data uses `priceCHF`, so it never claims a
@@ -459,21 +461,12 @@ serializes the hours into a `<script type="application/json" id="hours-data">`
 tag on every page and `hours.ts` reads that. Its exported function
 signatures are unchanged; don't inline the times back into it.
 
-## Keystatic
+## Deployment
 
-Admin UI at `/keystatic`. It needs server-side code, which is why the
-project now has `@astrojs/cloudflare` and deploys as a Worker instead of a
-flat asset bundle. Content pages stay prerendered.
-
-Storage is `cloud`, project `flamingo-bar/flamingo-bar` on keystatic.cloud,
-backed by the GitHub repo `samuel-reutimann/flamingo-bar`. The client signs
-in to Keystatic Cloud and needs no GitHub account of their own. Each save is
-a commit on `main`, which triggers the Cloudflare build.
-
-Keystatic Cloud only accepts logins from the URLs listed under **Project
-URLs** in the cloud project. When the site moves to a new domain, add it
-there or the login fails. "Allow local development" is on, so
-`http://127.0.0.1:4321/keystatic` works too.
+The project deploys as a Worker (`@astrojs/cloudflare`) rather than a flat
+asset bundle because `robots.txt` and `/__studio-deployment` run server-side.
+Content pages stay prerendered. Content edits arrive as commits on `main`
+(from Stacki Studio's Publish), which trigger the Cloudflare build.
 
 Deploy with:
 

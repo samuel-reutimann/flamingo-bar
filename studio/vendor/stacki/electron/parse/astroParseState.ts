@@ -1,14 +1,9 @@
-// The template parser's shared state: the bail that stops a parse the
-// editor cannot represent, the bounds every parse runs within, the shapes a
-// tag parse returns, and the branch nodes of conditional markup.
 
 import { LIMITS } from '../../shared/core/limits';
 import type { ParserNode, BranchNode, ParseBail, ParsedTemplate } from './astroParserTypes';
-import { makeId, required } from './astroAttrs';
+import { makeId, required, type tagFields } from './astroAttrs';
 import { findMatchingParen } from './astroScan';
 
-// A branch spans its side of the conditional as written, whitespace trimmed:
-// `( <p/> )` after the `?`, or the markup after the `&&`.
 export function makeBranch(name: 'then' | 'else', children: ParserNode[], raw: string, base: number | undefined): BranchNode {
   const branch: BranchNode = { id: makeId(), kind: 'branch', name, children };
   if (base !== undefined) {
@@ -19,20 +14,8 @@ export function makeBranch(name: 'then' | 'else', children: ParserNode[], raw: s
   return branch;
 }
 
-// Whether a branch renders markup, as opposed to a value.
 export const branchIsMarkup = (kids: readonly ParserNode[] | undefined) => (kids || []).some((kid) => kid.kind !== 'expr' && kid.kind !== 'text');
 
-// The other side of a conditional whose one side is markup: a plain value, as
-// an expression child.
-//
-// `{href ? (<a …>{heading}</a>) : (heading)}` — the LinkCard pattern — used to
-// be code in the navigator, whole, because one of its branches was a bare name
-// rather than a tag. Which meant a conditional around an anchor read as a wall
-// of JSX, and neither the anchor nor the fallback could be selected.
-//
-// Written with braces, like every other expression node: it lands in JSX
-// context on the canvas (inside the branch's Fragment). The writer takes them
-// off again for the file, where a branch's parens are JS.
 export function exprBranch(raw: string, base: number | undefined = undefined): ParserNode[] | undefined {
   const text = String(raw);
   let expression = text.trimStart();
@@ -46,8 +29,6 @@ export function exprBranch(raw: string, base: number | undefined = undefined): P
     }
     expression = trimmed.trimEnd();
   }
-  // Markup that failed to parse is not a value — sending it back as an opaque
-  // expression would hide a real bail behind a node that looks fine.
   if (!expression || expression.startsWith('<')) {
     return undefined;
   }
@@ -59,11 +40,6 @@ export function exprBranch(raw: string, base: number | undefined = undefined): P
   return [node];
 }
 
-// What made the last parse give up, so the code-view banner can name the
-// construct and point at it instead of listing everything it might have been.
-// parseTemplate recurses into children, and the innermost frame is the one that
-// actually found the problem — so only the first bail of a run is kept, and
-// parsePage clears it before starting.
 export const parseState: {
   lastBail: ParseBail | undefined;
   depth: number;
@@ -87,9 +63,14 @@ export function resetParseBail(): void {
 }
 
 export type TemplateTagResult =
-  | { readonly kind: 'tag'; readonly node: ParserNode; readonly end: number }
-  | { readonly kind: 'bail'; readonly what: string }
-  | { readonly kind: 'child-bail' };
+  { readonly kind: 'tag'; readonly node: ParserNode; readonly end: number } | { readonly kind: 'bail'; readonly what: string } | PairedTagOpen;
+
+export interface PairedTagOpen {
+  readonly kind: 'open';
+  readonly open: TemplateTagOpen;
+  readonly closeIndex: number;
+  readonly inner: string;
+}
 
 export function parseTemplateAt(node: ParserNode, base: number | undefined, from: number, to: number): ParserNode {
   if (base === undefined) {
@@ -104,13 +85,12 @@ export interface TemplateTagOpen {
   readonly base: number | undefined;
   readonly name: string;
   readonly attrs: string;
+  readonly fields: ReturnType<typeof tagFields>['fields'];
   readonly afterOpen: number;
   readonly shorthand: boolean;
   readonly kind: 'component' | 'element';
 }
 
-// Conditional branch wrappers and inserted inline spaces count as real nodes,
-// even though they do not advance the source scanner's emission counter.
 export function parseTemplateWithinBounds(nodes: readonly ParserNode[]): boolean {
   if (nodes.length > LIMITS.treeNodesMax) {
     return false;

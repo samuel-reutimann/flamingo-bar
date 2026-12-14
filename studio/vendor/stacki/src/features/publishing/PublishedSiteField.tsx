@@ -1,14 +1,33 @@
 import type { PublishConfig } from '../../../shared/properties/publishConfig';
 import { savedPublishedSite } from '../../../shared/properties/publishSite';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import { withDetail } from './customHosting';
+import { hostingKey } from './PublishHosting';
 
 export function PublishedSiteField({ config, change }: { readonly config: PublishConfig; readonly change: (config: PublishConfig) => void }) {
+  const translate = useTranslate();
   const hosting = config.hosting;
-  if (hosting.provider === 'none') {
+  const custom = config.customHosting;
+  if (custom !== undefined) {
+    return (
+      <label className="publish-field">
+        <span className="publish-label">{translate('publish.site.label')}</span>
+        <input
+          type="url"
+          value={custom.siteUrl ?? ''}
+          placeholder="https://example.com"
+          maxLength={2048}
+          onChange={(event) => change({ ...config, customHosting: withDetail(custom, 'siteUrl', event.currentTarget.value.trim()) })}
+        />
+      </label>
+    );
+  }
+  if (hosting.provider === 'none' || hostingKey(hosting) === '') {
     return undefined;
   }
   return (
     <label className="publish-field">
-      <span className="publish-label">Published site URL</span>
+      <span className="publish-label">{translate('publish.site.label')}</span>
       <input
         type="url"
         value={savedPublishedSite(config)?.url ?? ''}
@@ -21,7 +40,7 @@ export function PublishedSiteField({ config, change }: { readonly config: Publis
           change(url === '' ? withoutSite : { ...withoutSite, publishedSite: { hosting, source: 'manual', url } });
         }}
       />
-      <small>Optional. Used by the open-site arrow, even when hosting discovery is unavailable.</small>
+      <small>{translate('publish.site.hint')}</small>
     </label>
   );
 }

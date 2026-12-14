@@ -1,6 +1,3 @@
-// What the borders section's controls share: the writers they are handed,
-// `!important` split and joined, the provenance-aware label and the live
-// value field (BordersSection.tsx).
 
 import type { ReactNode } from 'react';
 import FieldLabel from './components/FieldLabel';
@@ -9,6 +6,7 @@ import ProvenanceList from './ProvenanceList';
 import type { ResolvedProp } from './model/resolved';
 import SharedLiveInput from './components/LiveInput';
 import { displayOf } from './model/styleDisplay';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 
 export type SetProp = (prop: string, value: string, important: boolean) => void;
 export type ClearProp = (prop: string | string[]) => void;
@@ -27,13 +25,13 @@ export type Props = {
 
 export const stripImportant = (value: string) => value.replace(/\s*!important\s*$/i, '').trim();
 
-// ─────────────────── Provenance-aware label (mirrors SizeLabel) ───────────────────
 
 export function OverrideNote({ selector, onSelect }: { selector: string; onSelect: () => void }) {
+  const translate = useTranslate();
   return (
     <div className="embed-editor_override-note">
-      <span>Overridden by a more specific selector:</span>
-      <button type="button" className="embed-editor_override-note-sel" title="Select this selector" onClick={onSelect}>
+      <span>{translate('style.bordersKit.overriddenBySelector')}</span>
+      <button type="button" className="embed-editor_override-note-sel" data-tooltip={translate('style.bordersKit.selectSelector')} onClick={onSelect}>
         {selector}
       </button>
     </div>
@@ -54,14 +52,12 @@ export function PropLabel({
   label: ReactNode;
   prop: string;
   clearProps?: string[];
-  /** Extra class on the label — the corner glyphs use it to size their pill. */
   className?: string;
 } & Pick<Props, 'read' | 'busy' | 'clearProp' | 'onProvenance' | 'onSelectSelector'>) {
+  const translate = useTranslate();
   const resolved = read(prop);
   const display = displayOf(resolved);
   const contributors = resolved?.contributors ?? [];
-  // A grouped label (the four corners, all four edges) names every property it
-  // writes in its tooltip; a single-property one just names its own.
   const tip = clearProps ?? [prop];
   if (display.present && !display.isSelected) {
     return (
@@ -76,9 +72,9 @@ export function PropLabel({
       {...(display.present ? {} : { inheritedProp: prop })}
       disabled={busy}
       onReset={() => clearProp(clearProps ?? prop)}
-      resetLabel="Clear"
+      resetLabel={translate('style.bordersKit.clear')}
       tooltip={<PropTip props={tip} />}
-      {...(display.overridden ? { title: `Overridden by ${display.winnerSelector}` } : {})}
+      {...(display.overridden ? { title: translate('style.bordersKit.overriddenBy', { selector: display.winnerSelector }) } : {})}
       menuNote={(close) => (
         <>
           {display.overridden ? (
@@ -106,11 +102,7 @@ export function PropLabel({
   );
 }
 
-// ─────────────────── Live value field ───────────────────
 
-// The panel's shared field (components/LiveInput), in this section's own box —
-// the border rows lay their fields out beside a swatch, so the wrapper is theirs
-// while the field itself is the same one every other row uses.
 export function LiveInput(props: Omit<Parameters<typeof SharedLiveInput>[0], 'wrapClassName'>) {
   return <SharedLiveInput wrapClassName="embed-editor_field embed-editor_border-field" {...props} />;
 }

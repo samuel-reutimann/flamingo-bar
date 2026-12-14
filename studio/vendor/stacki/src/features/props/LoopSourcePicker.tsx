@@ -1,73 +1,66 @@
-// What a loop goes over, chosen the way a value is bound: a tree of what the
-// project and the page hold, each row with what it holds beside it. A
-// collection opens to one of its items, so its fields can be seen before it
-// is chosen, and a list inside an item (every campus's pastors) can be
-// chosen itself; a list on the page opens the same way, down to the lists in
-// its items. None and Custom list sit above the tree, and in a component
-// "New List property" too: it declares a list prop with the fields its items
-// have and loops over it, so the items' fields are the loop item's fields.
-//
-// The tree is the data picker's own (DataPicker.tsx), fed with the project's
-// collections from the catalog and the page's lists from its data tree.
 
 import { useCallback, useRef, useState } from 'react';
+import { escapeRegExp } from '../../../shared/core/regExpText';
 import type { ReactNode, RefCallback } from 'react';
 import DataPicker, { type DataPickerProps, type PickerNode } from './DataPicker';
 import NewPropForm from './NewPropForm';
 import type { NewPropHost, NewPropSeed } from './newPropModel';
 import { ChevronDownIcon, TextIcon, CloseIcon, PlusIcon } from '../../ui/Icons';
 import { assert } from '../../../shared/core/assert';
-import { LIMITS } from '../../../shared/core/limits';
+import { LIMITS, PLATFORM_LIMITS } from '../../../shared/core/limits';
 import { fromSample, type TreeNode } from '../../editor/dataSample';
 import { listsOnly } from '../../editor/dataSuggest';
 import { isGroqPath, type FieldList } from '../../editor/loopFieldList';
 import { toRecord } from '../../../shared/core/record';
 import type { LoopSource } from '../../editor/loopQuery';
+import type { ImportNeed } from '../../editor/dataSample';
+import { projectDataNames, projectDataRows } from './loopProjectData';
 import type { LoopCatalog } from './loopCatalog';
+import { componentNameOf } from './dataPickerModel';
 import { RowPopup } from './LoopRows';
+import { pickerPaths, useBindOverrideOnPress } from './bindOverride';
+import { OverrideNote } from '../../ui/OverrideNote';
+import { ENGLISH_TRANSLATE } from '../../../shared/properties/i18n/englishTranslator';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 
-/** The page's data, as the data picker reads it, for the Source picker. */
 export interface SourcePickerData {
   readonly tree: readonly TreeNode[];
-  /** One sampled item per collection, by name, once asked for. */
   readonly samples: Readonly<Record<string, unknown>>;
   readonly onNeedSample?: ((collection: string, index?: number) => void) | undefined;
   readonly onStepItem?: DataPickerProps['onStepItem'];
-  /** The frontmatter, so imported functions are not offered as lists. */
   readonly frontmatter: string;
+  readonly file: string | undefined;
+  readonly projectModules?: Readonly<Record<string, string>> | undefined;
 }
 
-/** What a pick in the Source picker means. */
 export type SourcePick =
   | { readonly kind: 'empty' }
   | { readonly kind: 'list' }
   | { readonly kind: 'collection'; readonly source: LoopSource }
   | { readonly kind: 'field'; readonly list: FieldList }
-  | { readonly kind: 'value'; readonly data: string };
+  | { readonly kind: 'value'; readonly data: string; readonly import?: ImportNeed | undefined };
 
-/** A List property the Source menu can make: the component it goes in, and what the form starts from. */
 export interface NewListOffer {
-  /** Its `create` declares the prop and points the loop at it. */
   readonly host: NewPropHost;
   readonly seed: NewPropSeed;
 }
 
 const PICKER_HEIGHT_PX_MAX = 460;
-const FIELD_PATH_DEPTH_MAX = 8;
+const FIELD_PATH_DEPTH_MAX = PLATFORM_LIMITS.arrayLengthMax;
 
 export function SourcePicker(props: {
   readonly label: ReactNode;
   readonly icon: ReactNode;
-  /** The tree path of what the loop reads now, which the picker marks. */
   readonly current: string | undefined;
   readonly catalog: LoopCatalog | undefined;
   readonly data: SourcePickerData | undefined;
-  /** One document of a Sanity type, so its row opens to what documents hold. */
   readonly loadSanitySample?: ((type: string) => Promise<unknown>) | undefined;
-  /** In a component: "New List property", which makes one and loops over it. */
   readonly newList?: NewListOffer | undefined;
+  readonly bound?: boolean;
   readonly onPick: (pick: SourcePick) => void;
 }) {
+  const translate = useTranslate();
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const newList = props.newList;
@@ -78,16 +71,36 @@ export function SourcePicker(props: {
     setOpen(false);
     props.onPick(pick);
   };
+  const override = useBindOverrideOnPress();
+  const askApp = (): void =>
+    override.ask(
+      { purpose: 'loop-source', current: props.current, paths: pickerPaths(sourceTree(props.catalog, props.data, sanity.samples, translate)) },
+      {
+        onPicked: (path) => {
+          const pick = followed(pickOf(path), sanity.samples);
+          if (pick === undefined) {
+            setOpen(true);
+          } else {
+            choose(pick);
+          }
+        },
+        onStacki: () => setOpen(true),
+      },
+    );
   return (
     <>
       <button
         ref={attach}
         type="button"
-        className="dd-trigger loop-source-trigger"
+        className={`dd-trigger loop-source-trigger${props.bound === true ? ' is-bound' : ''}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => {
+        onClick={(event) => {
           setCreating(false);
+          if (!open && override.owner !== undefined && !event.altKey) {
+            askApp();
+            return;
+          }
           setOpen(!open);
         }}
       >
@@ -97,35 +110,40 @@ export function SourcePicker(props: {
           <ChevronDownIcon size={11} />
         </span>
       </button>
+      <OverrideNote point="cms.bind" />
       {open && creating && newList !== undefined && (
-        <RowPopup anchor={anchor} heightPxMax={PICKER_HEIGHT_PX_MAX} label="New List property" onClose={() => setOpen(false)}>
+        <RowPopup anchor={anchor} heightPxMax={PICKER_HEIGHT_PX_MAX} label={translate('props.loop.source.newList')} onClose={() => setOpen(false)}>
           <NewPropForm host={newList.host} seed={newList.seed} onCancel={() => setCreating(false)} onCreated={() => setOpen(false)} />
         </RowPopup>
       )}
       {open && !creating && (
-        <RowPopup anchor={anchor} heightPxMax={PICKER_HEIGHT_PX_MAX} label="Source" onClose={() => setOpen(false)}>
+        <RowPopup anchor={anchor} heightPxMax={PICKER_HEIGHT_PX_MAX} label={translate('props.loop.source.title')} onClose={() => setOpen(false)}>
           <div className="loop-source-picker">
             <div className="loop-source-extras">
               {newList !== undefined && (
                 <button type="button" className="dp-new-prop" onClick={() => setCreating(true)}>
                   <PlusIcon size={11} />
-                  New List property
+                  {translate('props.loop.source.newList')}
                 </button>
               )}
               <button type="button" className="dp-row" onClick={() => choose({ kind: 'empty' })}>
                 <CloseIcon size={11} />
-                <span className="dp-key">None</span>
+                <span className="dp-key">{translate('props.loop.source.none')}</span>
               </button>
               <button type="button" className="dp-row" onClick={() => choose({ kind: 'list' })}>
                 <TextIcon size={11} />
-                <span className="dp-key">Custom list</span>
-                <span className="dp-preview">type the items</span>
+                <span className="dp-key">{translate('props.loop.source.customList')}</span>
+                <span className="dp-preview">{translate('props.loop.source.typeItems')}</span>
               </button>
             </div>
             <DataPicker
-              tree={sourceTree(props.catalog, props.data, sanity.samples)}
+              tree={sourceTree(props.catalog, props.data, sanity.samples, translate)}
               current={props.current}
               footer={false}
+              sources="open"
+              accepts="list"
+              origin={{ file: props.data?.file, page: undefined }}
+              propSettings={newList?.host.propSettings}
               {...(props.data?.onStepItem ? { onStepItem: props.data.onStepItem } : {})}
               onExpand={(node, index) => {
                 if (node.path.startsWith('sanity:')) {
@@ -134,10 +152,10 @@ export function SourcePicker(props: {
                   props.data?.onNeedSample?.(node.query.collection, index);
                 }
               }}
-              onPick={(path) => {
+              onPick={(path, need) => {
                 const pick = followed(pickOf(path), sanity.samples);
                 if (pick !== undefined) {
-                  choose(pick);
+                  choose(need?.kind === 'import' && pick.kind === 'value' ? { ...pick, import: need.import } : pick);
                 }
               }}
             />
@@ -148,18 +166,14 @@ export function SourcePicker(props: {
   );
 }
 
-/** The tree path a loop's source is at, for the picker's mark. */
 export function sourcePath(source: LoopSource): string {
-  return `${source.kind}:${source.collection}`;
+  return source.kind === 'list' ? source.collection : `${source.kind}:${source.collection}`;
 }
 
-/** The tree path of a list inside a collection's items. */
 export function fieldListPath(list: FieldList): string {
   return `${sourcePath(list.source)}.${list.path.join('.')}`;
 }
 
-// A path the tree hands back, as a pick: `astro:campus`, `astro:campus.pastors`,
-// `sanity:pastor`, or a value on the page (`items1`, `pastor.data.tags`).
 export function pickOf(path: string): SourcePick | undefined {
   const collection = /^(astro|sanity):([^.[\]]+)$/.exec(path);
   if (collection?.[1] === 'astro' || collection?.[1] === 'sanity') {
@@ -170,7 +184,6 @@ export function pickOf(path: string): SourcePick | undefined {
   const field = /^(astro|sanity):([^.[\]]+)\.(.+)$/.exec(path);
   if (field?.[1] === 'astro' || field?.[1] === 'sanity') {
     const keys = (field[3] ?? '').split('.');
-    // A list inside one particular item (`[0]`) is not a list of every item's.
     if (keys.some((key) => key === '' || key.includes('[')) || keys.length > FIELD_PATH_DEPTH_MAX) {
       return undefined;
     }
@@ -182,7 +195,6 @@ export function pickOf(path: string): SourcePick | undefined {
   return { kind: 'value', data: path };
 }
 
-// A Sanity list whose items are references is followed to the documents.
 function followed(pick: SourcePick | undefined, samples: Readonly<Record<string, unknown>>): SourcePick | undefined {
   if (pick?.kind !== 'field' || pick.list.source.kind !== 'sanity') {
     return pick;
@@ -196,7 +208,6 @@ function followed(pick: SourcePick | undefined, samples: Readonly<Record<string,
   return reference ? { ...pick, list: { ...pick.list, follow: 'references' } } : pick;
 }
 
-// Sanity documents read once per type while the picker is open.
 function useSanitySamples(load: ((type: string) => Promise<unknown>) | undefined) {
   const [samples, setSamples] = useState<Readonly<Record<string, unknown>>>({});
   const asked = useRef(new Set<string>());
@@ -212,23 +223,22 @@ function useSanitySamples(load: ((type: string) => Promise<unknown>) | undefined
   };
 }
 
-// The project's collections, each opening to one item's fields, then the
-// page's lists.
-function sourceTree(
+export function sourceTree(
   catalog: LoopCatalog | undefined,
   data: SourcePickerData | undefined,
   sanitySamples: Readonly<Record<string, unknown>>,
+  translate: Translator = ENGLISH_TRANSLATE,
 ): readonly PickerNode[] {
-  const nodes: PickerNode[] = [];
+  const collections: PickerNode[] = [];
   for (const collection of catalog?.collections ?? []) {
     const { source } = collection;
-    const preview = collection.count === undefined ? 'collection' : `${collection.count} items`;
+    const preview =
+      collection.count === undefined ? translate('props.loop.source.collection') : translate('props.loop.source.items', { count: collection.count });
     const path = sourcePath(source);
     const sample = source.kind === 'sanity' ? sanitySamples[source.collection] : data?.samples[source.collection];
-    // An Astro entry keeps its fields under `data`; a Sanity document is its fields.
     const fields = sample === undefined ? undefined : fieldsOf(source.kind === 'astro' ? (toRecord(sample)?.['data'] ?? sample) : sample, path);
     const query = { collection: source.collection, name: path };
-    nodes.push({
+    collections.push({
       path,
       key: collection.title,
       kind: 'collection',
@@ -240,14 +250,16 @@ function sourceTree(
       pickable: true,
     });
   }
-  for (const node of pageLists(data)) {
-    nodes.push({ ...node, section: 'loop-page' });
-  }
+  const inComponent = componentNameOf(data?.file) !== undefined;
+  const modules = data?.projectModules ?? {};
+  const taken = data === undefined ? new Set<string>() : projectDataNames(data.tree, modules);
+  const project = data === undefined ? [] : projectDataRows(data.tree, modules);
+  const own = pageLists(data, taken).map((node) => ({ ...node, section: inComponent ? 'loop-component' : 'loop-page' }));
+  const nodes = inComponent ? [...own, ...project, ...collections] : [...collections, ...project, ...own];
   assert(nodes.length <= LIMITS.treeNodesMax, 'The Source tree is bounded');
   return nodes;
 }
 
-// An item's fields, shown with their values; only lists inside it can be chosen.
 function fieldsOf(item: unknown, base: string): readonly PickerNode[] | undefined {
   return listMarked(fromSample(item, base, 1), 0);
 }
@@ -259,22 +271,19 @@ function listMarked(nodes: readonly TreeNode[] | undefined, depth: number): read
   return nodes.map((node) => ({
     ...node,
     pickable: node.kind === 'list',
-    // Inside a list, items are one item's: shown for reading, never chosen.
     children: node.kind === 'list' ? undefined : listMarked(node.children, depth + 1),
   }));
 }
 
-// The page's own lists, without collections (above) or the functions a
-// page imports to call (`queryItems(…)`): a function is not a list.
-function pageLists(data: SourcePickerData | undefined): readonly PickerNode[] {
+function pageLists(data: SourcePickerData | undefined, projectData: ReadonlySet<string>): readonly PickerNode[] {
   if (data === undefined) {
     return [];
   }
   return listsOnly(data.tree).filter((node) => {
-    if (node.section === 'collections' || node.query !== undefined) {
+    if (node.section === 'collections' || node.query !== undefined || projectData.has(node.path)) {
       return false;
     }
-    return !(node.kind === 'import' && calledIn(data.frontmatter, node.key));
+    return !(node.kind === 'imported' && calledIn(data.frontmatter, node.key));
   });
 }
 
@@ -282,5 +291,5 @@ function calledIn(frontmatter: string, name: string): boolean {
   if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
     return false;
   }
-  return new RegExp(`(^|[^\\w$.])${name.replace(/\$/g, '\\$')}\\s*\\(`).test(frontmatter);
+  return new RegExp(`(^|[^\\w$.])${escapeRegExp(name)}\\s*\\(`).test(frontmatter);
 }

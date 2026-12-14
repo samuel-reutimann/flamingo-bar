@@ -1,9 +1,9 @@
 import { assert } from '../core/assert';
 import { boolean, optional, pathText, record, text } from '../core/boundary';
-import type { Result } from '../core/result';
+import { parseOptionalMessageRef, type MessageRef } from '../core/i18n/messageReference';
 
-export const COMMIT_DIFF_LIMITS = { charactersMax: 500_000, linesMax: 10_000 } as const;
-export type CommitDiffResult = Result<string, string>;
+export type CommitDiffResult =
+  { readonly ok: true; readonly value: string } | { readonly ok: false; readonly error: string; readonly errorRef?: MessageRef | undefined };
 
 export interface CommitDiffRequest {
   readonly projectPath: string;
@@ -30,11 +30,10 @@ export function parseCommitDiffResult(input: unknown): CommitDiffResult {
   const value = record(input);
   if (boolean(value['ok'])) {
     const patch = text(value['value']);
-    assert(patch.length <= COMMIT_DIFF_LIMITS.charactersMax, 'Commit diff: character limit exceeded');
-    assert(patch.split('\n').length <= COMMIT_DIFF_LIMITS.linesMax, 'Commit diff: line limit exceeded');
     return { ok: true, value: patch };
   }
-  return { ok: false, error: text(value['error']) };
+  const errorRef = parseOptionalMessageRef(value['errorRef']);
+  return errorRef === undefined ? { ok: false, error: text(value['error']) } : { ok: false, error: text(value['error']), errorRef };
 }
 
 function parseCommitDiffPath(input: unknown): string {

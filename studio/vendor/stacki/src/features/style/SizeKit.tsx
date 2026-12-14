@@ -1,8 +1,5 @@
-// What the size section's fields share: the writers they are handed, the
-// label, the live text field and its draft, and arrow-key steps
-// (SizeSection.tsx).
 
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import FieldLabel from './components/FieldLabel';
 import { PropTip, ProvenanceLabel } from './components/CssPropertyTip';
@@ -12,10 +9,12 @@ import { useFieldDraft } from './model/fieldDraft';
 import ProvenanceList from './ProvenanceList';
 import VariableConnect from './VariableConnect';
 import type { Contributor, ResolvedProp } from './model/resolved';
-import { commitInPlace } from './model/commitInPlace';
-import { useDebouncedLive } from './model/fieldHooks';
+import { commitInPlace } from './model/commitStyleInPlace';
+import { followWhileRendering, useDebouncedLive } from './model/fieldHooks';
 import { displayOf, displayText, keepImportant, parseImportant, withImportant, type Display } from './model/styleDisplay';
 import { useStyleHint } from './model/computedStyle';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { MessageKey } from '../../lib/i18n/localeContext';
 
 export type SetProp = (prop: string, value: string, important: boolean) => void;
 export type ClearProp = (prop: string | string[]) => void;
@@ -29,14 +28,9 @@ export type Props = {
   clearProp: ClearProp;
   liveSetProp: LiveSetProp;
   onProvenance: (prop: string, anchor: DOMRect) => void;
-  /** Switch the panel's pick to the given selector (click the override note tag). */
   onSelectSelector: (selector: string, prop?: string) => void;
 };
 
-// A size control's label: blue (picked selector sets it) → FieldLabel with a
-// clear menu; orange (another selector) → a button opening provenance; unset →
-// a dim caption. When the picked selector sets it but a more specific selector
-// wins, the label goes red + struck through and its menu names the winner.
 export function SizeLabel({
   label,
   prop,
@@ -58,6 +52,7 @@ export function SizeLabel({
   onProvenance: (prop: string, anchor: DOMRect) => void;
   onSelectSelector: (selector: string, prop?: string) => void;
 }) {
+  const translate = useTranslate();
   if (display.present && !display.isSelected) {
     return <ProvenanceLabel label={label} props={[prop]} busy={busy} onProvenance={onProvenance} />;
   }
@@ -68,9 +63,9 @@ export function SizeLabel({
       {...(display.present ? {} : { inheritedProp: prop })}
       disabled={busy}
       onReset={onClear}
-      resetLabel="Clear"
+      resetLabel={translate('style.sizeKit.clear')}
       tooltip={<PropTip props={[prop]} />}
-      {...(display.overridden ? { title: `Overridden by ${display.winnerSelector}` } : {})}
+      {...(display.overridden ? { title: translate('style.sizeKit.overriddenBy', { selector: display.winnerSelector }) } : {})}
       menuNote={(close) => (
         <ProvenanceList
           contributors={contributors}
@@ -88,7 +83,6 @@ export function SizeLabel({
   );
 }
 
-// ─────────────────── Live text field (plain input) ───────────────────
 
 export function LivePropField({
   prop,
@@ -106,6 +100,7 @@ export function LivePropField({
   label: string;
   placeholder: string;
 } & Props) {
+  const translate = useTranslate();
   const display = displayOf(read(prop));
   const field = useLivePropEditing({ prop, display, busy, setProp, clearProp, liveSetProp });
   const computed = useStyleHint(display.present ? '' : prop);
@@ -124,9 +119,10 @@ export function LivePropField({
       />
       <VariableConnect
         code
-        ariaLabel={`Connect ${label} to a variable`}
+        ariaLabel={translate('style.sizeKit.connect', { name: label })}
         disabled={busy}
         prop={prop}
+        canvasProperty={prop}
         onPick={(binding) => {
           const kept = keepImportant(binding, display);
           setProp(prop, kept.value, kept.important);
@@ -151,8 +147,6 @@ export function LivePropField({
   );
 }
 
-// The length field's editing state: the draft that follows the model while
-// nobody is typing, live writes while someone is, and the commit on blur.
 export function useLivePropEditing({
   prop,
   display,
@@ -219,26 +213,20 @@ export function useLivePropEditing({
   };
 }
 
-// ─────────────────── Shared field plumbing ───────────────────
 
-// The join every field shares (model/styleDisplay.ts), re-exported for the size rows.
 export { withImportant };
 
-// A draft that follows `value` while the field is not focused, so an edit made
-// elsewhere shows up without overwriting what someone is typing.
 export function useFollowingDraft(value: string) {
   const [draft, setDraft] = useState(value);
   const focused = useRef(false);
-  useEffect(() => {
+  followWhileRendering(useState(value), value, () => {
     if (!focused.current) {
       setDraft(value);
     }
-  }, [value]);
+  });
   return { draft, setDraft, focused };
 }
 
-// Enter commits in place; an arrow key steps the number under the caret and
-// writes it straight into the input. Returns the stepped text, if any.
 export function stepSizeKey(event: ReactKeyboardEvent<HTMLInputElement>): string | undefined {
   if (event.key === 'Enter') {
     commitInPlace(event.currentTarget);
@@ -255,11 +243,11 @@ export function stepSizeKey(event: ReactKeyboardEvent<HTMLInputElement>): string
   return stepped.text;
 }
 
-export const LENGTH_FIELDS: ReadonlyArray<{ prop: string; label: string; placeholder: string }> = [
-  { prop: 'width', label: 'Width', placeholder: 'Auto' },
-  { prop: 'height', label: 'Height', placeholder: 'Auto' },
-  { prop: 'min-width', label: 'Min W', placeholder: '0px' },
-  { prop: 'min-height', label: 'Min H', placeholder: '0px' },
-  { prop: 'max-width', label: 'Max W', placeholder: 'None' },
-  { prop: 'max-height', label: 'Max H', placeholder: 'None' },
+export const LENGTH_FIELDS: ReadonlyArray<{ prop: string; labelKey: MessageKey; placeholder: string }> = [
+  { prop: 'width', labelKey: 'style.sizeKit.width', placeholder: 'Auto' },
+  { prop: 'height', labelKey: 'style.sizeKit.height', placeholder: 'Auto' },
+  { prop: 'min-width', labelKey: 'style.sizeKit.minWidth', placeholder: '0px' },
+  { prop: 'min-height', labelKey: 'style.sizeKit.minHeight', placeholder: '0px' },
+  { prop: 'max-width', labelKey: 'style.sizeKit.maxWidth', placeholder: 'None' },
+  { prop: 'max-height', labelKey: 'style.sizeKit.maxHeight', placeholder: 'None' },
 ];

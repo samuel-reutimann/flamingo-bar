@@ -1,8 +1,6 @@
 import { gitTransport } from '../../ipc/gitTransport';
-// Renderer Git actions parse invoke results before deciding whether a merge can
-// continue. Payload types share the main-process inventory; responses stay unknown
-// until this boundary because preload does not validate response data.
 import { boolean, count, BOUNDARY_LIMITS, pathText, list, object, optional, record, text } from '../../../shared/core/boundary';
+import { parseOptionalMessageRef, type MessageRef } from '../../../shared/core/i18n/messageReference';
 import type { IpcPayloads } from '../../../shared/ipc/ipcPayloads';
 import type { WireMergeOutcome, WireDeleteOutcome, WireConflictPart } from '../../../shared/ipc/ipcResults';
 
@@ -39,7 +37,6 @@ function parseMergeFiles(input: unknown) {
         return parseConflictPart(part);
       }),
     )(value['parts']);
-    // A side that deleted the file has no text: the key stays, its value undefined.
     const ours = optional(text)(value['ours']);
     const theirs = optional(text)(value['theirs']);
     return { ...mergeFile(value), ours, theirs, parts };
@@ -49,7 +46,7 @@ function parseMergeFiles(input: unknown) {
   }
   return files;
 }
-const mergeSuccess = object({ changed: boolean, resolved: optional(count) });
+const mergeSuccess = object({ changed: boolean, resolved: optional(count), parkedError: optional(text) });
 const mergeConflict = object({ branch: text, files: parseMergeFiles });
 const mergeDirty = object({ branch: text, files: list(text) });
 const parkResult = object({
@@ -58,12 +55,22 @@ const parkResult = object({
   branch: optional(text),
   error: optional(text),
 });
-const unparkResult = object({ restored: boolean, error: optional(text) });
+const unparkFields = object({ restored: boolean, error: optional(text) });
+const unparkResult = (input: unknown): { readonly restored: boolean; readonly error?: string | undefined; readonly errorRef?: MessageRef | undefined } => {
+  const fields = unparkFields(input);
+  return { ...fields, errorRef: parseOptionalMessageRef(record(input)['errorRef']) };
+};
 
 export function parseMergeResult(input: unknown): WireMergeOutcome {
   const value = record(input);
   if (value['ok'] === true) {
-    return { ok: true, into: optional(text)(value['into']), ...mergeSuccess(value) };
+    const parkedErrorRef = parseOptionalMessageRef(value['parkedErrorRef']);
+    return {
+      ok: true,
+      into: optional(text)(value['into']),
+      ...mergeSuccess(value),
+      ...(parkedErrorRef === undefined ? {} : { parkedErrorRef }),
+    };
   }
   if (value['ok'] !== false) {
     throw new Error('Merge result must declare success or failure');
@@ -83,7 +90,9 @@ export function parseDeleteResult(input: unknown): WireDeleteOutcome {
     return { ok: true };
   }
   if (value['ok'] === false && value['unmerged'] === true) {
-    return { ok: false, unmerged: true, message: text(value['message']) };
+    const messageRef = parseOptionalMessageRef(value['messageRef']);
+    const message = text(value['message']);
+    return messageRef === undefined ? { ok: false, unmerged: true, message } : { ok: false, unmerged: true, message, messageRef };
   }
   throw new Error('Delete result must declare success or unmerged commits');
 }

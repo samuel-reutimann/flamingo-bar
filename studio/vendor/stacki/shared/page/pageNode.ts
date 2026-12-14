@@ -1,22 +1,20 @@
-// The page tree every process agrees on. Produced by electron/parse/astroParser.ts
-// (kinds and field names mirror it exactly), consumed by the renderer's
-// editorTree and the IPC bridge. parsePageNode validates what that producer
-// emits and rejects everything else — the boundary is where malformed data
-// dies, and inward code never re-validates.
 
 import { assert } from '../core/assert';
 import type { NodeId } from '../core/brand';
 import { toNodeId, toUtf16Offset } from '../core/brand';
 import { LIMITS } from '../core/limits';
 import { parseImportSlots } from './frontmatter';
+import { LOOP_TAIL_LIMITS, readLoopTail } from './loopTail';
 import { parseUtf16Span, spanContains, spansAscending, type Utf16Span } from '../core/span';
 import type {
   Attr,
   PairedNode,
   RawNode,
   MapNode,
+  FunctionNode,
   LoopFragment,
   CondNode,
+  CondGuard,
   BranchNode,
   MarkdownNodeMetadata,
   AttrSpan,
@@ -29,40 +27,73 @@ import type {
 } from './pageNodeTypes';
 export { assertTreeInvariants } from './pageTreeInvariants';
 
-// The shapes are declared beside this file; every caller still imports them here.
 export type * from './pageNodeTypes';
 
-// Both wire readers validate the interleaving so a malformed child list cannot
-// silently drop executable statements from a general callback.
 export function parseMapBodyParts(input: unknown, children: unknown): readonly string[] {
+  return parseCodeParts(input, children, 'Map.bodyParts');
+}
+
+export function parseFunctionParts(input: unknown, children: unknown): readonly string[] {
+  const parts = parseCodeParts(input, children, 'Function.parts');
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  if (first === undefined || !first.startsWith('{')) {
+    throw new Error('Function.parts: expected the expression’s opening brace first');
+  }
+  if (last === undefined || !last.endsWith('}')) {
+    throw new Error('Function.parts: expected the expression’s closing brace last');
+  }
+  return parts;
+}
+
+export function parseCondGuard(input: unknown, where: string): CondGuard {
+  const record = asRecord(input, where);
+  const open = asString(record['open'], `${where}.open`, LIMITS.nodeValueCharsMax);
+  const middle = asString(record['middle'], `${where}.middle`, LIMITS.nodeValueCharsMax);
+  const gap = asString(record['gap'], `${where}.gap`, LIMITS.nodeValueCharsMax);
+  if (!/^if\b/.test(open)) {
+    fail(where, 'a guard opens with its if');
+  }
+  if (!/\breturn\b/.test(middle)) {
+    fail(where, 'a guard returns early');
+  }
+  if (!/\breturn\b/.test(gap)) {
+    fail(where, 'a guard returns after its early return');
+  }
+  return { open, middle, gap };
+}
+
+function parseCodeParts(input: unknown, children: unknown, where: string): readonly string[] {
   if (!Array.isArray(input)) {
-    throw new Error('Map.bodyParts: expected array');
+    throw new Error(`${where}: expected array`);
   }
   if (input.length > LIMITS.treeNodesMax + 1) {
-    throw new Error('Map.bodyParts: exceeds part limit');
+    throw new Error(`${where}: exceeds part limit`);
   }
   if (!Array.isArray(children) || input.length !== children.length + 1) {
-    throw new Error('Map.bodyParts: expected one more part than markup roots');
+    throw new Error(`${where}: expected one more part than markup roots`);
   }
   let length = 0;
   return input.map((part: unknown) => {
     if (typeof part !== 'string') {
-      throw new Error('Map.bodyParts: expected string');
+      throw new Error(`${where}: expected string`);
     }
     length += part.length;
     if (length > LIMITS.nodeValueCharsMax) {
-      throw new Error('Map.bodyParts: exceeds source limit');
+      throw new Error(`${where}: exceeds source limit`);
     }
     return part;
   });
 }
 
-// --- Parsers ---------------------------------------------------------------
-// Internal recursion state: a shared node counter and depth, threaded through
-// so the whole tree answers to LIMITS, not each subtree.
 
 interface ParseContext {
   nodes: number;
+}
+
+interface ReadContext {
+  readonly counter: ParseContext;
+  readonly parsed: ReadonlyMap<object, PageNode>;
 }
 
 function fail(where: string, what: string): never {
@@ -90,7 +121,7 @@ function asNodeId(value: unknown, where: string): NodeId {
   if (typeof value !== 'string') {
     fail(where, 'expected id string');
   }
-  return toNodeId(asString(value, where, LIMITS.tagNameCharsMax));
+  return toNodeId(asString(value, where, LIMITS.ipcFieldCharsMax));
 }
 
 function parseAttr(input: unknown, where: string): Attr {
@@ -120,17 +151,17 @@ function parseProps(input: unknown, where: string): Readonly<Record<string, Attr
     }
     return [name, parseAttr(record[name], `${where}.${name}`)];
   });
-  // Object.fromEntries defines `__proto__` as an ordinary attribute; assigning
-  // it would invoke the inherited setter and silently drop it (the parser's
-  // parseAttrs keeps it the same way).
   return Object.fromEntries(entries);
 }
 
-function parseChildren(input: unknown, where: string, depth: number, context: ParseContext): PageNodeList {
+function parseChildren(input: unknown, where: string, depth: number, context: ReadContext): PageNodeList {
   if (!Array.isArray(input)) {
     fail(where, 'expected children array');
   }
-  const nodes = input.map((child, index) => parsePageNode(child, `${where}[${index}]`, depth + 1, context));
+  const nodes = input.map((child: unknown, index) => {
+    const read = typeof child === 'object' && child !== null ? context.parsed.get(child) : undefined;
+    return read ?? parsePageNodeOne(child, `${where}[${index}]`, depth + 1, context);
+  });
   const trailingBlanks = parseMarkdownBlanks(Reflect.get(input, 'mdTrailingBlanks'), `${where}.mdTrailingBlanks`);
   return trailingBlanks === undefined ? nodes : Object.assign(nodes, { mdTrailingBlanks: trailingBlanks });
 }
@@ -181,12 +212,9 @@ function markdownExtras(record: Record<string, unknown>, where: string): Markdow
       return Number(value);
     });
   }
-  // Every preserved field was validated above; this constructor is the trust boundary.
   return out as MarkdownNodeMetadata;
 }
 
-// Layout/preservation fields shared by the tag-bearing kinds. Each is
-// validated only when present, so a producer that omits them stays valid.
 function tagExtras(record: Record<string, unknown>, where: string): Pick<PairedNode, 'attrOrder' | 'attrSource' | 'blankBefore' | 'blankAfter'> {
   const out: Record<string, unknown> = {};
   if (record['attrOrder'] !== undefined) {
@@ -208,7 +236,7 @@ function tagExtras(record: Record<string, unknown>, where: string): Pick<PairedN
       out[field] = record[field];
     }
   }
-  for (const field of ['tightClose', 'shorthand', 'dynamicTag', 'astroAsset'] as const) {
+  for (const field of ['tightClose', 'openVoid', 'shorthand', 'dynamicTag', 'astroAsset'] as const) {
     if (record[field] !== undefined) {
       if (typeof record[field] !== 'boolean') {
         fail(where, `${field}: expected boolean`);
@@ -219,10 +247,7 @@ function tagExtras(record: Record<string, unknown>, where: string): Pick<PairedN
   return out as Pick<PairedNode, 'attrOrder' | 'attrSource' | 'blankBefore' | 'blankAfter'>;
 }
 
-// A self-closing tag has no children list. JSON cannot say `undefined`, so a
-// stored `null` (the sentinel before AGENTS.md §6) and a missing key both mean
-// self-closing.
-function parsePairedChildren(input: unknown, where: string, depth: number, context: ParseContext): PageNodeList | undefined {
+function parsePairedChildren(input: unknown, where: string, depth: number, context: ReadContext): PageNodeList | undefined {
   if (input === undefined) {
     return undefined;
   }
@@ -232,7 +257,7 @@ function parsePairedChildren(input: unknown, where: string, depth: number, conte
   return parseChildren(input, where, depth, context);
 }
 
-function parsePaired(record: Record<string, unknown>, where: string, depth: number, context: ParseContext): PairedNode {
+function parsePaired(record: Record<string, unknown>, where: string, depth: number, context: ReadContext): PairedNode {
   const kind = record['kind'];
   if (kind !== 'component' && kind !== 'element') {
     fail(where, `parsePaired called for kind ${JSON.stringify(kind)}`);
@@ -251,7 +276,7 @@ function parsePaired(record: Record<string, unknown>, where: string, depth: numb
   return out as unknown as PairedNode;
 }
 
-function parseByKind(record: Record<string, unknown>, where: string, depth: number, context: ParseContext): PageNode {
+function parseByKind(record: Record<string, unknown>, where: string, depth: number, context: ReadContext): PageNode {
   const kind = record['kind'];
   switch (kind) {
     case 'component':
@@ -272,15 +297,22 @@ function parseByKind(record: Record<string, unknown>, where: string, depth: numb
       if (jsx !== undefined && typeof jsx !== 'boolean') {
         fail(where, 'jsx: expected boolean');
       }
+      const script = record['script'];
+      if (script !== undefined && script !== 'block' && script !== 'line') {
+        fail(where, `script must be 'block' or 'line'`);
+      }
       return {
         kind,
         id: asNodeId(record['id'], `${where}.id`),
         value: asString(record['value'], `${where}.value`, LIMITS.nodeValueCharsMax),
         ...(jsx === undefined ? {} : { jsx }),
+        ...(script === undefined ? {} : { script }),
       };
     }
     case 'map':
       return parseMap(record, where, depth, context);
+    case 'function':
+      return parseFunction(record, where, depth, context);
     case 'cond':
       return parseCond(record, where, depth, context);
     case 'branch': {
@@ -323,13 +355,9 @@ function parseRaw(record: Record<string, unknown>, where: string): RawNode {
   return out as unknown as RawNode;
 }
 
-// The spellings MapNode.fragment may hold. Here rather than beside the type:
-// pageNodeTypes.ts is types only, and a value there pulled it into the
-// renderer's contract graph, which is bounded (viteModules).
 export const LOOP_FRAGMENTS = ['<>', 'Fragment'] as const satisfies readonly LoopFragment[];
 
-function parseMap(record: Record<string, unknown>, where: string, depth: number, context: ParseContext): MapNode {
-  // Paired with parsePageNode, which dispatched on the kind and bounded the depth.
+function parseMap(record: Record<string, unknown>, where: string, depth: number, context: ReadContext): MapNode {
   assert(record['kind'] === 'map', 'parseMap: dispatched on its kind');
   assert(depth <= LIMITS.treeDepthMax, 'parseMap: depth was bounded by the caller');
   const out: Record<string, unknown> = {
@@ -369,11 +397,26 @@ function parseMap(record: Record<string, unknown>, where: string, depth: number,
     }
     out['fragment'] = fragment;
   }
+  if (record['tail'] !== undefined) {
+    const tail = asString(record['tail'], `${where}.tail`, LOOP_TAIL_LIMITS.charsMax);
+    if (readLoopTail(tail) === undefined) {
+      fail(where, 'tail: not a step the editor keeps');
+    }
+    out['tail'] = tail;
+  }
   return out as unknown as MapNode;
 }
 
-function parseCond(record: Record<string, unknown>, where: string, depth: number, context: ParseContext): CondNode {
-  // Paired with parsePageNode, which dispatched on the kind and bounded the depth.
+function parseFunction(record: Record<string, unknown>, where: string, depth: number, context: ReadContext): FunctionNode {
+  assert(record['kind'] === 'function', 'parseFunction: dispatched on its kind');
+  assert(depth <= LIMITS.treeDepthMax, 'parseFunction: depth was bounded by the caller');
+  const children = parseChildren(record['children'], `${where}.children`, depth, context);
+  const parts = parseFunctionParts(record['parts'], children);
+  const source = record['source'] === undefined ? {} : { source: asString(record['source'], `${where}.source`, LIMITS.nodeValueCharsMax) };
+  return { kind: 'function', id: asNodeId(record['id'], `${where}.id`), parts, children, ...source };
+}
+
+function parseCond(record: Record<string, unknown>, where: string, depth: number, context: ReadContext): CondNode {
   assert(record['kind'] === 'cond', 'parseCond: dispatched on its kind');
   assert(depth <= LIMITS.treeDepthMax, 'parseCond: depth was bounded by the caller');
   const op = record['op'];
@@ -386,23 +429,75 @@ function parseCond(record: Record<string, unknown>, where: string, depth: number
       fail(where, 'cond children must be branch nodes');
     }
   }
+  const guard = record['guard'] === undefined ? {} : { guard: parseCondGuard(record['guard'], `${where}.guard`) };
   return {
     kind: 'cond',
     id: asNodeId(record['id'], `${where}.id`),
     op,
     test: asString(record['test'], `${where}.test`, LIMITS.attrCharsMax),
     children: branches as readonly BranchNode[],
+    ...guard,
   };
 }
 
-/** Parse one node subtree. Throws on any violation — boundary code decides
- * whether to let that propagate or convert it to a Result. */
 export function parsePageNode(input: unknown, where = 'node', depth = 0, context: ParseContext = { nodes: 0 }): PageNode {
+  const order = pageNodeOrder(input, where, depth);
+  const parsed = new Map<object, PageNode>();
+  const read: ReadContext = { counter: context, parsed };
+  for (let index = order.length - 1; index >= 0; index--) {
+    const entry = order[index];
+    assert(entry !== undefined, 'parsePageNode: the order index is in bounds');
+    parsed.set(entry.record, parsePageNodeOne(entry.record, entry.where, entry.depth, read));
+  }
+  const root = typeof input === 'object' && input !== null ? parsed.get(input) : undefined;
+  return root ?? parsePageNodeOne(input, where, depth, read);
+}
+
+const PARENT_KINDS: ReadonlySet<unknown> = new Set(['component', 'element', 'map', 'function', 'cond', 'branch', 'chunk-group']);
+
+interface PageNodeEntry {
+  readonly record: object;
+  readonly where: string;
+  readonly depth: number;
+}
+
+function pageNodeOrder(input: unknown, where: string, depth: number): readonly PageNodeEntry[] {
+  const order: PageNodeEntry[] = [];
+  const pending: PageNodeEntry[] = [];
+  if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
+    pending.push({ record: input, where, depth });
+  }
+  while (pending.length > 0) {
+    const entry = pending.pop();
+    assert(entry !== undefined, 'pageNodeOrder: the stack is non-empty inside the loop');
+    if (entry.depth > LIMITS.treeDepthMax) {
+      fail(entry.where, `exceeds depth ${LIMITS.treeDepthMax}`);
+    }
+    if (order.length >= LIMITS.treeNodesMax) {
+      fail(entry.where, `exceeds ${LIMITS.treeNodesMax} nodes`);
+    }
+    order.push(entry);
+    const kind: unknown = Reflect.get(entry.record, 'kind');
+    const children: unknown = Reflect.get(entry.record, 'children');
+    if (PARENT_KINDS.has(kind) && Array.isArray(children)) {
+      for (let index = children.length - 1; index >= 0; index--) {
+        const child: unknown = children[index];
+        if (typeof child === 'object' && child !== null && !Array.isArray(child)) {
+          pending.push({ record: child, where: `${entry.where}.children[${index}]`, depth: entry.depth + 1 });
+        }
+      }
+    }
+  }
+  assert(order.length <= LIMITS.treeNodesMax, 'pageNodeOrder: the order holds at most the node bound');
+  return order;
+}
+
+function parsePageNodeOne(input: unknown, where: string, depth: number, context: ReadContext): PageNode {
   if (depth > LIMITS.treeDepthMax) {
     fail(where, `exceeds depth ${LIMITS.treeDepthMax}`);
   }
-  context.nodes += 1;
-  if (context.nodes > LIMITS.treeNodesMax) {
+  context.counter.nodes += 1;
+  if (context.counter.nodes > LIMITS.treeNodesMax) {
     fail(where, `exceeds ${LIMITS.treeNodesMax} nodes`);
   }
   const record = asRecord(input, where);
@@ -481,7 +576,8 @@ function parseAttrSpan(input: unknown, where: string): AttrSpan {
     case 'expr': {
       const nameSpan = inner('nameSpan');
       const valueSpan = inner('valueSpan');
-      if (valueSpan.start < nameSpan.end) {
+      const shorthand = valueSpan.start === nameSpan.start && valueSpan.end === nameSpan.end;
+      if (valueSpan.start < nameSpan.end && !shorthand) {
         fail(where, 'valueSpan must follow nameSpan');
       }
       return { type, name, span, nameSpan, valueSpan };
@@ -498,8 +594,6 @@ function parseAttrSpan(input: unknown, where: string): AttrSpan {
   }
 }
 
-// The spans and the props record describe the same tag: the same names, and the
-// last occurrence of each name has the type props kept for it.
 function checkAttrSpanNames(node: PageNode, where: string): void {
   if (node.attrSpans === undefined) {
     return;
@@ -508,7 +602,6 @@ function checkAttrSpanNames(node: PageNode, where: string): void {
   if (props === undefined) {
     fail(where, `attrSpans: a ${node.kind} node has no attributes`);
   }
-  // A Markdown attribute is a string the syntax places, not a typed attribute.
   const last = new Map(node.attrSpans.map((entry) => [entry.name, entry.type === 'markdown' ? 'string' : entry.type]));
   const names = Object.keys(props);
   if (last.size !== names.length) {
@@ -521,7 +614,6 @@ function checkAttrSpanNames(node: PageNode, where: string): void {
   }
 }
 
-/** Parse a whole tree (a page model's nodes array). */
 export function parsePageTree(input: unknown): PageNodeList {
   if (!Array.isArray(input)) {
     fail('tree', 'expected array');
@@ -565,7 +657,6 @@ function parseImport(input: unknown, where: string): ImportDecl {
   return out as unknown as ImportDecl;
 }
 
-/** Parse a full page model, including the source slots used to preserve imports. */
 export function parsePageModel(input: unknown): PageModel {
   const record = asRecord(input, 'model');
   if (record['format'] === 'md' || record['format'] === 'mdx') {
@@ -617,9 +708,6 @@ function parsePageEol(input: unknown): '\n' | '\r\n' {
   fail('model.eol', 'expected LF or CRLF');
 }
 
-// A Markdown page without a layout has no layout path. JSON cannot say
-// `undefined`, so a stored `null` (the sentinel before AGENTS.md §6) and a
-// missing key both mean none.
 function parseLayoutPath(input: unknown): string | undefined {
   if (input === undefined) {
     return undefined;
@@ -684,9 +772,6 @@ function parseMarkdownPageModel(record: Record<string, unknown>): PageModel {
   };
 }
 
-// Why a page is not editable, when the parser could say. JSON cannot say
-// `undefined`: a stored `null` bail (the sentinel before AGENTS.md §6) and a
-// missing key both mean none.
 function parseBail(input: unknown): { readonly what: string; readonly near: string } | undefined {
   if (input === undefined) {
     return undefined;
@@ -701,7 +786,6 @@ function parseBail(input: unknown): { readonly what: string; readonly near: stri
   };
 }
 
-/** Parse the parsePage result envelope: not-editable is data, not an error. */
 export function parsePageResult(input: unknown): ParsePageResult {
   const record = asRecord(input, 'result');
   if (record['editable'] === true) {
@@ -717,7 +801,6 @@ export function parsePageResult(input: unknown): ParsePageResult {
   fail('result.editable', 'expected boolean');
 }
 
-/** Parse the page:read envelope: the parse result plus the source text. */
 export function parsePageReadResult(input: unknown): ParsePageResult & { readonly source: string } {
   const result = parsePageResult(input);
   const record = asRecord(input, 'pageRead');

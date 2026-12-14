@@ -1,12 +1,4 @@
-// One connected-CMS field, drawn as a component prop field (CmsPropField.tsx):
-// text, numbers, switches, choices and slugs are prop fields outright; any other
-// kind keeps its own control (RemoteValueEditor.tsx) under the same label row.
-// The label turns blue once the field holds something, and carries an asterisk
-// when the CMS requires it; its help is the `?` beside it; a broken rule shows
-// under the control, red when it blocks publishing and amber when it only warns.
-// A field the Studio locks (`readOnly`) shows its value without a control.
-// Where an empty required field blocks saving (an Astro entry), it says so
-// under the control once the editor asks it to (`requiredShown`).
+import { useContext, useState, type FocusEvent, type ReactNode } from 'react';
 import {
   isLocked,
   remoteObject,
@@ -16,81 +8,238 @@ import {
   type RemoteValue,
 } from '../../../shared/properties/cmsRemoteSchema';
 import { CmsFieldFrame, CmsPropField, type CmsScalar, type CmsScalarKind } from './CmsPropField';
-import { fieldTypeOf } from './remoteFieldTypes';
-import { problemsOf, requiredMessage } from './remoteValidation';
+import type { Translator } from '../../lib/i18n/localeContext';
+import { fieldTypeOf, nameInSentence } from './remoteFieldTypes';
+import { holdsItself } from './remoteRecursion';
+import { PlusIcon } from '../../ui/Icons';
+import { problemsOf, type RemoteProblem } from './remoteValidation';
 import { fieldTitle, isEmptyValue } from './remoteValues';
 import { RemoteValueEditor, type RemoteEditContext } from './RemoteValueEditor';
+import { useLocale, useTranslate, useTranslateDescribed } from '../../lib/i18n/useTranslate';
 import AssetField from '../../ui/AssetField';
+import HtmlField from '../../ui/HtmlField';
+import { containsHTML } from '../../ui/htmlFieldModel';
+import { LIMITS } from '../../../shared/core/limits';
+import MarkdownField from '../../ui/MarkdownField';
+import { useBodyCapabilities } from './useBodyCapabilities';
+import RawCodeView from '../../ui/RawCodeView';
+import { RichFieldFrame } from './RichFieldFrame';
+import { PortableTextCodeView } from './PortableTextCodeView';
+import { StructuredCodeView } from './StructuredCodeView';
+import { structuredFormatOf } from './structuredCode';
+import { useCodeAccess } from '../../ui/CodeAccess';
 import Dropdown from '../../ui/Dropdown';
 import { hasOptionImage, OPTION_IMAGE_MENU, OptionImage } from './projectImages';
 import { ReferenceIcon, referenceTitle, useReferenceOptions } from './RemoteReferenceInput';
 import { typeIcons } from './SanityTypeIcon';
+import { FieldChecksContext } from './remoteCmsShared';
+import { NoticeToast } from '../../ui/NoticeToast';
+import { FieldMarksContext, RequiredRevealContext, type FieldMarks, type RequiredReveal } from '../../ui/fieldIssue';
+import { RemoteVideoField } from './RemoteVideoField';
 
 export function RemoteField(props: {
   readonly field: RemoteSchemaField;
   readonly value: RemoteValue | undefined;
   readonly context: RemoteEditContext;
-  /** Says "… is required" while the field is required and empty. */
-  readonly requiredShown?: boolean | undefined;
   readonly onChange: (value: RemoteValue | undefined) => void;
 }) {
   const { field, value } = props;
-  const missing = props.requiredShown === true && field.required && isEmptyValue(value);
-  const name = fieldTitle(field);
-  const help = field.description;
+  const translate = useTranslate();
+  const translateDescribed = useTranslateDescribed();
+  const checks = useContext(FieldChecksContext);
+  const reveal = useContext(RequiredRevealContext);
+  const [left, setLeft] = useState(false);
+  const problems = checks === 'shown' ? problemsOf(field, value, translate) : [];
+  const marks: FieldMarks =
+    checks === 'shown'
+      ? fieldMarksOf({ required: field.required, empty: isEmptyValue(value), problems, reveal, left }, translate)
+      : { required: field.required, issue: undefined };
+  const name = field.titleRef === undefined ? fieldTitle(field) : translateDescribed({ message: field.title, messageRef: field.titleRef });
+  const help = field.descriptionRef === undefined ? field.description : translateDescribed({ message: field.description, messageRef: field.descriptionRef });
   const scalar = scalarOf(field.type);
+  const [htmlCode, setHtmlCode] = useState(false);
+  const html = scalar === undefined ? undefined : htmlTextOf(scalar, value, { codeOpen: htmlCode });
   const { icon: Icon } = fieldTypeOf(field.type);
+  const structured = useCodeAccess() && (field.type.kind === 'array' || field.type.kind === 'object');
+  const [structuredOpen, setStructuredOpen] = useState(false);
+  const leave = (event: FocusEvent<HTMLDivElement>) => {
+    if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+      setLeft(true);
+    }
+  };
   return (
-    <div className={`remote-cms-field${field.required ? ' is-required' : ''}`} data-kind={field.type.kind}>
-      {isLocked(field, value) ? (
-        <CmsFieldFrame name={name} help={lockedHelp(field)} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
-          <LockedValue type={field.type} value={value} context={props.context} />
-        </CmsFieldFrame>
-      ) : isImagePath(field.type) ? (
-        <CmsFieldFrame name={name} help={help} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
-          <ImagePathField value={value} context={props.context} onChange={props.onChange} />
-        </CmsFieldFrame>
-      ) : titledOptions(field.type) ? (
-        <CmsFieldFrame name={name} help={help} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
-          <TitledChoice label={name} options={titledOptions(field.type) ?? []} value={value} onChange={props.onChange} />
-        </CmsFieldFrame>
-      ) : scalar ? (
-        <CmsPropField
-          name={name}
-          help={help}
-          kind={scalar.kind}
-          options={scalar.options}
-          value={scalar.read(value)}
-          onChange={(next) => props.onChange(scalar.write(next))}
-        />
-      ) : (
-        <CmsFieldFrame name={name} help={help} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
-          <RemoteValueEditor type={field.type} label={name} value={value} context={props.context} onChange={props.onChange} />
-        </CmsFieldFrame>
-      )}
-      {missing && <span className="remote-cms-problem is-error">{requiredMessage(field)}</span>}
-      {/* Required is the label's asterisk; Publish still waits for it (remoteValidation.ts). */}
-      {problemsOf(field, value)
-        .filter((problem) => problem.message !== 'Required')
+    <div
+      className={`remote-cms-field${field.required ? ' is-required' : ''}${marks.issue === undefined ? '' : ' is-invalid'}`}
+      data-kind={field.type.kind}
+      onBlur={leave}
+    >
+      <FieldMarksContext.Provider value={marks}>
+        {isLocked(field, value) ? (
+          <CmsFieldFrame name={name} help={lockedHelp(field, translate)} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
+            <LockedValue type={field.type} value={value} context={props.context} />
+          </CmsFieldFrame>
+        ) : field.type.kind === 'string' && field.type.video !== undefined ? (
+          <CmsFieldFrame name={name} help={help} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
+            <RemoteVideoField video={field.type.video} value={value} context={props.context} onChange={props.onChange} />
+          </CmsFieldFrame>
+        ) : isImagePath(field.type) ? (
+          <CmsFieldFrame name={name} help={help} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
+            <ImagePathField value={value} context={props.context} onChange={props.onChange} />
+          </CmsFieldFrame>
+        ) : isMarkdown(field.type) || field.type.kind === 'richText' ? (
+          <RemoteRichField
+            name={name}
+            help={help}
+            icon={<Icon size={12} />}
+            type={field.type}
+            value={value}
+            context={props.context}
+            onChange={props.onChange}
+          />
+        ) : titledOptions(field.type) ? (
+          <CmsFieldFrame name={name} help={help} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
+            <TitledChoice label={name} options={titledOptions(field.type) ?? []} value={value} onChange={props.onChange} />
+          </CmsFieldFrame>
+        ) : scalar && html !== undefined ? (
+          <RichFieldFrame
+            name={name}
+            help={help}
+            icon={<Icon size={12} />}
+            set={html !== ''}
+            codeOn={htmlCode}
+            onCode={setHtmlCode}
+            code={<RawCodeView language="html" value={html} onChange={(next) => props.onChange(scalar.write(next === '' ? undefined : next))} />}
+          >
+            <HtmlField value={html} label={name} onChange={(next) => props.onChange(scalar.write(next))} />
+          </RichFieldFrame>
+        ) : scalar ? (
+          <CmsPropField
+            name={name}
+            help={help}
+            kind={scalar.kind}
+            options={scalar.options}
+            value={scalar.read(value)}
+            onChange={(next) => props.onChange(scalar.write(next))}
+          />
+        ) : structured ? (
+          <CmsFieldFrame
+            name={name}
+            help={help}
+            icon={<Icon size={12} />}
+            set={!isEmptyValue(value)}
+            plain={{
+              on: structuredOpen,
+              onToggle: () => setStructuredOpen(!structuredOpen),
+              offTitle: translate('cmsRemote.code.show'),
+              useTitle: translate('cmsRemote.code.useFields'),
+            }}
+          >
+            {structuredOpen ? (
+              <StructuredCodeView field={field} value={value} format={structuredFormatOf(props.context.file)} onChange={props.onChange} />
+            ) : (
+              <RemoteValueEditor type={field.type} label={name} value={value} context={props.context} onChange={props.onChange} />
+            )}
+          </CmsFieldFrame>
+        ) : (
+          <CmsFieldFrame name={name} help={help} icon={<Icon size={12} />} set={!isEmptyValue(value)}>
+            <RemoteValueEditor type={field.type} label={name} value={value} context={props.context} onChange={props.onChange} />
+          </CmsFieldFrame>
+        )}
+      </FieldMarksContext.Provider>
+      {}
+      {problems
+        .filter((problem) => problem.rule !== 'required')
         .map((problem) => (
-          <span key={problem.message} className={`remote-cms-problem is-${problem.level}`}>
-            {problem.message}
-          </span>
+          <NoticeToast key={problem.message} message={problem.message} kind={problem.level === 'error' ? 'error' : 'warning'} />
         ))}
     </div>
   );
 }
 
-// Why the field takes no edit, after what it is for.
-function lockedHelp(field: RemoteSchemaField): string {
-  const why = field.readOnly === 'when-set' ? 'Set once: the Studio locks it after it is chosen.' : 'Read-only in the Studio.';
+export function fieldMarksOf(
+  input: {
+    readonly required: boolean;
+    readonly empty: boolean;
+    readonly problems: readonly RemoteProblem[];
+    readonly reveal: RequiredReveal;
+    readonly left: boolean;
+  },
+  translate: Translator,
+): FieldMarks {
+  const requiredEmpty = (input.required && input.empty) || input.problems.some((problem) => problem.rule === 'required');
+  const revealed = revealedNow(input.reveal, { left: input.left });
+  if (requiredEmpty) {
+    return { required: true, issue: revealed ? { message: translate('cmsRemote.validation.requiredEmpty') } : undefined };
+  }
+  const blocking = input.problems.find((problem) => problem.level === 'error');
+  return { required: input.required, issue: blocking === undefined ? undefined : { message: blocking.message } };
+}
+
+function revealedNow(reveal: RequiredReveal, field: { readonly left: boolean }): boolean {
+  switch (reveal) {
+    case 'now':
+      return true;
+    case 'touched':
+      return field.left;
+    case 'withheld':
+      return false;
+    default: {
+      const exhaustive: never = reveal;
+      return exhaustive;
+    }
+  }
+}
+
+export function RemoteRichField(props: {
+  readonly name: string;
+  readonly help: string;
+  readonly icon: ReactNode;
+  readonly type: RemoteType;
+  readonly value: RemoteValue | undefined;
+  readonly context: RemoteEditContext;
+  readonly onChange: (value: RemoteValue | undefined) => void;
+}) {
+  const { name, value, context } = props;
+  const [code, setCode] = useState(false);
+  const markdown = isMarkdown(props.type);
+  const text = typeof value === 'string' ? value : '';
+  const writeText = (next: string) => props.onChange(next === '' ? undefined : next);
+  const folder = context.folder === '' ? undefined : context.folder;
+  const capabilities = useBodyCapabilities(context.projectPath, context.file);
+  return (
+    <RichFieldFrame
+      name={name}
+      help={props.help}
+      icon={props.icon}
+      set={!isEmptyValue(value)}
+      codeOn={code}
+      onCode={setCode}
+      code={markdown ? <RawCodeView language="markdown" value={text} onChange={writeText} /> : <PortableTextCodeView value={value} onChange={props.onChange} />}
+    >
+      {markdown ? (
+        <MarkdownField
+          value={text}
+          label={name}
+          extensions="gfm"
+          project={folder === undefined ? undefined : { path: context.projectPath, folder }}
+          capabilities={capabilities}
+          onChange={writeText}
+        />
+      ) : (
+        <RemoteValueEditor type={props.type} label={name} value={value} context={context} onChange={props.onChange} />
+      )}
+    </RichFieldFrame>
+  );
+}
+
+function lockedHelp(field: RemoteSchemaField, translate: Translator): string {
+  const why = translate(field.readOnly === 'when-set' ? 'cmsRemote.field.lockedOnce' : 'cmsRemote.field.readOnly');
   return field.description === '' ? why : `${field.description} ${why}`;
 }
 
-// A locked field's value as it reads: a reference by its document, a simple
-// value as text, anything larger as its own control with every input disabled.
 function LockedValue(props: { readonly type: RemoteType; readonly value: RemoteValue | undefined; readonly context: RemoteEditContext }) {
   const { type, value } = props;
+  const translate = useTranslate();
   if (type.kind === 'reference') {
     return <LockedReference to={type.to} value={value} context={props.context} />;
   }
@@ -98,8 +247,10 @@ function LockedValue(props: { readonly type: RemoteType; readonly value: RemoteV
   if (scalar !== undefined) {
     const read = scalar.read(value);
     const option = type.kind === 'string' ? type.options.find((entry) => entry.value === read) : undefined;
-    const text = option?.title ?? (typeof read === 'boolean' ? (read ? 'Yes' : 'No') : String(read ?? ''));
-    return <div className="remote-cms-locked">{text === '' ? <span className="remote-cms-locked-empty">Empty</span> : text}</div>;
+    const text = option?.title ?? (typeof read === 'boolean' ? translate(read ? 'cmsRemote.common.yes' : 'cmsRemote.common.no') : String(read ?? ''));
+    return (
+      <div className="remote-cms-locked">{text === '' ? <span className="remote-cms-locked-empty">{translate('cmsRemote.field.empty')}</span> : text}</div>
+    );
   }
   return (
     <fieldset className="remote-cms-locked-control" disabled>
@@ -109,19 +260,18 @@ function LockedValue(props: { readonly type: RemoteType; readonly value: RemoteV
 }
 
 function LockedReference(props: { readonly to: readonly string[]; readonly value: RemoteValue | undefined; readonly context: RemoteEditContext }) {
+  const translate = useTranslate();
   const options = useReferenceOptions(props.context, props.to);
   const id = remoteObject(props.value)?.['_ref'];
   const option = options.find((entry) => entry.id === id);
   return (
     <div className="remote-cms-locked">
       {option && <ReferenceIcon option={option} sanity={typeIcons(props.context.connectionId).get(option.type)} placeholder={false} />}
-      {referenceTitle(props.value, options)}
+      {referenceTitle(props.value, options, translate)}
     </div>
   );
 }
 
-// A choice whose options have titles of their own (a reference by id, a
-// schema's `{ title, value }` list) shows the titles; a plain list shows its values.
 function titledOptions(type: RemoteType): readonly RemoteOption[] | undefined {
   if (type.kind !== 'string') {
     return undefined;
@@ -135,12 +285,13 @@ function TitledChoice(props: {
   readonly value: RemoteValue | undefined;
   readonly onChange: (value: RemoteValue | undefined) => void;
 }) {
+  const translate = useTranslate();
+  const { locale } = useLocale();
   const current = typeof props.value === 'string' ? props.value : '';
-  // A value the list does not hold (a removed record) still shows, as itself.
   const known = props.options.some((option) => option.value === current);
   const pictures = hasOptionImage(props.options);
   const options = [
-    { value: '', label: 'None' },
+    { value: '', label: translate('cmsRemote.common.none') },
     ...(known || current === '' ? [] : [{ value: current, label: current, dim: true }]),
     ...props.options.map((option) => ({
       value: option.value,
@@ -151,12 +302,11 @@ function TitledChoice(props: {
   return (
     <Dropdown
       value={current}
-      // Choosing is a click: hovering a choice must not save it.
       livePreview={false}
       ariaLabel={props.label}
-      placeholder={`Choose ${props.label.toLowerCase()}…`}
+      placeholder={translate('cmsRemote.field.choose', { field: props.label.toLocaleLowerCase(locale) })}
       searchable={props.options.length > 8}
-      searchPlaceholder="Search…"
+      searchPlaceholder={translate('ui.search')}
       menuClassName={pictures ? OPTION_IMAGE_MENU : ''}
       options={options}
       onChange={(next) => props.onChange(next === '' ? undefined : next)}
@@ -168,9 +318,6 @@ function isImagePath(type: RemoteType): boolean {
   return type.kind === 'string' && type.asset === 'image';
 }
 
-// A project image named by its path (an Astro `image()`): a preview, and a
-// button that asks the Assets panel for another, as local CMS images do. The
-// path is written relative to the entry's own file, as Astro resolves it.
 function ImagePathField(props: {
   readonly value: RemoteValue | undefined;
   readonly context: RemoteEditContext;
@@ -181,7 +328,6 @@ function ImagePathField(props: {
       value={typeof props.value === 'string' ? props.value : ''}
       mediaKind="image"
       showModeToggle={false}
-      // In a pop-up, so the entry stays open while its image is chosen.
       pickPresentation="overlay"
       projectPath={props.context.projectPath}
       baseDir={props.context.folder}
@@ -190,11 +336,9 @@ function ImagePathField(props: {
   );
 }
 
-/** A group's fields, each one a RemoteField, written back into the group whole. */
 export function RemoteObjectEditor(props: {
   readonly fields: readonly RemoteSchemaField[];
   readonly typeName: string | undefined;
-  /** Side by side, as the schema's `options.columns` lays them out. */
   readonly columns?: number | undefined;
   readonly value: RemoteValue | undefined;
   readonly context: RemoteEditContext;
@@ -202,16 +346,47 @@ export function RemoteObjectEditor(props: {
 }) {
   const object = remoteObject(props.value) ?? {};
   const context = { ...props.context, depth: props.context.depth + 1 };
+  const reveal = useContext(RequiredRevealContext);
+  const inner: RequiredReveal = isEmptyValue(props.value) ? 'withheld' : reveal;
   const change = (name: string, next: RemoteValue | undefined) => {
     const rest = Object.fromEntries(Object.entries(object).filter(([key]) => key !== name));
     const typed = props.typeName && props.typeName !== 'object' ? { _type: props.typeName } : {};
     props.onChange({ ...typed, ...rest, ...(next === undefined ? {} : { [name]: next }) });
   };
   return (
-    <div className="remote-cms-group" style={props.columns ? { gridTemplateColumns: `repeat(${props.columns}, minmax(0, 1fr))` } : undefined}>
-      {props.fields.map((field) => (
-        <RemoteField key={field.name} field={field} value={object[field.name]} context={context} onChange={(next) => change(field.name, next)} />
-      ))}
+    <div
+      className={`remote-cms-group${isDeep(context) ? ' is-deep' : ''}`}
+      style={props.columns ? { gridTemplateColumns: `repeat(${props.columns}, minmax(0, 1fr))` } : undefined}
+    >
+      <RequiredRevealContext.Provider value={inner}>
+        {props.fields.map((field) => {
+          const value = object[field.name];
+          const shown = <RemoteField key={field.name} field={field} value={value} context={context} onChange={(next) => change(field.name, next)} />;
+          return value === undefined && holdsItself(field.type) ? <AddGroup key={field.name} field={field} children={shown} /> : shown;
+        })}
+      </RequiredRevealContext.Provider>
+    </div>
+  );
+}
+
+const INDENT_LEVELS = 6;
+
+export function isDeep(context: Pick<RemoteEditContext, 'depth'>): boolean {
+  return context.depth > INDENT_LEVELS;
+}
+
+function AddGroup(props: { readonly field: RemoteSchemaField; readonly children: ReactNode }) {
+  const translate = useTranslate();
+  const { locale } = useLocale();
+  const [added, setAdded] = useState(false);
+  if (added) {
+    return props.children;
+  }
+  return (
+    <div className="remote-cms-list-add">
+      <button type="button" className="cms-add" onClick={() => setAdded(true)}>
+        <PlusIcon size={11} /> {translate('cmsRemote.list.add', { name: nameInSentence(fieldTitle(props.field), locale) })}
+      </button>
     </div>
   );
 }
@@ -226,7 +401,22 @@ interface Scalar {
 const asText = (value: RemoteValue | undefined) => (typeof value === 'string' ? value : undefined);
 const same = (value: CmsScalar | undefined): RemoteValue | undefined => value;
 
-// The kinds a prop field holds outright, and how each reads and writes its value.
+function htmlTextOf(scalar: Scalar, value: RemoteValue | undefined, view: { readonly codeOpen: boolean }): string | undefined {
+  if (scalar.options.length > 0 || (scalar.kind !== 'string' && scalar.kind !== 'text')) {
+    return undefined;
+  }
+  const read = scalar.read(value);
+  const text = typeof read === 'string' ? read : '';
+  if (view.codeOpen) {
+    return text;
+  }
+  return text.length <= LIMITS.attrCharsMax && containsHTML(text) ? text : undefined;
+}
+
+function isMarkdown(type: RemoteType): boolean {
+  return type.kind === 'text' && type.format === 'markdown';
+}
+
 function scalarOf(type: RemoteType): Scalar | undefined {
   switch (type.kind) {
     case 'string':
@@ -255,7 +445,6 @@ function scalarOf(type: RemoteType): Scalar | undefined {
         write: same,
       };
     case 'slug':
-      // Stored as `{ _type: "slug", current }`; the field edits `current`.
       return {
         kind: 'string',
         options: [],

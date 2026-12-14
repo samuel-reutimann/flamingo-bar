@@ -1,5 +1,3 @@
-// Review submissions are not published revisions. Their receipt never authorizes
-// production deployment, asset cleanup, or advancing a draft's synchronization base.
 import { object, text } from '../core/boundary';
 
 export interface ReviewReceipt {

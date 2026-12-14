@@ -1,23 +1,55 @@
 import React from 'react';
+import { assert } from '../../../shared/core/assert';
 import { usePreviewSource } from './usePreviewSource';
 import { PreviewFrame } from './PreviewFrame';
+import { CanvasScrollbar } from './CanvasScrollbar';
 import { parsePreviewMessage } from './previewMessages';
 import { usePointerDrag } from '../../ui/usePointerDrag';
+import { panelDragPhase, subscribePanelDragPhase } from '../../ui/panelDragPhase';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
+import type { ResolvedBreakpoint } from '../../../shared/properties/projectBreakpoints';
+import { barDevices } from './breakpointDevices';
+import { breakpointLabel } from '../../lib/breakpointLabel';
 
-const BREAKPOINTS = [
-  { key: 'desktop', label: 'Desktop', width: 1_440, viewportHeight: 900 },
-  { key: 'tablet', label: 'Tablet', width: 768, viewportHeight: 1_024 },
-  { key: 'phone', label: 'Phone', width: 375, viewportHeight: 812 },
-] as const;
+interface CanvasBreakpoint {
+  readonly key: string;
+  readonly label: string;
+  readonly width: number;
+  readonly viewportHeight: number;
+}
+function canvasBreakpoints(resolved: readonly ResolvedBreakpoint[], desktopFramePx: number, translate: Translator): readonly CanvasBreakpoint[] {
+  const frames: CanvasBreakpoint[] = [];
+  for (const device of barDevices(resolved)) {
+    if (device.breakpoint !== undefined) {
+      const width = device.breakpoint.widthPx;
+      frames.push({ key: device.key, label: breakpointLabel(device.breakpoint, translate), width, viewportHeight: viewportHeightFor(device.breakpoint) });
+    } else if (device.key === 'desktop') {
+      frames.push({ key: 'desktop', label: translate('preview.canvas.desktop'), width: desktopFramePx, viewportHeight: 900 });
+    }
+  }
+  return frames;
+}
+
+function viewportHeightFor(breakpoint: ResolvedBreakpoint): number {
+  if (breakpoint.direction === 'up') {
+    return 1_080;
+  }
+  if (breakpoint.widthPx >= 895) {
+    return 768;
+  }
+  if (breakpoint.widthPx >= 623) {
+    return 1_024;
+  }
+  return breakpoint.widthPx >= 400 ? 812 : 400;
+}
 const GAP_PX = 120;
-const PAGE_HEIGHT_PX_MAX = 30_000;
 const PAGE_HEIGHT_PX_MIN = 200;
 const ZOOM_MIN = 0.05;
 const ZOOM_MAX = 4;
-type BreakpointKey = (typeof BREAKPOINTS)[number]['key'];
-// Per-breakpoint lookups that fill in as frames mount and report: a frame that
-// has not reported yet has no entry. Sparse maps, not update types, so absence
-// is part of the type.
+const PAN_START_PX = 3;
+const WHEEL_ZOOM_DELTA_MAX = Math.log(1.25) / 0.01;
+type BreakpointKey = string;
 type FrameHeights = Partial<Record<BreakpointKey, number>>;
 type FrameElements = Partial<Record<BreakpointKey, HTMLIFrameElement>>;
 interface ViewState {
@@ -26,6 +58,8 @@ interface ViewState {
   readonly scale: number;
 }
 interface CanvasViewProps {
+  readonly breakpoints: readonly ResolvedBreakpoint[];
+  readonly desktopFramePx: number;
   readonly url: string;
   readonly refreshKey: string | number;
   readonly onPreviewLoaded?: () => void;
@@ -35,7 +69,7 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), maximum);
 }
 
-export default function CanvasView({ url: renderURL, refreshKey, onPreviewLoaded }: CanvasViewProps) {
+export default function CanvasView({ url: renderURL, refreshKey, onPreviewLoaded, breakpoints, desktopFramePx }: CanvasViewProps) {
   const startDrag = usePointerDrag();
   const wrapRef = React.useRef<HTMLDivElement>(null);
   const iframesRef = React.useRef<FrameElements>({});
@@ -46,7 +80,11 @@ export default function CanvasView({ url: renderURL, refreshKey, onPreviewLoaded
   const [heights, setHeights] = React.useState<FrameHeights>({});
   const viewRef = React.useRef<ViewState | undefined>(undefined);
   viewRef.current = view;
-  const frames = React.useMemo(() => layoutFrames(heights), [heights]);
+  const translate = useTranslate();
+  const frames = React.useMemo(
+    () => layoutFrames(heights, canvasBreakpoints(breakpoints, desktopFramePx, translate)),
+    [heights, breakpoints, desktopFramePx, translate],
+  );
   const lastFrame = frames.at(-1);
   if (!lastFrame) {
     throw new Error('Canvas requires at least one breakpoint');
@@ -58,7 +96,7 @@ export default function CanvasView({ url: renderURL, refreshKey, onPreviewLoaded
   const worldRef = React.useRef(world);
   worldRef.current = world;
   const userMovedRef = React.useRef(false);
-  useFrameHeights(iframesRef, setHeights);
+  useFrameHeights(iframesRef, setHeights, frames);
   useStudioPatches(iframesRef, url);
   const fit = useFitCanvas(wrapRef, worldRef, setView);
   useCanvasFit(wrapRef, userMovedRef, world.width, world.height, fit);
@@ -111,47 +149,53 @@ function useCanvasPointer(
       return;
     }
     event.preventDefault();
-    userMovedRef.current = true;
     setPanning(true);
     const { clientX, clientY } = event;
+    let moved = false;
     startDrag(event, {
-      onMove: (next) =>
+      onMove: (next) => {
+        moved ||= Math.hypot(next.clientX - clientX, next.clientY - clientY) >= PAN_START_PX;
+        if (!moved) {
+          return;
+        }
+        userMovedRef.current = true;
         setView({
           ...start,
           x: start.x + next.clientX - clientX,
           y: start.y + next.clientY - clientY,
-        }),
+        });
+      },
       onEnd: () => setPanning(false),
     });
   };
 }
 
-function layoutFrames(heights: FrameHeights) {
+function layoutFrames(heights: FrameHeights, breakpoints: readonly CanvasBreakpoint[]) {
   let x = 0;
-  return BREAKPOINTS.map((breakpoint) => {
-    // The frame freezes viewport units to viewportHeight before growing. Its
-    // visible height can therefore follow the full page without enlarging heroes.
-    const height = clamp(heights[breakpoint.key] ?? breakpoint.viewportHeight, PAGE_HEIGHT_PX_MIN, PAGE_HEIGHT_PX_MAX);
+  return breakpoints.map((breakpoint) => {
+    const height = Math.max(PAGE_HEIGHT_PX_MIN, heights[breakpoint.key] ?? breakpoint.viewportHeight);
     const frame = { ...breakpoint, x, height };
     x += breakpoint.width + GAP_PX;
     return frame;
   });
 }
 
-function useFrameHeights(iframesRef: React.MutableRefObject<FrameElements>, setHeights: React.Dispatch<React.SetStateAction<FrameHeights>>): void {
+function useFrameHeights(
+  iframesRef: React.MutableRefObject<FrameElements>,
+  setHeights: React.Dispatch<React.SetStateAction<FrameHeights>>,
+  frames: Frames,
+): void {
   React.useEffect(() => {
     const onMessage = (event: MessageEvent<unknown>): void => {
       const match = Object.entries(iframesRef.current).find(([, iframe]) => iframe?.contentWindow === event.source);
       const key = match?.[0];
-      if (!isBreakpointKey(key)) {
+      if (key === undefined || !frames.some((entry) => entry.key === key)) {
         return;
       }
       if (isFrameReady(event.data)) {
-        const breakpoint = BREAKPOINTS.find((entry) => entry.key === key);
+        const breakpoint = frames.find((entry) => entry.key === key);
         const iframe = iframesRef.current[key];
         if (breakpoint && iframe) {
-          // Ready precedes window.load when images are slow. Freeze before the
-          // first height report can stretch an unfrozen viewport-sized section.
           iframe.contentWindow?.postMessage({ type: 'avb:set-vh', px: breakpoint.viewportHeight }, new URL(iframe.src).origin);
         }
       }
@@ -163,15 +207,13 @@ function useFrameHeights(iframesRef: React.MutableRefObject<FrameElements>, setH
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [iframesRef, setHeights]);
+  }, [iframesRef, setHeights, frames]);
 }
 
 function isFrameReady(input: unknown): boolean {
   if (parsePreviewMessage(input)?.kind === 'canvas-ready') {
     return true;
   }
-  // Studio canvas copies do not install the editable selection tracker, so
-  // their preview client announces document readiness independently.
   return typeof input === 'object' && input !== null && 'type' in input && input.type === 'studio:preview-ready';
 }
 
@@ -185,11 +227,7 @@ export function parsePageHeight(input: unknown): number | undefined {
   if (!('height' in input) || typeof input.height !== 'number' || !Number.isFinite(input.height)) {
     return undefined;
   }
-  return clamp(Math.round(input.height), PAGE_HEIGHT_PX_MIN, PAGE_HEIGHT_PX_MAX);
-}
-
-function isBreakpointKey(value: string | undefined): value is BreakpointKey {
-  return BREAKPOINTS.some((breakpoint) => breakpoint.key === value);
+  return Math.max(PAGE_HEIGHT_PX_MIN, Math.round(input.height));
 }
 
 function useFitCanvas(
@@ -226,13 +264,30 @@ function useCanvasFit(
       return;
     }
     fit();
+    let pending = false;
     const observer = new ResizeObserver(() => {
-      if (!userMovedRef.current) {
+      if (userMovedRef.current) {
+        return;
+      }
+      if (panelDragPhase() === 'dragging') {
+        pending = true;
+      } else {
         fit();
       }
     });
     observer.observe(element);
-    return () => observer.disconnect();
+    const stopPhase = subscribePanelDragPhase(() => {
+      if (pending && panelDragPhase() === 'idle') {
+        pending = false;
+        if (!userMovedRef.current) {
+          fit();
+        }
+      }
+    });
+    return () => {
+      stopPhase();
+      observer.disconnect();
+    };
   }, [fit, userMovedRef, wrapRef]);
   React.useEffect(() => {
     if (!userMovedRef.current) {
@@ -270,7 +325,8 @@ function wheelView(view: ViewState | undefined, event: WheelEvent, x: number, y:
   if (!event.ctrlKey && !event.metaKey) {
     return { ...view, x: view.x - event.deltaX, y: view.y - event.deltaY };
   }
-  const scale = clamp(view.scale * Math.exp(-event.deltaY * 0.01), ZOOM_MIN, ZOOM_MAX);
+  const delta = clamp(event.deltaY, -WHEEL_ZOOM_DELTA_MAX, WHEEL_ZOOM_DELTA_MAX);
+  const scale = clamp(view.scale * Math.exp(-delta * 0.01), ZOOM_MIN, ZOOM_MAX);
   const ratio = scale / view.scale;
   return { scale, x: x - (x - view.x) * ratio, y: y - (y - view.y) * ratio };
 }
@@ -313,12 +369,13 @@ function CanvasFrames({
   readonly iframesRef: React.MutableRefObject<FrameElements>;
   readonly onPreviewLoaded?: () => void;
 }) {
+  const translate = useTranslate();
   return (
     <div className="canvas-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
       {frames.map((frame) => (
-        <div key={frame.key} className="canvas-frame" style={{ left: frame.x, top: 0, width: frame.width, height: frame.height }}>
+        <CanvasFrame key={frame.key} frame={frame} scale={view.scale}>
           <div className="canvas-frame-label" style={{ fontSize: 13 / view.scale, paddingBottom: 8 / view.scale }}>
-            {frame.label} · {frame.width}px
+            {translate('preview.canvas.frameLabel', { device: frame.label, width: frame.width })}
           </div>
           <PreviewFrame
             refreshKey={refreshKey}
@@ -330,39 +387,50 @@ function CanvasFrames({
               }
             }}
             url={url}
-            title={`${frame.label} preview`}
+            title={translate('preview.canvas.frameTitle', { device: frame.label })}
             onLoad={(event) => {
               event.currentTarget.contentWindow?.postMessage({ type: 'avb:set-vh', px: frame.viewportHeight }, new URL(url, window.location.href).origin);
               onPreviewLoaded?.();
             }}
           />
           <div className="canvas-frame-cover" />
-        </div>
+        </CanvasFrame>
       ))}
     </div>
   );
 }
 
+function CanvasFrame({ frame, scale, children }: { readonly frame: Frames[number]; readonly scale: number; readonly children: React.ReactNode }) {
+  const frameRef = React.useRef<HTMLDivElement>(null);
+  assert(frame.width > 0, 'CanvasFrame: a frame has a width');
+  return (
+    <div ref={frameRef} className="canvas-frame" style={{ left: frame.x, top: 0, width: frame.width, height: frame.height }}>
+      {children}
+      <CanvasScrollbar frameRef={frameRef} scale={scale} />
+    </div>
+  );
+}
+
 function CanvasControls({ view, onZoom, onFit }: { readonly view: ViewState; readonly onZoom: (scale: number) => void; readonly onFit: () => void }) {
+  const translate = useTranslate();
   return (
     <div className="canvas-controls" onPointerDown={(event) => event.stopPropagation()}>
-      <button title="Zoom out" onClick={() => onZoom(view.scale / 1.25)}>
+      <button data-tooltip={translate('preview.canvas.zoomOut')} onClick={() => onZoom(view.scale / 1.25)}>
         −
       </button>
-      <button className="pct" title="Zoom to 100%" onClick={() => onZoom(1)}>
+      <button className="pct" data-tooltip={translate('preview.canvas.zoomReset')} onClick={() => onZoom(1)}>
         {Math.round(view.scale * 100)}%
       </button>
-      <button title="Zoom in" onClick={() => onZoom(view.scale * 1.25)}>
+      <button data-tooltip={translate('preview.canvas.zoomIn')} onClick={() => onZoom(view.scale * 1.25)}>
         +
       </button>
-      <button title="Fit all breakpoints" onClick={onFit}>
-        Fit
+      <button data-tooltip={translate('preview.canvas.fitAll')} onClick={onFit}>
+        {translate('preview.canvas.fit')}
       </button>
     </div>
   );
 }
 
-// Browser Studio uses authenticated preview frames rather than Electron's preload.
 function useStudioPatches(frames: React.MutableRefObject<FrameElements>, url: string): void {
   React.useEffect(() => {
     const origin = new URL(url, window.location.href).origin;
@@ -391,7 +459,6 @@ function useStudioPatches(frames: React.MutableRefObject<FrameElements>, url: st
 
 function useCanvasSource(url: string, frames: React.MutableRefObject<FrameElements>) {
   return usePreviewSource(url, (message) => {
-    // Exactly the three breakpoint frames share this render source.
     for (const frame of Object.values(frames.current)) {
       frame?.contentWindow?.postMessage(message, new URL(url).origin);
     }

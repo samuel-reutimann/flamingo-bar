@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { parsePublishSource, type PublishConfig } from '../../../shared/properties/publishConfig';
+import { deploysFromStacki, parsePublishSource, type PublishConfig } from '../../../shared/properties/publishConfig';
 import type { PublishAvailability } from '../../../shared/properties/publishState';
 import { readMetadata } from '../../ipc/projectMetadataBridge';
 import { cachedPublishingDiscovery } from './publishDiscoveryCache';
@@ -40,16 +40,14 @@ export function usePublishConfiguration(
 
 export function configuredPublishAvailability(availability: PublishAvailability, configuration: Configuration): PublishAvailability {
   if (configuration.kind === 'saved') {
-    if (configuration.config.hosting.provider === 'none') {
-      return availability;
+    if (!deploysFromStacki(configuration.config)) {
+      return configuration.config.customHosting === undefined ? availability : { ...availability, hosting: 'unconfigured' };
     }
-    // Settings can finish saving before the background deployment check catches up.
     if (availability.hosting === 'unconfigured') {
       return { ...availability, hosting: 'unknown' };
     }
   } else if (configuration.kind === 'detected') {
-    // A linked destination has no recorded Stacki deployment until its first publish.
-    return availability.hosting === 'current' ? availability : { ...availability, hosting: 'pending' };
+    return availability.hosting === 'current' || availability.hosting === 'unknown' ? availability : { ...availability, hosting: 'pending' };
   } else if (configuration.kind !== 'missing' && availability.hosting === 'unconfigured') {
     return { ...availability, hosting: 'unknown' };
   }
@@ -62,7 +60,6 @@ async function readPublishConfiguration(projectPath: string): Promise<Configurat
   if (file.source !== undefined) {
     return { kind: 'saved', config };
   }
-  // Match the settings form's discovery without silently saving a deployment destination.
   const result = await cachedPublishingDiscovery(projectPath, { provider: 'linked', account: '' }, 'reuse');
   if (result.kind !== 'ready') {
     return { kind: 'error' };

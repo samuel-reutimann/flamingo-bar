@@ -5,6 +5,7 @@ import { LIMITS } from '../../../shared/core/limits';
 import { treeBudget } from '../../editor/treeView';
 import { rowChildren, rowHost } from '../../editor/branches';
 import { hidesChildRows } from '../../editor/treeSelection';
+import { isDataBound } from '../../editor/bindings';
 
 export type NavigatorNode = PageNode;
 export type NavigatorModel = Pick<PageModel, 'nodes' | 'imports'>;
@@ -22,9 +23,6 @@ export type StructurePageState =
       readonly bail?: { readonly what: string; readonly near: string } | undefined;
     };
 
-/** The page as the navigator draws it (plan §3.6): a tree to edit visually, or
- * a parse error, which is a state of the page like any other — the navigator
- * switches over it exhaustively and offers the code editor. */
 export type StructureProjection =
   | { readonly tag: 'valid'; readonly state: Extract<StructurePageState, { editable: true }> }
   | {
@@ -43,7 +41,6 @@ export function structureProjection(state: StructurePageState): StructureProject
 }
 
 export type DropLocation = {
-  /** The parent the drop lands inside; undefined for the page's root list. */
   readonly parentId: string | undefined;
   readonly index: number;
 };
@@ -72,7 +69,6 @@ export function defaultCollapsed(node: NavigatorNode): boolean {
 
 export function initialCollapseMap(nodes: readonly NavigatorNode[]): ReadonlyMap<string, boolean> {
   assert(nodes.length <= LIMITS.treeNodesMax, 'Navigator: root node limit exceeded');
-  // Open the page's first wrapper, regardless of its name, without expanding every section.
   const first = nodes.find((node) => {
     const children = navigatorChildren(node);
     if (children.length > 0) {
@@ -181,4 +177,25 @@ function collapseMapWalk(
       collapseMapWalk(children, options, result, depth + 1, visit);
     }
   }
+}
+
+export type NavigatorFamily = 'component' | 'loop' | 'cond';
+
+export function navigatorFamily(node: NavigatorNode, options: { readonly componentRow: boolean }): NavigatorFamily | undefined {
+  if (options.componentRow) {
+    return 'component';
+  }
+  if (node.kind === 'cond' || node.kind === 'branch') {
+    return 'cond';
+  }
+  if (node.kind === 'map' || node.kind === 'function') {
+    return 'loop';
+  }
+  const props = 'props' in node ? node.props : undefined;
+  const children = 'children' in node ? node.children : undefined;
+  const bound = isDataBound({
+    ...(props === undefined ? {} : { props }),
+    ...(children === undefined ? {} : { children }),
+  });
+  return bound ? 'loop' : undefined;
 }

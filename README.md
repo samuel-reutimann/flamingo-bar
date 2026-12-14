@@ -5,7 +5,8 @@ menu, events, gallery, bottle service and contact. German (`de-CH`) throughout.
 
 Built on [Lumos for Astro](https://github.com/lumosframework/lumos-for-astro)
 and reskinned to a dark neon-pink brand. Deployed as a Cloudflare Worker; the
-bar edits content through [Keystatic](https://keystatic.com) at `/keystatic`.
+bar edits content in Stacki Studio (`https://studio.flamingobar.ch/studio`,
+see [`STUDIO.md`](STUDIO.md)). There is no external CMS.
 
 `AGENTS.md` (symlinked as `CLAUDE.md`) is the detailed working document — brand
 tokens, component deviations from stock Lumos, page structure and the content
@@ -33,12 +34,13 @@ against this directory, and two on the same port throw a `CompilerError`.
 
 ## Deploying
 
-Pushing to `main` type-checks, builds and deploys via
-`.github/workflows/deploy.yml`. Manually:
+Cloudflare Workers Builds deploys every push to `main` (the commit SHA is the
+version tag, see `STUDIO.md`); `.github/workflows/ci.yml` only type-checks and
+builds. Manually:
 
 ```sh
 npx astro build
-npx wrangler deploy --config dist/server/wrangler.json
+npx wrangler deploy --config dist/server/wrangler.json --tag <commit-sha>
 ```
 
 The Cloudflare adapter merges the root `wrangler.jsonc` into that generated
@@ -65,11 +67,11 @@ forgets it silently beats the whole design system.
 
 ### Content
 
-Events, the drink menu, the bottle-service tiers and the opening hours live in
+Events, the drink menu, the bottle-service tiers, the gallery and the opening hours live in
 content collections under `src/content/`, declared in
 [`src/content.config.ts`](src/content.config.ts). Prices, dates and opening
-times must never be written into `.astro` markup — three tools read these same
-files: Keystatic, Stacki, and the build (via `src/utils/content.ts`).
+times must never be written into `.astro` markup — Stacki Studio's CMS panel
+edits these files and the build reads them (via `src/utils/content.ts`).
 
 ### Site configuration
 

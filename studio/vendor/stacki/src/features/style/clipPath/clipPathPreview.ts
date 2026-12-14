@@ -1,6 +1,3 @@
-// A clip shape as the canvas previews it — units resolved to pixels,
-// variables given fallbacks — and the code view's token ranges and highlights
-// (ClipPath.tsx).
 
 import { type CodeEditorTokenHighlight } from '../components/CssCodeEditor';
 import {
@@ -89,7 +86,6 @@ export function formatShapeFunctionForPreview(shape: ShapeFunctionShape, size: C
   return `shape(${prefix}${formatShapeValueFromCssSubpaths(transformed)})`;
 }
 
-// A raw `x y` coordinate pair, each token given its preview fallbacks for its own axis.
 export function previewCssCoordinatePair(xToken: string, yToken: string, size: CanvasSize) {
   return `${previewCssCoordinateToken(xToken, 'x', size)} ` + previewCssCoordinateToken(yToken, 'y', size);
 }
@@ -114,7 +110,6 @@ export function formatRawClipPathStringForPreview(value: string, size: CanvasSiz
   return addPreviewVariableFallbacks(value);
 }
 
-// `polygon(…)`'s arguments with each coordinate resolved for the preview canvas.
 export function previewRawPolygon(argument: string, size: CanvasSize) {
   const parts = splitShapeCommandList(argument);
   const fillRule = /^(evenodd|nonzero)$/i.test(parts[0] || '') ? parts[0] : undefined;
@@ -126,7 +121,6 @@ export function previewRawPolygon(argument: string, size: CanvasSize) {
   return `polygon(${[fillRule, ...points].filter(Boolean).join(', ')})`;
 }
 
-// The ` at <x> <y>` of a circle or ellipse, resolved for the preview canvas.
 export function previewCenterSuffix(centerPart: string | undefined, size: CanvasSize) {
   const centerTokens = centerPart ? splitTopLevelWhitespace(centerPart) : [];
   if (centerTokens.length === 2) {
@@ -298,7 +292,6 @@ export function buildClipPathCodeHighlights(shape: ClipShape, value: string, pol
       className: codeTokenClassName(resolvedColorClass),
     });
   };
-  // A raw value is highlighted by the geometry it was parsed into, a shape by its own.
   const geometry = shape.kind === 'raw' ? shape.editable : shape;
   if (geometry?.kind === 'polygon') {
     geometry.points.forEach((_, index) => {
@@ -327,12 +320,8 @@ export function buildClipPathCodeHighlights(shape: ClipShape, value: string, pol
   return highlights;
 }
 
-// Records one highlighted code range and the handles it belongs to.
 export type AddCodeHighlight = (range: { from: number; to: number } | undefined, handles: HandleTarget[], colorClass?: string) => void;
 
-// An inset's code ranges: the side lengths before `round`, then the horizontal and
-// vertical radii either side of the `/`, each shorthand token owning the handles it
-// sets.
 export function addInsetCodeHighlights(value: string, ranges: Array<{ from: number; to: number }>, addHighlight: AddCodeHighlight): void {
   const roundMatch = value.match(/\bround\b/i);
   const roundIndex = roundMatch?.index ?? -1;

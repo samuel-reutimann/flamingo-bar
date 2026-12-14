@@ -1,15 +1,3 @@
-// Editing JSON without reformatting it.
-//
-// The obvious way — parse, change, JSON.stringify — rewrites the whole file:
-// every line becomes a candidate for the diff, arrays that were written on one
-// line get exploded, and a key nobody touched moves. In a repo that is
-// Prettier-formatted and reviewed by humans, that turns a one-word content edit
-// into a forty-line diff and hides what actually changed.
-//
-// So the file is parsed into spans instead, and only the span of the value that
-// changed is replaced. Everything else — key order, indentation, blank lines,
-// the `$schema` key Astro ignores but the editor must keep — is untouched
-// because it is never rewritten.
 
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
@@ -47,7 +35,6 @@ export interface ArrayNode {
 
 export type JsonNode = ScalarNode | ObjectNode | ArrayNode;
 
-// Where every value in the document starts and ends.
 function parse(text: string): JsonNode {
   const parser = new SpanParser(text);
   const root = parser.value(0);
@@ -55,8 +42,6 @@ function parse(text: string): JsonNode {
   return root;
 }
 
-// A JSON document read into spans, one value at a time. The cursor is the parser's only state,
-// and only these methods move it.
 class SpanParser {
   readonly #text: string;
   #position = 0;
@@ -77,8 +62,6 @@ class SpanParser {
   }
 
   value(depth: number): JsonNode {
-    // A project's file may nest without end. Past the depth any value crossing a boundary may
-    // have, the document is refused like any other malformed one.
     if (depth > LIMITS.ipcDepthMax) {
       return this.fail('Nested too deeply');
     }
@@ -108,7 +91,7 @@ class SpanParser {
   private string(): { start: number; end: number } {
     const text = this.#text;
     const start = this.#position;
-    this.#position++; // opening quote
+    this.#position++;
     while (this.#position < text.length) {
       if (text.charAt(this.#position) === '\\') {
         this.#position += 2;
@@ -132,15 +115,12 @@ class SpanParser {
       this.#position++;
       return { type: 'object', start, end: this.#position, members };
     }
-    // Every pass consumes a key and its value, so the text length bounds it.
     for (let pass = 0; pass <= text.length; pass++) {
       this.skip();
       if (text.charAt(this.#position) !== '"') {
         return this.fail('Expected a key');
       }
       const keySpan = this.string();
-      // The span is a quoted string, so this parses to one; the guard is
-      // unreachable but keeps the boundary honest.
       const parsedKey: unknown = JSON.parse(text.slice(keySpan.start, keySpan.end));
       if (typeof parsedKey !== 'string') {
         return this.fail('Expected a key');
@@ -183,7 +163,6 @@ class SpanParser {
       this.#position++;
       return { type: 'array', start, end: this.#position, items };
     }
-    // Every pass consumes a value, so the text length bounds it.
     for (let pass = 0; pass <= text.length; pass++) {
       items.push(this.value(depth + 1));
       this.skip();
@@ -206,15 +185,12 @@ const parseData = (text: string): unknown => {
   return data;
 };
 
-// The indentation of the line a position sits on, so an inserted or replaced
-// value lines up with what is around it.
 function indentAt(text: string, position: number): string {
   const lineStart = text.lastIndexOf('\n', position - 1) + 1;
   const match = text.slice(lineStart, position).match(/^[ \t]*/);
   return match ? match[0] : '';
 }
 
-// One indent level, as the file writes it.
 function indentUnit(text: string): string {
   const match = text.match(/\n([ \t]+)\S/);
   const unit = match?.[1];
@@ -224,18 +200,14 @@ function indentUnit(text: string): string {
   return unit.charAt(0) === '\t' ? '\t' : unit;
 }
 
-// A value, printed the way the surrounding file would have printed it.
 function print(value: unknown, baseIndent: string, unit: string): string {
   const body = JSON.stringify(value, null, unit);
-  // A value JSON cannot hold (undefined, a function) is written as JSON's own null.
   if (body === undefined) {
     return 'null';
   }
   return body.split('\n').join(`\n${baseIndent}`);
 }
 
-// A located member: the pair shape for object members (with key spans), the
-// item shape for array elements, and the bare span when the root itself lands.
 type Child =
   | Member
   | { readonly key: number; readonly start: number; readonly end: number; readonly value: JsonNode }
@@ -261,8 +233,6 @@ interface Located {
   readonly member: Child | undefined;
 }
 
-// The member a path names, plus the container it lives in — which is what an
-// insert needs when the member is not there yet.
 function locate(root: JsonNode, path: readonly (string | number)[]): Located | undefined {
   let node: JsonNode = root;
   for (let level = 0; level < path.length; level++) {
@@ -282,15 +252,11 @@ function locate(root: JsonNode, path: readonly (string | number)[]): Located | u
   };
 }
 
-// Where a new member goes, and what has to be written around it: after the last
-// one (with a comma), or on its own line inside an empty container.
 function insertion(text: string, container: JsonNode, unit: string): { at: number; before: string; after: string; inner: string } {
   const parts: readonly { start: number; end: number }[] = container.type === 'object' ? container.members : container.type === 'array' ? container.items : [];
   const openIndent = indentAt(text, container.start);
   const inner = openIndent + unit;
   if (!parts.length) {
-    // `{}` or `[]` — open it up rather than writing on one line, which is what
-    // the rest of the file looks like.
     return { at: container.start + 1, before: `\n${inner}`, after: `\n${openIndent}`, inner };
   }
   const last = parts[parts.length - 1];
@@ -311,12 +277,6 @@ export interface Edit {
   readonly rename?: string;
 }
 
-/**
- * Applies edits to JSON source text, changing only the spans that changed.
- * Each edit is { path: [key | index, ...], value } — `DELETE` as the value
- * removes the member. Paths that name something inside a value that does not
- * exist yet create the intermediate objects.
- */
 function applyEdits(text: string, edits: readonly Edit[]): string {
   const unit = indentUnit(text);
   let out = text;
@@ -325,8 +285,6 @@ function applyEdits(text: string, edits: readonly Edit[]): string {
     const root = parse(out);
     const path = edit.path;
 
-    // Renaming a key is not the same as removing one and adding another: the
-    // record keeps its place in the file, and its value is never rewritten.
     if (edit.rename !== undefined) {
       const found = locate(root, path);
       const member = found?.member;
@@ -340,8 +298,6 @@ function applyEdits(text: string, edits: readonly Edit[]): string {
       continue;
     }
 
-    // Walk as far as the document goes; anything missing below that is written
-    // as one nested value rather than a series of empty containers.
     let node: JsonNode = root;
     let depth = 0;
     while (depth < path.length - 1) {
@@ -358,18 +314,17 @@ function applyEdits(text: string, edits: readonly Edit[]): string {
 
     if (edit.value === DELETE) {
       if (remaining.length > 1 || !target) {
-        continue; // nothing to remove
+        continue;
       }
       out = removeMember(out, node, target);
       continue;
     }
 
-    // Everything below the deepest existing container, wrapped up.
     let value = edit.value;
     for (let level = path.length - 1; level > depth; level--) {
       const key = path[level];
       if (key === undefined) {
-        continue; // unreachable: level < path.length
+        continue;
       }
       value = typeof key === 'number' ? [value] : { [key]: value };
     }
@@ -388,9 +343,6 @@ function applyEdits(text: string, edits: readonly Edit[]): string {
   return out;
 }
 
-// Removing a member takes its separator with it — the comma before it when it
-// is last, the one after it otherwise — so the file stays valid JSON and the
-// diff stays limited to those lines.
 function removeMember(text: string, container: JsonNode, member: Child): string {
   const parts: readonly Child[] | readonly { start: number; end: number }[] =
     container.type === 'object' ? container.members : container.type === 'array' ? container.items : [];
@@ -400,15 +352,14 @@ function removeMember(text: string, container: JsonNode, member: Child): string 
   let to = member.end;
 
   if (only) {
-    // Leave the container empty, on one line.
     from = container.start + 1;
     to = container.end - 1;
     return text.slice(0, from) + text.slice(to);
   }
   if (index === parts.length - 1) {
-    from = parts[index - 1]?.end ?? from; // the comma and newline before it go too
+    from = parts[index - 1]?.end ?? from;
   } else {
-    to = parts[index + 1]?.start ?? to; // as does the comma, newline and indent after
+    to = parts[index + 1]?.start ?? to;
   }
   return text.slice(0, from) + text.slice(to);
 }

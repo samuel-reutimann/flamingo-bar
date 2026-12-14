@@ -1,6 +1,3 @@
-// How a stylesheet's custom properties are grouped for the editor: naming a
-// rule, merging rules that are modes of one set, the families of columns inside
-// one rule, and prefix sections (cssVars.ts).
 
 import { assert } from '../../shared/core/assert';
 import { type Rule } from './cssVarRead';
@@ -11,9 +8,6 @@ export const titleize = (text: unknown): string =>
     .trim()
     .replace(/^./, (letter) => letter.toUpperCase());
 
-// What to call a rule. A selector list usually leads with the generic one
-// (`:root, .theme-light, …`) and the name people use for it is the specific
-// one, so the first plain class wins over `:root`, `*` and anything nested.
 export function labelForRule(rule: Rule): string {
   const candidates = rule.selectors.length ? rule.selectors : [rule.selector];
   const simpleClass = candidates.find((selector) => /^\.[a-z0-9_-]+$/i.test(selector.trim()));
@@ -28,8 +22,6 @@ export function labelForRule(rule: Rule): string {
   return cleaned;
 }
 
-// The stem shared by a set of labels, for naming a group of modes: "Theme
-// light" + "Theme dark" + "Theme brand" → "Theme".
 export function commonStem(labels: readonly string[]): string {
   if (!labels.length) {
     return '';
@@ -46,7 +38,6 @@ export function commonStem(labels: readonly string[]): string {
   return stem.join(' ');
 }
 
-// --- grouping --------------------------------------------------------------
 
 export const namesOf = (rule: Rule): string[] => rule.entries.filter((entry) => entry.kind === 'var').map((entry) => entry.name);
 
@@ -56,9 +47,6 @@ export const overlap = (left: readonly string[], right: readonly string[]): numb
   return shared / Math.max(left.length, right.length);
 };
 
-// Rules that declare the same names are one thing in several modes — a light
-// theme and a dark one, a size scale and its variants. They are shown as
-// columns of a single table rather than as three tables nobody can compare.
 export const MERGE_THRESHOLD = 0.6;
 
 export function groupRules(rules: readonly Rule[]): Rule[][] {
@@ -83,9 +71,6 @@ export function groupRules(rules: readonly Rule[]): Rule[][] {
       }
       const otherNames = namesOf(candidate);
       const same = overlap(names, otherNames);
-      // One shared name is only a mode when it is the whole of both rules —
-      // a page of utilities each setting `--_gap-size` is a scale, not a
-      // coincidence.
       const enough = names.length > 1 ? same >= MERGE_THRESHOLD : same === 1 && otherNames.length === names.length;
       if (enough) {
         members.push(candidate);
@@ -98,9 +83,7 @@ export function groupRules(rules: readonly Rule[]): Rule[][] {
   return groups;
 }
 
-// --- families (the columns inside one rule) --------------------------------
 
-// Every way a name can be cut into a prefix and a suffix at a dash.
 export function splits(name: string): { prefix: string; suffix: string }[] {
   const body = name.replace(/^--/, '');
   const parts = body.split('-');
@@ -117,23 +100,9 @@ export interface Family {
   self: boolean;
 }
 
-/**
- * The tables hiding in a list of names.
- *
- * A family is a set of prefixes that declare exactly the same variables:
- * {h1, h2, …} each having {line-height, margin-top, …} and nothing else. Exact,
- * not "most": a table is only worth reading when every column fills every row.
- * Prefixes that merely overlap — a few names in common and the rest their own —
- * made tables that were mostly dashes, so they stay lists. A name that is only
- * the prefix (`--h1`) is the family's own value, and is the first row; either
- * every prefix has one or none does.
- */
-// Families one stylesheet is read into: a stylesheet, not a database.
-export const FAMILIES_MAX = 25;
-
 export function findFamilies(names: readonly string[]): { families: Family[]; used: Set<string> } {
-  const bySuffix = new Map<string, Set<string>>(); // suffix -> Set(prefix)
-  const byPrefix = new Map<string, string[]>(); // prefix -> suffixes, in source order
+  const bySuffix = new Map<string, Set<string>>();
+  const byPrefix = new Map<string, string[]>();
   for (const name of names) {
     for (const { prefix, suffix } of splits(name)) {
       const owners = bySuffix.get(suffix);
@@ -155,7 +124,7 @@ export function findFamilies(names: readonly string[]): { families: Family[]; us
   const families: Family[] = [];
   const used = new Set<string>();
 
-  while (families.length < FAMILIES_MAX) {
+  while (families.length < names.length) {
     const best = bestFamilySeed(bySuffix, byPrefix, nameSet, used);
     if (best === undefined) {
       break;
@@ -163,7 +132,6 @@ export function findFamilies(names: readonly string[]): { families: Family[]; us
     const family = familyFrom(best, names, nameSet);
     assert(family.prefixes.length >= 2, 'findFamilies: a family has at least two columns');
     const sizeBefore = used.size;
-    // `--h1` itself, if it exists: the value the family is named for.
     if (family.self) {
       for (const prefix of family.prefixes) {
         used.add(`--${prefix}`);
@@ -174,7 +142,6 @@ export function findFamilies(names: readonly string[]): { families: Family[]; us
         used.add(`--${prefix}-${suffix}`);
       }
     }
-    // Every family claims names nobody had, so the search ends before the bound in practice.
     assert(used.size > sizeBefore, 'findFamilies: a family claims new names');
     families.push(family);
   }
@@ -188,14 +155,6 @@ export interface FamilySeed {
   readonly rows: string[];
 }
 
-// Every suffix is a candidate seed: the prefixes that share it might be a
-// family. Among them, only prefixes with the same signature — the same
-// unclaimed suffixes, and the same answer to "is the prefix a variable too" —
-// can be columns of one table. Which seed is picked matters — `--h1-margin-top`
-// and `--h1-trim-top` both end in `top`, so "top" seeds candidates of
-// `*-margin`/`*-trim` prefixes that would eat two rows out of the real table.
-// The family that accounts for the most declarations wins, which is the deep
-// one: seven headings by thirteen properties.
 export function bestFamilySeed(
   bySuffix: ReadonlyMap<string, ReadonlySet<string>>,
   byPrefix: ReadonlyMap<string, readonly string[]>,
@@ -212,7 +171,6 @@ export function bestFamilySeed(
       if (candidate.prefixes.length < 2) {
         continue;
       }
-      // A one-row table is a list turned sideways.
       const height = candidate.rows.length + (candidate.self ? 1 : 0);
       if (height < 2) {
         continue;
@@ -232,9 +190,6 @@ interface SignatureGroup {
   readonly self: boolean;
 }
 
-// The seed's prefixes, split by exactly what each declares that is not
-// claimed yet. Prefixes in one group have identical rows, so a table of them
-// has no empty cells.
 function signatureGroups(
   seed: readonly string[],
   byPrefix: ReadonlyMap<string, readonly string[]>,
@@ -247,7 +202,6 @@ function signatureGroups(
     const rows = [...new Set(byPrefix.get(prefix) ?? [])].filter((suffix) => !used.has(`--${prefix}-${suffix}`));
     assert(rows.length > 0, 'signatureGroups: a seed prefix declares its seed suffix');
     const self = nameSet.has(`--${prefix}`) && !used.has(`--${prefix}`);
-    // Suffixes are names without the prefix, so a newline cannot occur in one.
     const key = `${self ? 'self' : 'none'}\n${[...rows].sort().join('\n')}`;
     const group = groups.get(key);
     if (group) {
@@ -259,8 +213,6 @@ function signatureGroups(
   return [...groups.values()];
 }
 
-// The family a seed describes, with its rows and columns in source order: the order the author
-// chose, rather than anything alphabetical.
 export function familyFrom(best: FamilySeed, names: readonly string[], nameSet: ReadonlySet<string>): Family {
   const { prefixes } = best;
   const order = new Map<string, number>();
@@ -287,69 +239,4 @@ export function familyFrom(best: FamilySeed, names: readonly string[], nameSet: 
   return { prefixes: columns, rows, self };
 }
 
-// --- sections --------------------------------------------------------------
-
-// Names sharing a leading part, where that part is not itself a variable:
-// `--selection-background` and `--selection-text` belong to the selection,
-// while `--background` and `--background-2` do not belong to a background —
-// there is one, and it is a variable in its own right.
-//
-// The longest shared start wins, so `--button-2-*` is its own thing rather than
-// six more rows of `--button-*`.
-export function prefixSections(names: readonly string[]): {
-  loose: string[];
-  sections: Map<string, string[]>;
-} {
-  const nameSet = new Set(names);
-  const counts = new Map<string, number>();
-  for (const name of names) {
-    const body = name.replace(/^--/, '');
-    const parts = body.split('-');
-    for (let at = 1; at < parts.length; at++) {
-      const prefix = parts.slice(0, at).join('-');
-      if (nameSet.has(`--${prefix}`)) {
-        continue;
-      }
-      counts.set(prefix, (counts.get(prefix) || 0) + 1);
-    }
-  }
-
-  const qualifies = (prefix: string): boolean => (counts.get(prefix) || 0) >= 2;
-  const assigned = new Map<string, string[]>(); // prefix -> [names]
-  const loose: string[] = [];
-  for (const name of names) {
-    const body = name.replace(/^--/, '');
-    const parts = body.split('-');
-    let chosen: string | undefined = undefined;
-    for (let at = 1; at < parts.length; at++) {
-      const prefix = parts.slice(0, at).join('-');
-      if (qualifies(prefix)) {
-        chosen = prefix;
-      }
-    }
-    if (!chosen) {
-      loose.push(name);
-      continue;
-    }
-    const group = assigned.get(chosen);
-    if (group) {
-      group.push(name);
-    } else {
-      assigned.set(chosen, [name]);
-    }
-  }
-
-  // A section of one is not a section — those names go back in the main list,
-  // in the place they were declared.
-  const sections = new Map<string, string[]>();
-  const orphans = new Set<string>();
-  for (const [prefix, group] of assigned) {
-    if (group.length >= 2) {
-      sections.set(prefix, group);
-    } else {
-      group.forEach((name) => orphans.add(name));
-    }
-  }
-  const mainList = names.filter((name) => loose.includes(name) || orphans.has(name));
-  return { loose: mainList, sections };
-}
+export { prefixSections } from '../../shared/properties/variableGroups';

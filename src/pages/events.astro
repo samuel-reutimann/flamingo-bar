@@ -21,7 +21,7 @@ import { BUSINESS } from "@/consts.ts";
 import _SCJ6040 from '@/assets/flamingo/_SCJ6040.webp';
 
 /* Termine aus der Collection `src/content/events` — der Betrieb pflegt sie in
-   Keystatic. Vergangene Abende fallen raus, damit weder die Seite noch Google
+   Stacki Studio. Vergangene Abende fallen raus, damit weder die Seite noch Google
    abgelaufene Einträge zeigt. */
 const events = await getUpcomingEvents();
 
@@ -43,7 +43,7 @@ const bottleLine = bottleFrom
 
    Beide Listen werden unten getrennt gerendert. Vorher lief ein einziges
    `events.map()` ueber alles: `featured` und `listed` wurden berechnet und
-   nie benutzt, und der Keystatic-Haken "Oben als grosse Karte zeigen" blieb
+   nie benutzt, und der Haken "Oben als grosse Karte zeigen" blieb
    damit ohne Wirkung. */
 const featured = events.filter((event) => event.data.featured);
 const listed = events.filter((event) => !featured.includes(event));
@@ -96,7 +96,7 @@ const listed = events.filter((event) => !featured.includes(event));
     {/* Alle uebrigen Termine, ebenfalls `cover`-Karten mit Overlay, nur ohne
          das 3:4-Posterformat der hervorgehobenen.
 
-         Die Beschreibung aus Keystatic kommt nicht mit: sie wiederholt in den
+         Die Beschreibung aus der Collection kommt nicht mit: sie wiederholt in den
          gepflegten Terminen genau, was `timeNote()` aus Startzeit und
          Eintritt rechnet („Ab 21 Uhr, Eintritt frei.“). */}
     <Grid medium={3} class="events_grid alignment-start margin-bottom-6" render={listed.length > 0}>

@@ -1,16 +1,22 @@
 import { ContextMenu, type ContextAction, type ContextPosition } from './StructureContextMenu';
 import { findNavigatorNode, type NavigatorNode } from './structureModel';
-import { canWrapNode, type WrapperTag } from '../../editor/wrapRules';
+import { canConvertText, canWrapNode, type TextTag, type WrapperTag } from '../../editor/wrapRules';
 import { isFragmentNode } from '../../editor/liveClasses';
+import { currentUnlinkMenu } from './unlinkMenu';
+import type { EditorPart } from '../../../shared/properties/projectRoles';
 
-/** Shared by navigator and canvas so action availability cannot drift between them. */
 export interface ElementActionProps {
   readonly nodes: readonly NavigatorNode[];
   readonly clientMode?: boolean;
+  readonly roleOff?: ReadonlySet<EditorPart>;
   readonly editRootId?: string | undefined;
   readonly onSetDefaults?: (name: string, id: string) => void;
   readonly onOpenComponent?: (name: string, id: string) => void;
+  readonly onOpenCanvas?: (name: string, id: string) => void;
+  readonly onAddToChat?: (id: string) => void;
   readonly onWrapNode?: (id: string, tag: WrapperTag) => void;
+  readonly onConvertText?: (id: string, tag: TextTag) => void;
+  readonly canChangeStructure?: (id: string) => boolean;
   readonly onRemoveNode: (id: string) => void;
   readonly onCopyNode: (id: string) => void;
   readonly onCutNode?: (id: string) => void;
@@ -34,7 +40,6 @@ export function ElementContextMenu(
     <ContextMenu
       position={props.position}
       {...contextCapabilities(props, props.position)}
-      canPaste={typeof props.hasClipboard === 'function' && props.hasClipboard()}
       onClose={props.onClose}
       onAction={(action) => {
         props.onClose();
@@ -46,10 +51,21 @@ export function ElementContextMenu(
 
 function runContextAction(action: ContextAction, props: ElementActionProps, menu: ContextPosition): void {
   const capabilities = contextCapabilities(props, menu);
-  if (capabilities.protectedNode && action !== 'paste' && action !== 'open' && action !== 'defaults') {
+  if (action === 'add-to-chat') {
+    props.onAddToChat?.(menu.nodeId);
+    return;
+  }
+  if (capabilities.protectedNode && action !== 'paste' && action !== 'open' && action !== 'canvas' && action !== 'defaults') {
     return;
   }
   switch (action) {
+    case 'canvas': {
+      const node = findNavigatorNode(props.nodes, menu.nodeId);
+      if (capabilities.openCanvas === 'enabled' && node?.kind === 'component') {
+        props.onOpenCanvas?.(node.name, node.id);
+      }
+      return;
+    }
     case 'defaults':
     case 'open': {
       const node = findNavigatorNode(props.nodes, menu.nodeId);
@@ -64,24 +80,57 @@ function runContextAction(action: ContextAction, props: ElementActionProps, menu
       }
       return;
     }
+    case 'unlink': {
+      const offer = currentUnlinkMenu();
+      if (capabilities.component && capabilities.canUnlink && offer !== undefined) {
+        offer.unlink(menu.nodeId);
+      }
+      return;
+    }
     case 'cut':
-      props.onCutNode?.(menu.nodeId);
+      if (capabilities.canCut) {
+        props.onCutNode?.(menu.nodeId);
+      }
       return;
     case 'copy':
-      props.onCopyNode(menu.nodeId);
+      if (capabilities.canCopy) {
+        props.onCopyNode(menu.nodeId);
+      }
       return;
     case 'duplicate':
-      props.onDuplicateNode(menu.nodeId);
+      if (capabilities.canDuplicate) {
+        props.onDuplicateNode(menu.nodeId);
+      }
       return;
     case 'paste':
-      props.onPasteNode();
+      if (capabilities.canPaste) {
+        props.onPasteNode();
+      }
       return;
     case 'delete':
-      props.onRemoveNode(menu.nodeId);
+      if (capabilities.canDelete) {
+        props.onRemoveNode(menu.nodeId);
+      }
       return;
     case 'div':
+      if (capabilities.canWrapBox) {
+        props.onWrapNode?.(menu.nodeId, action);
+      }
+      return;
     case 'a':
-      props.onWrapNode?.(menu.nodeId, action);
+      if (capabilities.canWrapLink) {
+        props.onWrapNode?.(menu.nodeId, action);
+      }
+      return;
+    case 'convert-div':
+      if (capabilities.canConvertDiv) {
+        props.onConvertText?.(menu.nodeId, 'div');
+      }
+      return;
+    case 'convert-span':
+      if (capabilities.canConvertSpan) {
+        props.onConvertText?.(menu.nodeId, 'span');
+      }
       return;
     default: {
       const exhaustive: never = action;
@@ -100,14 +149,44 @@ function contextCapabilities(props: ElementActionProps, position: ContextPositio
     node.kind === 'chunk-group' ||
     node.kind === 'branch' ||
     (props.clientMode === true && node.id === 'layout');
-  const wrap = props.onWrapNode !== undefined && !protectedNode;
+  const canChange = !protectedNode && props.canChangeStructure?.(position.nodeId) !== false;
+  const allows = (part: EditorPart): boolean => props.roleOff?.has(part) !== true;
+  const canCopy = canChange && allows('copy');
+  const canDelete = canChange && allows('delete');
+  const wrap = props.onWrapNode !== undefined && canChange && allows('insert');
+  const convert = props.onConvertText !== undefined && canChange && allows('insert');
   return {
+    canCopy,
+    canDelete,
+    canDuplicate: canChange && allows('duplicate'),
+    canPaste: allows('paste') && typeof props.hasClipboard === 'function' && props.hasClipboard(),
+    canUnlink: canChange && allows('insert') && allows('delete'),
     component,
+    addToChat: addToChatState({ offered: props.onAddToChat !== undefined, hasCode: node !== undefined && node.kind !== 'chunk-group' }),
+    plainText: node?.kind === 'text' && props.onConvertText !== undefined,
     protectedNode,
+    canChange,
     canSetDefaults: component && !props.clientMode && props.onSetDefaults !== undefined,
-    canCut: props.onCutNode !== undefined && !protectedNode,
+    canCut: props.onCutNode !== undefined && canCopy && canDelete,
     canOpen: component && !node.astroAsset && props.onOpenComponent !== undefined,
+    openCanvas: openCanvasState({ offered: props.onOpenCanvas !== undefined, opens: component && !node.astroAsset }),
     canWrapBox: wrap && canWrapNode(nodes, position.nodeId, 'div'),
     canWrapLink: wrap && canWrapNode(nodes, position.nodeId, 'a'),
+    canConvertDiv: convert && canConvertText(nodes, position.nodeId, 'div'),
+    canConvertSpan: convert && canConvertText(nodes, position.nodeId, 'span'),
   };
+}
+
+function addToChatState(state: { readonly offered: boolean; readonly hasCode: boolean }): 'enabled' | 'disabled' | 'absent' {
+  if (!state.offered) {
+    return 'absent';
+  }
+  return state.hasCode ? 'enabled' : 'disabled';
+}
+
+function openCanvasState(state: { readonly offered: boolean; readonly opens: boolean }): 'enabled' | 'disabled' | 'absent' {
+  if (!state.offered) {
+    return 'absent';
+  }
+  return state.opens ? 'enabled' : 'disabled';
 }

@@ -1,5 +1,6 @@
+import { studioTranslate } from '../../shared/studioTranslate';
 import { readFile, rm, stat } from 'node:fs/promises';
-import { MEDIA_EXT } from '../assets/assetStateTypes';
+import { storedUpload } from '../assets/assetStateTypes';
 import path from 'node:path';
 import { safePath } from '../project/projectServer';
 import { record, string } from '../../shared/validation';
@@ -27,8 +28,8 @@ export class StorageCleanup {
     });
   }
   async clean(input: unknown) {
-    if (!Array.isArray(input) || !input.length || input.length > 200) {
-      throw new Error('Select between 1 and 200 uploads');
+    if (!Array.isArray(input) || !input.length) {
+      throw new Error('Select at least one upload');
     }
     const requested = input.map(parseCandidate);
     if (new Set(requested.map((item) => item.file)).size !== requested.length) {
@@ -57,7 +58,7 @@ export class StorageCleanup {
     });
   }
   async afterPublish(files: readonly PublishedFile[], sha: string) {
-    const published = new Map(files.filter((file) => MEDIA_EXT.test(file.path)).map((file) => [file.path, file.sha]));
+    const published = new Map(files.filter((file) => storedUpload(file.path)).map((file) => [file.path, file.sha]));
     return this.coordinator.run(async () => {
       await this.store.rememberPublished(sha, published);
       const inventory = await this.store.inventory();
@@ -69,9 +70,6 @@ export class StorageCleanup {
     // Uploads support nested public and source assets, including fonts, SVGs and audio.
     const uploads = inventory.entries.filter((entry) => entry.key.startsWith('assets/'));
     const uploadPaths = uploads.map((entry) => assetPath(entry.key.slice('assets/'.length)));
-    if (uploads.length > 1000) {
-      throw new Error('Upload inventory exceeds cleanup limit');
-    }
     const references = mode === 'published' ? new Set<string>() : await referencedAssets(this.root, uploadPaths);
     const candidates: CleanupCandidate[] = [];
     let total = 0;
@@ -118,7 +116,7 @@ export class StorageCleanup {
         return {
           removed,
           freedBytes,
-          warning: error instanceof Error ? error.message : 'Cleanup stopped; scan again',
+          warning: error instanceof Error ? error.message : studioTranslate('studio.storage.cleanupStopped'),
         };
       }
     }

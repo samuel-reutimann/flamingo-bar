@@ -6,57 +6,46 @@ interface SpacingSides {
   readonly bottom?: number;
   readonly left?: number;
 }
+export type CollapsePartner = 'previous' | 'next' | 'parent';
+
+export interface MarginCollapse {
+  readonly partner: CollapsePartner;
+  readonly margin: number;
+}
+
 export interface Spacing {
   readonly padding?: SpacingSides;
   readonly margin?: SpacingSides;
+  readonly collapse?: { readonly top?: MarginCollapse; readonly bottom?: MarginCollapse };
   readonly gaps?: readonly (Box & { readonly axis: 'row' | 'column' })[];
-  /** What one `em`, `rem`, `vw` and `vh` is worth in px for this element. */
   readonly units?: Readonly<Record<string, number>>;
 }
-interface Band extends Box {
+export interface Band extends Box {
   readonly side: string;
+  readonly collapsedInto?: CollapsePartner;
 }
 
-// Where a side's spacing is on the page.
-//
-// Hovering `padding-top` in the style panel says which property you are about
-// to change; it does not say what that property is holding up. So the canvas
-// draws it: the strip of the element that padding-top actually occupies, and
-// the value written across it. Margin is the same idea outside the box instead
-// of inside — which is why the two are different colours rather than one
-// highlight that means "spacing".
-//
-// The side strips run the full height of the box, corner to corner, because
-// that is the shape of what they hold open: `padding-left` is not a band
-// hovering in the middle of the element, it is the whole left edge. Top and
-// bottom then take what is left between them — but only when the sides are
-// drawn too. Hovering the top alone draws the top edge corner to corner, since
-// there is nothing there to leave room for. Bands never overlap: the fill is
-// translucent, and two of them over the same pixels reads as a third colour.
+export const COLLAPSE_MARKER_PX = 2;
+
+export function marginContribution(own: number, adjoining: number | undefined): number {
+  if (adjoining === undefined) {
+    return own;
+  }
+  if (own > 0 && adjoining > 0) {
+    return Math.max(0, own - adjoining);
+  }
+  return own;
+}
+
 
 const SIDES = ['top', 'right', 'bottom', 'left'] as const;
 
-/**
- * The rectangles to draw over `box` (the element's border box, in canvas
- * coordinates) for `sides` of `kind` — 'padding' inside the box, 'margin'
- * around it, 'gap' between its children (where `sides` are axes, 'row' and
- * 'column', rather than edges).
- *
- * `spacing` is the element's computed spacing in px: `{ padding: {top,…},
- * margin: {…} }`. A side with nothing on it draws nothing: an empty strip is
- * not somewhere to look.
- */
 export function spacingBands(
   box: Box | undefined,
   spacing: Spacing | undefined,
   kind: 'padding' | 'margin' | 'gap',
   sides?: readonly string[] | undefined,
 ): readonly Band[] {
-  // Gap is not four numbers on this element — it is the space between its
-  // children, and where those children are is a question only the laid-out
-  // page can answer. The canvas measures it (see gapBandsFor in electron/preload/frameMeasure.ts)
-  // and sends the rectangles, so there is nothing to work out here beyond
-  // which axis was asked for.
   if (kind === 'gap') {
     const want = new Set(sides || ['row', 'column']);
     return (spacing?.gaps || [])
@@ -74,13 +63,8 @@ export function spacingBands(
   const left = at('left');
   const right = at('right');
 
-  // Margin lies outside the border box, padding inside it — the same four
-  // strips either way, around a box that is either the element or the element
-  // plus its margins.
   const outer = kind === 'margin' ? { x: box.x - left, y: box.y - top, w: box.w + left + right, h: box.h + top + bottom } : box;
 
-  // A corner belongs to the side strip, so the top and bottom stop short of any
-  // side being drawn beside them.
   const cutLeft = want.has('left') && left > 0 ? left : 0;
   const cutRight = want.has('right') && right > 0 ? right : 0;
 
@@ -101,17 +85,41 @@ export function spacingBands(
     },
   };
 
-  return SIDES.filter((side) => want.has(side) && bands[side].w > 0 && bands[side].h > 0).map((side) => ({
-    side,
-    ...bands[side],
-  }));
+  const drawn = SIDES.filter((side) => want.has(side) && bands[side].w > 0 && bands[side].h > 0).map((side): Band => ({ side, ...bands[side] }));
+  return kind === 'margin' ? drawn.map((band) => collapsedMarker(band, box, spacing.collapse)) : drawn;
+}
+
+function collapsedMarker(band: Band, box: Box, collapse: Spacing['collapse']): Band {
+  if (band.side !== 'top' && band.side !== 'bottom') {
+    return band;
+  }
+  const partner = collapse?.[band.side];
+  if (!partner) {
+    return band;
+  }
+  if (marginContribution(band.h, partner.margin) > 0) {
+    return band;
+  }
+  const y = band.side === 'top' ? box.y - COLLAPSE_MARKER_PX : box.y + box.h;
+  return { ...band, y, h: COLLAPSE_MARKER_PX, collapsedInto: partner.partner };
+}
+
+export function clipBand(band: Band, viewport: { readonly w: number; readonly h: number } | undefined): Band | undefined {
+  if (!viewport) {
+    return band;
+  }
+  const left = Math.max(0, band.x);
+  const top = Math.max(0, band.y);
+  const right = Math.min(viewport.w, band.x + band.w);
+  const bottom = Math.min(viewport.h, band.y + band.h);
+  if (right <= left || bottom <= top) {
+    return undefined;
+  }
+  return { ...band, x: left, y: top, w: right - left, h: bottom - top };
 }
 
 const LENGTH = /^\s*(-?(?:\d+\.?\d*|\.\d+))\s*(px|rem|em|vw|vh)?\s*(?:!important)?\s*$/i;
 
-/** A value the panel is dragging, in pixels, or undefined when only the laid-out
- *  page can say: a percentage, a variable, a calc(). Units come from the page
- *  with its measurements: em is the element's own font size, rem the root's. */
 export function lengthToPx(value: string, units: Readonly<Record<string, number>> | undefined): number | undefined {
   const match = LENGTH.exec(value);
   if (!match) {
@@ -120,7 +128,6 @@ export function lengthToPx(value: string, units: Readonly<Record<string, number>
   const amount = parseFloat(match[1] ?? '');
   const unit = (match[2] ?? '').toLowerCase();
   if (unit === '') {
-    // A bare number is a length only when it is 0.
     return amount === 0 ? 0 : undefined;
   }
   if (unit === 'px') {
@@ -133,12 +140,6 @@ export function lengthToPx(value: string, units: Readonly<Record<string, number>
   return perUnit > 0 ? amount * perUnit : undefined;
 }
 
-/**
- * `spacing` with the sides a drag is writing replaced by the dragged values, so
- * the band on the canvas is the number in the panel, on the same frame, rather
- * than the page as it was last measured. A value that cannot be turned into
- * pixels here keeps its measurement.
- */
 export function withLiveSpacing(spacing: Spacing | undefined, kind: string, live: Readonly<Record<string, string>> | undefined): Spacing | undefined {
   if (!spacing || !live) {
     return spacing;

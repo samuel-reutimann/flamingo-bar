@@ -1,27 +1,23 @@
-// The project's `.stacki/styles.json`: class and id names the unused-selector
-// cleanup must never remove. It is a tracked project setting, shared by
-// Desktop, Studio and the `check-project` command, so every tool answers "may
-// this go?" the same way.
 import { assert } from '../core/assert';
 import { list, record, text } from '../core/boundary';
-
-export const STYLE_KEEP_LIMITS = {
-  /** Patterns in one keep list. A design system's state classes fit in dozens. */
-  patternsMax: 1_000,
-  /** Characters in one pattern: a class name with room for a wildcard. */
-  patternCharsMax: 128,
-} as const satisfies Record<string, number>;
+import { LIMITS } from '../core/limits';
+import { DEFAULT_NEW_STYLE_TAG, newStyleTagDocument, parseNewStyleTag, sameNewStyleTag, type NewStyleTagSettings } from './newStyleTag';
+import { locationsOfLegacy, newStyleLocationsDocument, parseNewStyleLocations, sameNewStyleLocations, type NewStyleLocations } from './newStyleLocations';
 
 export interface StyleKeepList {
   readonly version: 1;
-  /** Class or id names, `*` matching any run of characters (`is-*`). */
   readonly keep: readonly string[];
+  readonly lockedStylesheets: readonly string[];
+  readonly newStyleTag?: NewStyleTagSettings;
+  readonly newStyleLocations?: NewStyleLocations;
 }
 
-export const EMPTY_KEEP_LIST: StyleKeepList = { version: 1, keep: [] };
+export function effectiveNewStyleLocations(keepList: StyleKeepList): NewStyleLocations {
+  return keepList.newStyleLocations ?? locationsOfLegacy(keepList.newStyleTag ?? DEFAULT_NEW_STYLE_TAG);
+}
 
-// A pattern is a selector name as it appears unescaped in markup. Whitespace,
-// quotes and commas would let one entry silently mean several names.
+export const EMPTY_KEEP_LIST: StyleKeepList = { version: 1, keep: [], lockedStylesheets: [] };
+
 const PATTERN = /^[^\s"'`,{}<>]+$/;
 
 export function parseStyleKeepList(input: unknown): StyleKeepList {
@@ -30,27 +26,97 @@ export function parseStyleKeepList(input: unknown): StyleKeepList {
     throw new Error('Unsupported styles settings version');
   }
   const keep = value['keep'] === undefined ? [] : list(keepPattern)(value['keep']);
-  if (keep.length > STYLE_KEEP_LIMITS.patternsMax) {
-    throw new Error(`Keep list exceeds ${STYLE_KEEP_LIMITS.patternsMax} patterns`);
-  }
-  // An earlier version also stored `trustedScripts`; scripts no longer affect
-  // the check, so a file that still has the key reads the same and loses it on
-  // its next save.
-  return { version: 1, keep };
+  const lockedStylesheets = value['lockedStylesheets'] === undefined ? [] : list(lockedPath)(value['lockedStylesheets']);
+  const newStyleTag = value['newStyleTag'] === undefined ? undefined : parseNewStyleTag(value['newStyleTag']);
+  const newStyleLocations = value['newStyleLocations'] === undefined ? undefined : parseNewStyleLocations(value['newStyleLocations']);
+  return {
+    version: 1,
+    keep,
+    lockedStylesheets,
+    ...(newStyleTag === undefined ? {} : { newStyleTag }),
+    ...(newStyleLocations === undefined ? {} : { newStyleLocations }),
+  };
 }
 
-/** The keep list as JSON text, in the stable shape a diff reviews easily. */
 export function serializeStyleKeepList(keepList: StyleKeepList): string {
   const keep = [...new Set(keepList.keep)].sort();
-  const source = JSON.stringify({ version: 1, keep }, undefined, 2) + '\n';
-  // Pair assertion: what is written must read back as the same list.
+  const lockedStylesheets = [...new Set(keepList.lockedStylesheets)].sort();
+  const base = lockedStylesheets.length === 0 ? { version: 1, keep } : { version: 1, keep, lockedStylesheets };
+  const withTag = keepList.newStyleTag === undefined ? base : { ...base, newStyleTag: newStyleTagDocument(keepList.newStyleTag) };
+  const shape =
+    keepList.newStyleLocations === undefined
+      ? withTag
+      : {
+          ...base,
+          newStyleTag: newStyleTagDocument(keepList.newStyleLocations.page.tag),
+          newStyleLocations: newStyleLocationsDocument(keepList.newStyleLocations),
+        };
+  const source = JSON.stringify(shape, undefined, 2) + '\n';
   const written: unknown = JSON.parse(source);
   const reread = parseStyleKeepList(written);
   assert(reread.keep.length === keep.length, 'serializeStyleKeepList: keep patterns round-trip');
+  assert(reread.lockedStylesheets.length === lockedStylesheets.length, 'serializeStyleKeepList: locked stylesheets round-trip');
+  const writtenTag = keepList.newStyleLocations === undefined ? keepList.newStyleTag : keepList.newStyleLocations.page.tag;
+  assert((reread.newStyleTag === undefined) === (writtenTag === undefined), 'serializeStyleKeepList: the new style tag section round-trips');
+  assert(
+    reread.newStyleTag === undefined || writtenTag === undefined || sameNewStyleTag(reread.newStyleTag, writtenTag),
+    'serializeStyleKeepList: the new style tag attributes and template round-trip',
+  );
+  assert(
+    (reread.newStyleLocations === undefined) === (keepList.newStyleLocations === undefined),
+    'serializeStyleKeepList: the new style locations section round-trips',
+  );
+  assert(
+    reread.newStyleLocations === undefined ||
+      keepList.newStyleLocations === undefined ||
+      sameNewStyleLocations(reread.newStyleLocations, keepList.newStyleLocations),
+    'serializeStyleKeepList: the new style locations read back the same',
+  );
   return source;
 }
 
-/** A matcher for the keep list's patterns; exact names are a set lookup. */
+export function isLockedFolder(lockedPath: string): boolean {
+  return lockedPath.endsWith('/');
+}
+
+export function stylesheetLock(keepList: StyleKeepList, rel: string): string | undefined {
+  assert(rel !== '', 'stylesheetLock: the stylesheet is named');
+  assert(!rel.endsWith('/'), 'stylesheetLock: a stylesheet is a file, not a folder');
+  return pathLock(keepList, rel);
+}
+
+export function folderLock(keepList: StyleKeepList, folder: string): string | undefined {
+  assert(isLockedFolder(folder), 'folderLock: a folder path ends in /');
+  return pathLock(keepList, folder);
+}
+
+export function stylesheetLockMatcher(keepList: StyleKeepList): (rel: string) => boolean {
+  if (keepList.lockedStylesheets.length === 0) {
+    return () => false;
+  }
+  const files = new Set(keepList.lockedStylesheets.filter((entry) => !isLockedFolder(entry)));
+  const folders = keepList.lockedStylesheets.filter(isLockedFolder);
+  return (rel) => {
+    if (files.has(rel)) {
+      return true;
+    }
+    return folders.some((folder) => rel.startsWith(folder));
+  };
+}
+
+function pathLock(keepList: StyleKeepList, target: string): string | undefined {
+  let best: string | undefined;
+  for (const entry of keepList.lockedStylesheets) {
+    const covers = entry === target || (isLockedFolder(entry) && target.startsWith(entry));
+    if (covers) {
+      if (best === undefined || entry.length > best.length) {
+        best = entry;
+      }
+    }
+  }
+  return best;
+}
+
 export function keepMatcher(keepList: StyleKeepList): (name: string) => boolean {
   const exact = new Set<string>();
   const wildcards: RegExp[] = [];
@@ -65,7 +131,6 @@ export function keepMatcher(keepList: StyleKeepList): (name: string) => boolean 
       exact.add(pattern);
     }
   }
-  assert(exact.size + wildcards.length <= STYLE_KEEP_LIMITS.patternsMax, 'keepMatcher: the parser bounds patterns');
   return (name) => {
     if (exact.has(name)) {
       return true;
@@ -76,8 +141,8 @@ export function keepMatcher(keepList: StyleKeepList): (name: string) => boolean 
 
 function keepPattern(input: unknown): string {
   const value = text(input);
-  if (value.length === 0 || value.length > STYLE_KEEP_LIMITS.patternCharsMax) {
-    throw new Error(`Keep patterns must be 1 to ${STYLE_KEEP_LIMITS.patternCharsMax} characters`);
+  if (value.length === 0) {
+    throw new Error('A keep pattern is not empty');
   }
   if (!PATTERN.test(value)) {
     throw new Error(`Keep pattern "${value}" contains whitespace, quotes or commas`);
@@ -86,4 +151,35 @@ function keepPattern(input: unknown): string {
     throw new Error('A keep pattern must name more than a wildcard');
   }
   return value;
+}
+
+function lockedPath(input: unknown): string {
+  const value = text(input);
+  if (value.length === 0 || value.length > LIMITS.ipcPathCharsMax) {
+    throw new Error('A locked stylesheet path is a project path');
+  }
+  if (value.startsWith('/') || value.includes('\\') || /^[A-Za-z]:/.test(value)) {
+    throw new Error(`Locked stylesheet path "${value}" must be relative to the project, with / between folders`);
+  }
+  const segments = (isLockedFolder(value) ? value.slice(0, -1) : value).split('/');
+  for (const segment of segments) {
+    if (segment === '' || segment === '.' || segment === '..') {
+      throw new Error(`Locked stylesheet path "${value}" has an empty, . or .. step`);
+    }
+  }
+  return value;
+}
+
+export function newProjectStylesSource(existing: string | undefined): string | undefined {
+  if (existing === undefined) {
+    return serializeStyleKeepList({ version: 1, keep: [], lockedStylesheets: [], newStyleTag: DEFAULT_NEW_STYLE_TAG });
+  }
+  let keepList: StyleKeepList;
+  try {
+    const input: unknown = JSON.parse(existing);
+    keepList = parseStyleKeepList(input);
+  } catch {
+    return undefined;
+  }
+  return keepList.newStyleTag === undefined ? serializeStyleKeepList({ ...keepList, newStyleTag: DEFAULT_NEW_STYLE_TAG }) : serializeStyleKeepList(keepList);
 }

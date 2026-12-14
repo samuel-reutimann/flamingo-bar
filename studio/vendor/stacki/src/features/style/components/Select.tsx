@@ -9,13 +9,6 @@ import { SelectTrigger, SelectList } from './SelectViews';
 
 export { type SelectOption } from './selectTypes';
 
-/**
- * Custom listbox dropdown modeled on the clip-path preset picker: a pill button
- * showing the current value (optional icon + label + chevron) that opens a
- * floating, rounded option list. Full keyboard support (arrows / Home / End /
- * Enter / Escape / Tab / type-ahead), click-outside to close, and auto flip-up
- * when there isn't room below. Reusable across tools. Optionally searchable.
- */
 export default function Select<T extends string>(props: Props<T>) {
   const select = useSelectState(props);
   const { open, refs } = select;
@@ -36,6 +29,7 @@ export default function Select<T extends string>(props: Props<T>) {
           props={props}
           listRef={refs.list}
           searchRef={refs.search}
+          trigger={refs.button.current ?? undefined}
           dropUp={select.dropUp}
           baseId={select.baseId}
           displayed={select.displayed}
@@ -54,8 +48,6 @@ export default function Select<T extends string>(props: Props<T>) {
   );
 }
 
-// Everything the control tracks: whether it is open, the filter, the highlight, the
-// hover preview, and the handlers that move between them.
 function useSelectState<T extends string>(props: Props<T>) {
   const { value, options, searchable = false, variant = 'default' } = props;
   const baseId = useId();
@@ -65,7 +57,7 @@ function useSelectState<T extends string>(props: Props<T>) {
   const optionsState = useSelectOptions({ options, value, query, searchable });
   const { selectedOption, displayed, firstSelectable, lastSelectable, selectedIndex } = optionsState;
   const highlight = usePreviewHighlight(selectedIndex);
-  const { activeIndex, activity: previewActivity, activateIndex } = highlight;
+  const { activeIndex, activity: previewActivity, activateIndex, sourceRef } = highlight;
 
   const preview = useHoverPreview({
     open,
@@ -75,8 +67,6 @@ function useSelectState<T extends string>(props: Props<T>) {
     value,
     props,
   });
-  // Close without picking — Escape, Tab, click-outside, or toggling the trigger — puts
-  // the original value back.
   const { cancelPreview } = preview;
   const { cancelMenu, pausePreview } = usePreviewDismiss({
     setOpen,
@@ -103,7 +93,7 @@ function useSelectState<T extends string>(props: Props<T>) {
     setActiveIndex: activateIndex,
     setQuery,
   });
-  const dropUp = useListPlacement({ open, activeIndex, query, variant, refs });
+  const dropUp = useListPlacement({ open, activeIndex, query, variant, refs, sourceRef });
   return {
     open,
     setOpen,
@@ -125,10 +115,22 @@ function useSelectState<T extends string>(props: Props<T>) {
     openMenu: menu.openMenu,
     move: menu.move,
     runTypeahead,
+    togglePin: (index: number): boolean => {
+      const pin = displayed[index]?.pin;
+      if (pin === undefined) {
+        return false;
+      }
+      pin.onToggle();
+      return true;
+    },
   };
 }
 
+const LIST_EDGE_PX = 8;
+const LIST_TRIGGER_GAP_PX = 8;
+
 type PreviewActivity = 'active' | 'paused';
+type HighlightSource = 'keyboard' | 'pointer';
 
 function usePreviewDismiss({
   setOpen,
@@ -153,12 +155,14 @@ function usePreviewDismiss({
 function usePreviewHighlight(selectedIndex: number) {
   const [activeIndex, setActiveIndex] = useState(selectedIndex);
   const [activity, setActivity] = useState<PreviewActivity>('active');
-  const activateIndex = useCallback((index: number) => {
+  const sourceRef = useRef<HighlightSource>('keyboard');
+  const activateIndex = useCallback((index: number, source: HighlightSource = 'keyboard') => {
+    sourceRef.current = source;
     setActivity('active');
     setActiveIndex(index);
   }, []);
   const pause = useCallback(() => setActivity('paused'), []);
-  return { activeIndex, activity, activateIndex, pause };
+  return { activeIndex, activity, activateIndex, pause, sourceRef };
 }
 
 function useSelectOptions<T extends string>({
@@ -172,9 +176,10 @@ function useSelectOptions<T extends string>({
   readonly query: string;
   readonly searchable: boolean;
 }) {
-  // The trigger always reflects the real selected value, independent of any filter.
   const selectedOption = useMemo(
-    () => options.find((option) => !option.heading && option.value === value) ?? options.find((option) => !option.heading),
+    () =>
+      options.find((option) => !option.heading && option.value === value) ??
+      options.find((option) => !option.heading && option.header !== true && option.footer !== true),
     [options, value],
   );
   const displayed = useMemo(() => filterOptions(options, query, { searchable }), [options, query, searchable]);
@@ -205,11 +210,6 @@ function selectClass<T extends string>(props: Props<T>, state: { readonly open: 
     .join(' ');
 }
 
-// The rows shown in the open list — filtered while searching. A row shows when the
-// query matches its GROUP HEADING (e.g. the component name) — in which case the
-// whole group shows — or the row's own label. The heading is included whenever any
-// of its rows show. This lets you search by component name even when every embed
-// in a group has the same label ("Embed", "Embed #1", …).
 function filterOptions<T extends string>(options: SelectOption<T>[], query: string, mode: { readonly searchable: boolean }): SelectOption<T>[] {
   if (!mode.searchable || !query.trim()) {
     return options;
@@ -241,7 +241,6 @@ function filterOptions<T extends string>(options: SelectOption<T>[], query: stri
   return out;
 }
 
-// Headings are non-selectable — resolve the first/last real rows.
 function selectableBounds<T extends string>(displayed: SelectOption<T>[]) {
   const firstSelectable = Math.max(
     0,
@@ -257,7 +256,6 @@ function selectableBounds<T extends string>(displayed: SelectOption<T>[]) {
   return { firstSelectable, lastSelectable };
 }
 
-// ── Hover preview ──────────────────────────────────────────────────────────
 function useHoverPreview<T extends string>({
   open,
   activity,
@@ -273,36 +271,45 @@ function useHoverPreview<T extends string>({
   value: T;
   props: Props<T>;
 }) {
-  // Read the callback through a ref: consumers pass an inline arrow, so depending on
-  // its identity would re-run the emit effect (and re-emit) on every render.
   const onPreviewRef = useRef(props.onPreview);
   onPreviewRef.current = props.onPreview;
-  // The value the preview last emitted — seeded with the committed value on open, so the
-  // first emit only happens once the highlight moves off the selected row.
   const shownRef = useRef<T | undefined>(undefined);
-  // Whether anything was previewed this session. The revert is driven off THIS, not off a
-  // comparison with `value`: a live preview write can be picked up by the panel's periodic
-  // rescan, which moves `value` onto the previewed value — and then a comparison would
-  // conclude there was nothing to undo and leave the preview applied. The consumer knows
-  // what the preview overwrote, so asking it to restore is always safe.
   const emittedRef = useRef(false);
+  const wantedRef = useRef<T | undefined>(undefined);
+  const frameRef = useRef<number | undefined>(undefined);
+  const dropFrame = useCallback(() => {
+    if (frameRef.current !== undefined) {
+      window.cancelAnimationFrame(frameRef.current);
+      frameRef.current = undefined;
+    }
+    wantedRef.current = undefined;
+  }, []);
+  const flush = useCallback(() => {
+    frameRef.current = undefined;
+    const wanted = wantedRef.current;
+    wantedRef.current = undefined;
+    if (wanted === undefined || wanted === shownRef.current) {
+      return;
+    }
+    shownRef.current = wanted;
+    emittedRef.current = true;
+    onPreviewRef.current?.(wanted);
+  }, []);
   const cancelPreview = useCallback(() => {
+    dropFrame();
     shownRef.current = undefined;
     if (!emittedRef.current) {
       return;
     }
     emittedRef.current = false;
     onPreviewRef.current?.(undefined);
-  }, []);
-  // A pick replaces the preview: nothing to revert.
+  }, [dropFrame]);
   const commit = useCallback(() => {
+    dropFrame();
     shownRef.current = undefined;
     emittedRef.current = false;
-  }, []);
+  }, [dropFrame]);
 
-  // Emit as the highlight moves. Headings can't be highlighted, so anything landed on
-  // is a real option; re-emitting the committed value is exactly how scrubbing back to
-  // the selected row undoes the preview.
   useEffect(() => {
     if (!open || activity === 'paused' || !onPreviewRef.current) {
       return;
@@ -313,36 +320,25 @@ function useHoverPreview<T extends string>({
     }
     if (shownRef.current === undefined) {
       shownRef.current = value;
-    } // baseline for this session
-    if (option.value === shownRef.current) {
-      return;
     }
-    shownRef.current = option.value;
-    emittedRef.current = true;
-    onPreviewRef.current(option.value);
-  }, [open, activity, activeIndex, displayed, value]);
+    wantedRef.current = option.value;
+    if (option.value !== shownRef.current && frameRef.current === undefined) {
+      frameRef.current = window.requestAnimationFrame(flush);
+    }
+  }, [open, activity, activeIndex, displayed, value, flush]);
 
-  // A preview must never outlive the menu: revert if this control unmounts (the section
-  // collapsed, the selection changed) while one is showing.
   useEffect(
     () => () => {
+      dropFrame();
       if (emittedRef.current) {
         onPreviewRef.current?.(undefined);
       }
     },
-    [],
+    [dropFrame],
   );
   return { cancelPreview, commit };
 }
 
-// The highlight moving is a sound, pitched by how far down the list it is: the
-// first row is the top of the scale, the last is the bottom. Driven off the
-// highlight rather than off the pointer, so arrowing through a menu sounds
-// the same as running down it with the mouse — it is the same movement.
-//
-// Not on the way in: opening a menu already parks the highlight on the
-// selected row, and a note for a highlight nobody moved would sound like the
-// menu answering a question that hadn't been asked.
 function useHighlightSound<T extends string>({
   open,
   activeIndex,
@@ -355,15 +351,9 @@ function useHighlightSound<T extends string>({
   const placedRef = useRef(false);
   useEffect(() => {
     if (!open) {
-      // Only on the way closed, never merely WHILE closed. `displayed` is a new
-      // array each render, so this effect runs on every render of every Select
-      // in the panel — and the panel is full of them. Resetting from here
-      // unconditionally meant a closed dropdown wiped the note the open one had
-      // just played, and the open one then played the same row again: two notes
-      // for one row, from a control nobody was touching.
       if (placedRef.current) {
         placedRef.current = false;
-        endDragNotes(); // the next menu sounds its first row, wherever it opens
+        endDragNotes();
       }
       return;
     }
@@ -407,15 +397,17 @@ function useMenuActions<T extends string>(input: MenuActionsInput<T>) {
       if (!option || option.heading) {
         return;
       }
-      commitPreview(); // committed — the pick replaces the preview, no revert
+      commitPreview();
       onChange(option.value);
+      if (option.switch === true) {
+        return;
+      }
       setOpen(false);
       window.requestAnimationFrame(() => refs.button.current?.focus({ preventScroll: true }));
     },
     [displayed, onChange, refs, setOpen],
   );
 
-  // Move the highlight `direction` steps, skipping heading rows and wrapping around.
   const move = useCallback(
     (from: number, direction: number) => {
       const count = displayed.length;
@@ -435,7 +427,6 @@ function useMenuActions<T extends string>(input: MenuActionsInput<T>) {
   return { openMenu, choose, move };
 }
 
-// Never park the highlight on a heading — hop to the next real option.
 function firstRealRow<T extends string>(displayed: SelectOption<T>[], start: number): number {
   if (!displayed[start]?.heading) {
     return start;
@@ -474,8 +465,6 @@ function useTypeahead<T extends string>(activeIndex: number, displayed: SelectOp
         typeahead.current = '';
         typeaheadTimer.current = undefined;
       }, 500);
-      // On the first keystroke, start searching after the active option so
-      // repeated presses cycle; while a query is building, match from it.
       const start = (activeIndex + (typed.length === 1 ? 1 : 0)) % displayed.length;
       for (let i = 0; i < displayed.length; i += 1) {
         const index = (start + i) % displayed.length;
@@ -508,50 +497,42 @@ function useMenuResets({
   readonly setActiveIndex: (index: number) => void;
   readonly setQuery: (query: string) => void;
 }): void {
-  // Keep the highlighted option in sync with the selected value while closed.
   useEffect(() => {
     if (!open) {
       setActiveIndex(selectedIndex);
     }
   }, [selectedIndex, open, setActiveIndex]);
 
-  // Reset the filter when the menu closes so the next open shows the full list.
   useEffect(() => {
     if (!open) {
       setQuery('');
     }
   }, [open, setQuery]);
 
-  // Re-highlight the first match whenever the query changes (deps intentionally just
-  // `query`: firstSelectable is read from this render's filtered list).
   useEffect(() => {
     if (open && searchable) {
       setActiveIndex(firstSelectable);
     }
-    // Only a new query re-highlights: opening, or the options changing, keeps the highlight.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a stale firstSelectable is intended.
   }, [query]);
 }
 
-// Close when clicking outside the control.
-// Flip above the button when there isn't room below; keep the active option
-// visible; and clamp horizontally so the menu never overflows the panel.
 function useListPlacement({
   open,
   activeIndex,
   query,
   variant,
   refs,
+  sourceRef,
 }: {
   readonly open: boolean;
   readonly activeIndex: number;
   readonly query: string;
   readonly variant: 'default' | 'link';
   readonly refs: SelectRefs;
+  readonly sourceRef: RefObject<HighlightSource>;
 }): boolean {
   const [dropUp, setDropUp] = useState(false);
-  // Distinguishes the open transition from in-list navigation (drives the one-time
-  // "scroll the selected option near the top" on open).
   const wasOpenRef = useRef(false);
   const { root: rootRef, list: listRef } = refs;
   useLayoutEffect(() => {
@@ -561,48 +542,37 @@ function useListPlacement({
       return;
     }
     const trigger = rootRef.current;
-    const opening = !wasOpenRef.current; // true only on the open→(measure) transition
+    const opening = !wasOpenRef.current;
     wasOpenRef.current = true;
     if (trigger && list) {
       const rect = trigger.getBoundingClientRect();
-      const listHeight = list.offsetHeight;
       const spaceBelow = window.innerHeight - rect.bottom;
       const spaceAbove = rect.top;
-      setDropUp(spaceBelow < listHeight + 8 && spaceAbove > spaceBelow);
+      const region = scrollRegionOf(list);
+      const natural = region === list ? list.offsetHeight : list.offsetHeight - region.clientHeight + region.scrollHeight;
+      const up = spaceBelow < natural + LIST_EDGE_PX && spaceAbove > spaceBelow;
+      setDropUp(up);
+      if (region !== list) {
+        list.style.setProperty('--select-room', `${Math.max(0, Math.floor((up ? spaceAbove : spaceBelow) - LIST_EDGE_PX - LIST_TRIGGER_GAP_PX))}px`);
+      }
       if (variant === 'link') {
         clampLinkMenu(trigger, list);
       }
     }
-    if (list) {
+    if (list && (opening || sourceRef.current !== 'pointer')) {
       scrollActiveIntoList(list, { opening });
     }
-    // `activeIndex` and `query` are what move the active row; the effect reads it
-    // from the DOM rather than from them.
-  }, [open, activeIndex, query, variant, rootRef, listRef]);
+  }, [open, activeIndex, query, variant, rootRef, listRef, sourceRef]);
+  useKeepScroll({ open }, listRef);
   return dropUp;
 }
 
-// Clamp horizontally ONLY for the link variant — its menu is fixed-width and
-// anchored to the trigger's left, so it can run off the panel edge. The default
-// variant stretches to the trigger's own width (left:0/right:0) and is already
-// inside the panel, so it must NOT be nudged. Applied imperatively — a state-driven
-// transform paints the menu at its natural position for a frame first (a jump). x is
-// derived from the TRIGGER (stable) + the menu's width, not the just-mounted list's
-// rect (which measured wrong on the first open). Bounds = the app's scroll container
-// (the panel can be a sub-region of a wider Designer window).
-//
-// The shift is written to `translate`, never `transform`. The list is a popup
-// surface whose open motion is a transform it transitions (popup.css); an inline
-// transform replaced that motion, so the menu opened at its natural spot and slid
-// sideways to the clamped one. `translate` composes with the transform instead, so
-// the menu opens in place with the standard rise and scale.
 function clampLinkMenu(trigger: HTMLDivElement, listElement: HTMLDivElement): void {
   const bounds = panelBounds(trigger);
-  // Cap the width before measuring it: the measured width is what the shift is for.
   listElement.style.maxWidth = `${menuWidthMaxPx(bounds)}px`;
   const rect = trigger.getBoundingClientRect();
   const { shiftPx } = menuPlacement({
-    anchorLeftPx: rect.left, // the menu is anchored left:0 to the trigger
+    anchorLeftPx: rect.left,
     menuWidthPx: listElement.offsetWidth,
     boundsLeftPx: bounds.left,
     boundsRightPx: bounds.right,
@@ -611,33 +581,65 @@ function clampLinkMenu(trigger: HTMLDivElement, listElement: HTMLDivElement): vo
   assert(listElement.style.transform === '', 'clampLinkMenu: the open motion owns transform');
 }
 
-// Vertical scroll — only the LIST's own overflow (never scrollIntoView, whose inline
-// axis would slide the whole panel sideways). On OPEN, bring the selected option's
-// group heading right under the (sticky) search so the selection sits near the top;
-// while navigating, just keep the active option in view.
+function scrollRegionOf(listElement: HTMLDivElement): HTMLElement {
+  return listElement.querySelector<HTMLElement>(':scope > .u-select-scroll') ?? listElement;
+}
+
 function scrollActiveIntoList(listElement: HTMLDivElement, moment: { readonly opening: boolean }): void {
-  const active = listElement.querySelector<HTMLElement>('[data-active="true"]');
+  const region = scrollRegionOf(listElement);
+  const active = region.querySelector<HTMLElement>('[data-active="true"]');
   if (!active) {
     return;
   }
-  const searchHeight = listElement.querySelector<HTMLElement>('.u-select-search')?.offsetHeight ?? 0;
+  const searchHeight = region.querySelector<HTMLElement>('.u-select-search')?.offsetHeight ?? 0;
   if (moment.opening) {
-    let node = active.previousElementSibling;
-    while (isHTMLElementInDocument(node, active.ownerDocument) && !node.classList.contains('u-select-heading')) {
-      node = node.previousElementSibling;
+    const card = active.closest<HTMLElement>('.u-select-group');
+    let anchor: HTMLElement = active;
+    if (card !== null && region.contains(card)) {
+      anchor = card;
+    } else {
+      let node = active.previousElementSibling;
+      while (isHTMLElementInDocument(node, active.ownerDocument) && !node.classList.contains('u-select-heading')) {
+        node = node.previousElementSibling;
+      }
+      anchor = isHTMLElementInDocument(node, active.ownerDocument) ? node : active;
     }
-    const heading = isHTMLElementInDocument(node, active.ownerDocument) ? node : undefined;
-    const anchor = heading ?? active;
-    listElement.scrollTop = Math.max(0, anchor.offsetTop - searchHeight);
+    const paddingTop = Number.parseFloat(window.getComputedStyle(region).paddingTop) || 0;
+    const top = anchor.offsetTop - region.offsetTop;
+    const bottom = active.offsetTop - region.offsetTop + active.offsetHeight;
+    region.scrollTop = bottom <= region.clientHeight ? 0 : Math.max(0, top - paddingTop - searchHeight);
     return;
   }
-  const listRect = listElement.getBoundingClientRect();
+  const regionRect = region.getBoundingClientRect();
   const activeRect = active.getBoundingClientRect();
-  if (activeRect.top < listRect.top + searchHeight) {
-    listElement.scrollTop -= listRect.top + searchHeight - activeRect.top;
-  } else if (activeRect.bottom > listRect.bottom) {
-    listElement.scrollTop += activeRect.bottom - listRect.bottom;
+  if (activeRect.top < regionRect.top + searchHeight) {
+    region.scrollTop -= regionRect.top + searchHeight - activeRect.top;
+  } else if (activeRect.bottom > regionRect.bottom) {
+    region.scrollTop += activeRect.bottom - regionRect.bottom;
   }
+}
+
+function useKeepScroll({ open }: { readonly open: boolean }, listRef: RefObject<HTMLDivElement>): void {
+  const remembered = useRef<{ readonly element: HTMLElement; scrollTop: number } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!open || !list) {
+      remembered.current = undefined;
+      return undefined;
+    }
+    const region = scrollRegionOf(list);
+    const previous = remembered.current;
+    if (previous !== undefined && previous.element !== region) {
+      region.scrollTop = previous.scrollTop;
+    }
+    const record = { element: region, scrollTop: region.scrollTop };
+    remembered.current = record;
+    const onScroll = () => {
+      record.scrollTop = region.scrollTop;
+    };
+    region.addEventListener('scroll', onScroll, { passive: true });
+    return () => region.removeEventListener('scroll', onScroll);
+  });
 }
 
 type KeyInput = {
@@ -650,6 +652,7 @@ type KeyInput = {
   readonly choose: (index: number) => void;
   readonly cancelMenu: () => void;
   readonly runTypeahead: (key: string) => boolean;
+  readonly togglePin: (index: number) => boolean;
   readonly setActiveIndex: (index: number) => void;
   readonly setOpen: (open: boolean) => void;
   readonly refs: SelectRefs;
@@ -689,7 +692,7 @@ function selectKeyHandlers(input: KeyInput) {
       event.preventDefault();
       input.choose(input.activeIndex);
       return;
-    } // list has no text input
+    }
     if (navigateByKey(event, input)) {
       return;
     }
@@ -698,7 +701,6 @@ function selectKeyHandlers(input: KeyInput) {
     }
   };
   const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // Enter/Space handling: Space types into the input, so only Enter selects.
     if (event.key === ' ') {
       return;
     }
@@ -707,7 +709,6 @@ function selectKeyHandlers(input: KeyInput) {
   return { onButtonKeyDown, onListKeyDown, onSearchKeyDown };
 }
 
-// Nav keys shared by the list (non-searchable) and the search input (searchable).
 function navigateByKey(event: KeyboardEvent<HTMLElement>, input: KeyInput): boolean {
   switch (event.key) {
     case 'ArrowDown':
@@ -729,6 +730,13 @@ function navigateByKey(event: KeyboardEvent<HTMLElement>, input: KeyInput): bool
     case 'Enter':
     case ' ':
       event.preventDefault();
+      if (event.key === 'Enter') {
+        if (event.shiftKey) {
+          if (input.togglePin(input.activeIndex)) {
+            return true;
+          }
+        }
+      }
       input.choose(input.activeIndex);
       return true;
     case 'Escape':

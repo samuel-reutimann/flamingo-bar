@@ -1,16 +1,10 @@
-// One clause of a filter function as a condition the list settings show:
-// `data.featured`, `!data.draft`, `data.category === 'news'`, `new Date(data.date)
-// < new Date()`, `(data.tags ?? []).includes('x')` and the other shapes the
-// writer (loopQuery.ts) and hand-written code use for the same tests. A clause
-// it does not recognise is kept as written, as a custom condition.
 
 import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
-import { isDateValue, isDocumentId, isFieldPath, LOOP_QUERY_LIMITS } from './loopQuery';
+import { isDateValue, isDocumentId, isFieldPath, ITEM_FIELD } from './loopQuery';
 import type { LoopCondition, LoopFieldKind, LoopLiteral, LoopSource } from './loopQuery';
 import { namePath, textOf, type Js } from './loopSyntax';
 
-/** What a field of a collection holds, when its schema is known. */
 export type FieldKindOf = (source: LoopSource, path: string) => LoopFieldKind | undefined;
 
 export interface ConditionContext {
@@ -23,7 +17,6 @@ export interface ConditionContext {
 const COMPARISONS: Readonly<Record<string, 'greater' | 'less' | 'atLeast' | 'atMost'>> = { '>': 'greater', '<': 'less', '>=': 'atLeast', '<=': 'atMost' };
 const MIRRORED: Readonly<Record<string, string>> = { '>': '<', '<': '>', '>=': '<=', '<=': '>=', '===': '===', '==': '==', '!==': '!==', '!=': '!=' };
 
-/** One clause as a condition, or kept as written when it is anything else. */
 export function conditionOf(node: Js, context: ConditionContext): LoopCondition {
   const custom: LoopCondition = { kind: 'custom', code: textOf(context, node) };
   const recognised = recognisedCondition(node, context);
@@ -45,7 +38,6 @@ function recognisedCondition(node: Js, context: ConditionContext): LoopCondition
   if (node.kind !== 'binary') {
     return undefined;
   }
-  // The field on the left: `'news' === data.category` reads as the same test.
   const leftField = valueField(node.left, context);
   const field = leftField ?? valueField(node.right, context);
   const operator = leftField !== undefined ? node.operator : MIRRORED[node.operator];
@@ -56,11 +48,9 @@ function recognisedCondition(node: Js, context: ConditionContext): LoopCondition
   return binaryCondition(field, operator, other, context);
 }
 
-// A value read from a field, through the wrappers a date or a null-check adds.
 interface FieldValue {
   readonly path: string;
   readonly date: boolean;
-  /** `category?.id`: the id of the referenced entry. */
   readonly referenceId: boolean;
 }
 
@@ -85,14 +75,14 @@ function valueField(node: Js, context: ConditionContext): FieldValue | undefined
   }
   const either = referenceIdOf(current);
   if (either !== undefined) {
-    const field = relativeField(either, context.base);
+    const field = relativeField(either, context.base, itemSelf(context));
     return field === undefined || date ? undefined : { path: field, date, referenceId: true };
   }
   const path = namePath(current);
   if (path === undefined) {
     return undefined;
   }
-  const field = relativeField(path, context.base);
+  const field = relativeField(path, context.base, itemSelf(context));
   if (field === undefined) {
     return undefined;
   }
@@ -102,7 +92,6 @@ function valueField(node: Js, context: ConditionContext): FieldValue | undefined
   return { path: field, date, referenceId: false };
 }
 
-// `(X?.id ?? X)`: the id of a reference, or the text of a choice (loopQuery.ts).
 function referenceIdOf(node: Js): readonly string[] | undefined {
   if (node.kind !== 'binary' || node.operator !== '??') {
     return undefined;
@@ -117,19 +106,30 @@ function referenceIdOf(node: Js): readonly string[] | undefined {
 
 function fieldOf(node: Js, context: ConditionContext): string | undefined {
   const path = namePath(node);
-  return path === undefined ? undefined : relativeField(path, context.base);
+  return path === undefined ? undefined : relativeField(path, context.base, itemSelf(context));
 }
 
-export function relativeField(path: readonly string[], base: readonly string[]): string | undefined {
-  if (path.length <= base.length || base.some((segment, index) => path[index] !== segment)) {
+export type ItemSelf = 'field' | 'not-field';
+
+function itemSelf(context: ConditionContext): ItemSelf {
+  return context.collection.kind === 'list' ? 'field' : 'not-field';
+}
+
+export function relativeField(path: readonly string[], base: readonly string[], self: ItemSelf): string | undefined {
+  if (path.length < base.length || base.some((segment, index) => path[index] !== segment)) {
     return undefined;
   }
+  if (path.length === base.length) {
+    assert(
+      path.every((segment, index) => segment === base[index]),
+      'A whole item is its base',
+    );
+    return self === 'field' ? ITEM_FIELD : undefined;
+  }
   const field = path.slice(base.length).join('.');
-  return isFieldPath(field) ? field : undefined;
+  return isFieldPath(field) && field !== ITEM_FIELD ? field : undefined;
 }
 
-// `data.featured` alone means "is true" only for a switch; on text it means
-// "has a value", which this reader keeps as written rather than mislabel.
 function truthyField(field: string, context: ConditionContext): boolean {
   const kind = context.fieldKind?.(context.collection, field);
   return kind === undefined || kind === 'boolean';
@@ -144,7 +144,6 @@ function binaryCondition(field: FieldValue, operator: string, other: Js, context
   if (comparison === undefined) {
     return undefined;
   }
-  // A builder's relative date, "0 days in the past": the moment the page is built.
   if (isNow(other) || (other.kind === 'string' && /^0 days? in the (?:past|future)$/i.test(other.value.trim()))) {
     return comparison === 'less' || comparison === 'atMost'
       ? { kind: 'test', field: field.path, operator: 'inPast' }
@@ -164,14 +163,13 @@ function equalityCondition(field: FieldValue, equality: 'is' | 'isNot', operator
   if (field.date) {
     return undefined;
   }
-  // `!= null` and `!= undefined` both mean "has a value"; `!== null` alone does not.
   const loose = operator === '==' || operator === '!=';
   if ((other.kind === 'name' && other.name === 'undefined' && loose) || (other.kind === 'null' && loose)) {
     return { kind: 'test', field: field.path, operator: equality === 'is' ? 'isEmpty' : 'isSet' };
   }
   if (other.kind === 'boolean') {
     if (!other.value) {
-      return undefined; // `=== false` leaves out items with no value; "is false" keeps them.
+      return undefined;
     }
     return { kind: 'test', field: field.path, operator: equality === 'is' ? 'isTrue' : 'isFalse' };
   }
@@ -183,7 +181,7 @@ function literalOf(node: Js, field: FieldValue, context: ConditionContext): Loop
   if (node.kind === 'number') {
     return field.referenceId ? undefined : { kind: 'number', number: node.value };
   }
-  if (node.kind !== 'string' || node.value.length > LOOP_QUERY_LIMITS.valueCharsMax) {
+  if (node.kind !== 'string') {
     return undefined;
   }
   if (field.referenceId) {
@@ -193,8 +191,6 @@ function literalOf(node: Js, field: FieldValue, context: ConditionContext): Loop
   return { kind: 'text', text: node.value };
 }
 
-// `X.includes('a')`, `String(X ?? '').toLowerCase().includes('a')`,
-// `(X ?? []).includes('a')`, `(X ?? []).some((tag) => tag.id === 'a')`.
 function callCondition(node: Extract<Js, { readonly kind: 'call' }>, context: ConditionContext): LoopCondition | undefined {
   if (node.callee.kind !== 'member' || node.args.length !== 1) {
     return undefined;
@@ -221,7 +217,7 @@ function callCondition(node: Extract<Js, { readonly kind: 'call' }>, context: Co
     }
     return argument.kind === 'number' ? { kind: 'test', field, operator: 'has', value: { kind: 'number', number: argument.value } } : undefined;
   }
-  if (argument.kind !== 'string' || argument.value === '' || argument.value.length > LOOP_QUERY_LIMITS.valueCharsMax) {
+  if (argument.kind !== 'string' || argument.value === '') {
     return undefined;
   }
   return { kind: 'test', field, operator: 'contains', value: argument.value };
@@ -244,7 +240,6 @@ function someReference(target: Js, callback: Extract<Js, { readonly kind: 'funct
   return { kind: 'test', field, operator: 'has', value: { kind: 'reference', id: id.value } };
 }
 
-// `X ?? []`, `X ?? ''`, `X || []`: the field, defaulted.
 function unwrapFallback(node: Js): Js {
   if (node.kind === 'binary' && (node.operator === '??' || node.operator === '||')) {
     return node.left;
@@ -252,7 +247,6 @@ function unwrapFallback(node: Js): Js {
   return node;
 }
 
-// `String(X ?? '')` → `X`.
 function unwrapString(node: Js): Js {
   if (node.kind === 'call' && isName(node.callee, 'String') && node.args.length === 1 && node.args[0]) {
     return unwrapFallback(node.args[0]);
@@ -264,7 +258,6 @@ export function isName(node: Js, name: string): boolean {
   return node.kind === 'name' && node.name === name;
 }
 
-// `new Date()` and `Date.now()`: the moment the page is built or rendered.
 function isNow(node: Js): boolean {
   if (node.kind === 'new') {
     return isName(node.callee, 'Date') && node.args.length === 0;
@@ -272,7 +265,6 @@ function isNow(node: Js): boolean {
   return node.kind === 'call' && node.args.length === 0 && namePath(node.callee)?.join('.') === 'Date.now';
 }
 
-// `new Date('2024-01-01')` or the string alone.
 function dateLiteral(node: Js): string | undefined {
   const inner = node.kind === 'new' && isName(node.callee, 'Date') && node.args.length === 1 ? node.args[0] : node;
   if (inner?.kind !== 'string') {
@@ -282,7 +274,6 @@ function dateLiteral(node: Js): string | undefined {
   return isDateValue(day) ? day : undefined;
 }
 
-// `a && b && c` as its clauses, left to right.
 export function chainOf(node: Js, operator: '&&' | '||'): readonly Js[] {
   const out: Js[] = [];
   const pending: Js[] = [node];

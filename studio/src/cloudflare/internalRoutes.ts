@@ -1,3 +1,4 @@
+// i18n-ignore-file: HTTP API fallback text on the Studio server: it has no language, and the editor shows its own sentence for a failed request.
 import { draftKey, readCloudGitWorkspace, gitWorkspaceRoute, gitBundleRoute } from './gitWorkspaceRoutes';
 import { modelConfiguration } from '../features/ai/chatContracts';
 import { parseAssetState, emptyAssetState } from '../features/assets/assetStateTypes';
@@ -5,10 +6,14 @@ import { authorizeConnection } from '../features/auth/connectionAuthorization';
 import { storageInventory, storageBaseline, removeStoredAsset } from './storageRoutes';
 import { GitHubRepository } from '../features/github/github';
 import { sourcePath, filePath, record, string } from '../shared/validation';
+import { draftBytesMax } from '../shared/dataFileLimit';
 import type { Environment } from './environment';
+import { activeAuthRuntime } from './activeAuthRuntime';
+import { discardBody } from './requestBody';
 
 export async function internal(request: Request, environment: Environment): Promise<Response> {
   if (!environment.CONTAINER_TOKEN || request.headers.get('x-studio-token') !== environment.CONTAINER_TOKEN) {
+    await discardBody(request);
     return new Response('Forbidden', { status: 403 });
   }
   const url = new URL(request.url);
@@ -18,7 +23,7 @@ export async function internal(request: Request, environment: Environment): Prom
 const routes: Readonly<Record<string, (request: Request, environment: Environment, url: URL) => Promise<Response>>> = {
   '/studio/internal/ai/models': async (_request, environment) =>
     Response.json(modelConfiguration(environment.AI_BASE_URL ? environment.AI_MODEL : undefined, environment.AI_BASE_URL ? environment.AI_MODELS : undefined)),
-  '/studio/internal/authorize': authorizeConnection,
+  '/studio/internal/authorize': (request, environment) => authorizeConnection(request, activeAuthRuntime(environment)),
   '/studio/internal/storage': storageInventory,
   '/studio/internal/storage-baseline': storageBaseline,
   '/studio/internal/storage-remove': removeStoredAsset,
@@ -35,7 +40,17 @@ const routes: Readonly<Record<string, (request: Request, environment: Environmen
   '/studio/internal/state': internalState,
   '/studio/internal/files': internalFiles,
   '/studio/internal/bootstrap': internalBootstrap,
+  '/studio/internal/startup': internalStartup,
 };
+
+// The container's report of a start stage. The Durable Object keeps it (startupLog.ts) and
+// answers without waking the container, so the report cannot start one by arriving late.
+async function internalStartup(request: Request, environment: Environment): Promise<Response> {
+  if (request.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405 });
+  }
+  return environment.PREVIEW.getByName('project').fetch(request);
+}
 
 async function internalBase(request: Request, environment: Environment, url: URL): Promise<Response> {
   if (url.pathname === '/studio/internal/base' && request.method === 'POST') {
@@ -167,8 +182,14 @@ async function internalState(request: Request, environment: Environment, url: UR
       return object ? new Response(object.body) : new Response(null, { status: 404 });
     }
     if (request.method === 'PUT') {
+      // A data file's draft holds up to the data-file limit; every other file's keeps its bound (dataFileLimit.ts).
+      const bytesMax = draftBytesMax(file);
+      if (Number(request.headers.get('content-length') ?? 0) > bytesMax) {
+        await discardBody(request);
+        return new Response('Too large', { status: 413 });
+      }
       const bytes = await request.arrayBuffer();
-      if (bytes.byteLength > 8_000_000) {
+      if (bytes.byteLength > bytesMax) {
         return new Response('Too large', { status: 413 });
       }
       await environment.DRAFTS.put(key, bytes);
@@ -194,19 +215,19 @@ async function internalBootstrap(request: Request, environment: Environment): Pr
   if (request.method !== 'POST') {
     return new Response('Method not allowed', { status: 405 });
   }
+  // Two independent R2 reads, each once: the branch below and the checkpoint sent back are the same read.
+  const [workspace, existing] = await Promise.all([readCloudGitWorkspace(environment), environment.DRAFTS.get(draftKey(request, 'metadata/base-sha'))]);
   const repository = new GitHubRepository({
     appId: environment.GITHUB_APP_ID,
     installationId: environment.GITHUB_INSTALLATION_ID,
     privateKey: environment.GITHUB_PRIVATE_KEY,
     repository: environment.GITHUB_REPOSITORY,
-    branch: (await readCloudGitWorkspace(environment))?.branch ?? environment.GITHUB_BRANCH,
+    branch: workspace?.branch ?? environment.GITHUB_BRANCH,
   });
   const connection = await repository.publishConnection();
   if (!connection.ok) {
     return Response.json({ error: connection.error.message }, { status: 400 });
   }
-  const existing = await environment.DRAFTS.get(draftKey(request, 'metadata/base-sha'));
-  const workspace = await readCloudGitWorkspace(environment);
   const sha =
     workspace?.remote.find((entry) => entry.name === workspace.branch)?.head ??
     workspace?.remote[0]?.head ??
@@ -227,10 +248,8 @@ async function internalAssetState(request: Request, environment: Environment): P
     return Response.json(object ? parseAssetState(await object.json()) : emptyAssetState);
   }
   if (request.method === 'PUT') {
+    // One path per asset the draft changed, as many as there are; Workers bound the request body itself.
     const body = await request.text();
-    if (body.length > 1_600_000) {
-      return new Response('Too large', { status: 413 });
-    }
     await environment.DRAFTS.put(key, JSON.stringify(parseAssetState(JSON.parse(body))));
     return new Response(null, { status: 204 });
   }

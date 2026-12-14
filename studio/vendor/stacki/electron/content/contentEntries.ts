@@ -3,8 +3,11 @@ import fs from 'fs';
 import path from 'path';
 
 import { LIMITS } from '../../shared/core/limits';
+import type { MessageRef } from '../../shared/core/i18n/messageReference';
+import { described, type Described } from '../../shared/properties/i18n/messageRef';
 import { toRecord, toArray } from '../../shared/core/record';
 import { MAIN_LIMITS } from '../lib/mainLimits';
+import { runSliced, runSync, type SlicedWork } from '../lib/slicedWork';
 import { writeProjectText } from '../../../../src/features/cms/cmsHost';
 import { assertContentWitness } from './contentWitness';
 import { entryTitleOf, titleFieldsOf } from '../../shared/properties/entryTitle';
@@ -13,20 +16,15 @@ import * as jsonFormat from './formats/json';
 import * as yamlFormat from './formats/yaml';
 import * as tomlFormat from './formats/toml';
 import * as csvFormat from './formats/csv';
+import * as tsvFormat from './formats/tsv';
 import * as ndjsonFormat from './formats/ndjson';
+import type { BuildCheck } from './sources/buildCheck';
+import { astroArrayIds } from '../../shared/properties/cmsSources/astroEntryIds';
+import { cellKinds, csvSourceEntries, csvSourceOptions, readCsvSource, type CsvSourceOptions } from './sources/csvTable';
+import { feedSourceListing } from './sources/feed/feedEntries';
+import { restListing } from './sources/rest/restRecognition';
+import { sheetSourceListing } from './sources/sheet/sheetListing';
 
-// Finding, reading and writing the entries of a content collection.
-//
-// Where an entry lives depends on the loader (see contentConfig.js): a glob
-// collection keeps one file per entry, a file collection keeps all of them
-// inside one data file. What an entry *is* depends on the format that file is
-// written in, and no two of those are edited the same way — so every write goes
-// through ./formats, which patches the file rather than re-serializing it.
-//
-// The id is the other half of the problem. Astro derives it differently per
-// collection — from the file path, from a field, from the key an object sits
-// under — and an id is what every reference() in the project points at. So it
-// is computed here, once, and the rules are named rather than assumed.
 
 interface FormatEdit {
   readonly path: readonly (string | number)[];
@@ -50,6 +48,7 @@ const FORMATS: Record<string, FormatModule> = {
   yml: yamlFormat,
   toml: tomlFormat,
   csv: csvFormat,
+  tsv: tsvFormat,
   ndjson: ndjsonFormat,
 };
 
@@ -63,8 +62,6 @@ const formatName = (file: string): string => {
 const toPosix = (filePath: string): string => filePath.split(path.sep).join('/');
 const isPlainObject = (value: unknown): boolean => !!value && typeof value === 'object' && !Array.isArray(value);
 
-// A glob pattern as a regular expression: `**` crosses folders, `*` does not,
-// and `{a,b}` is a choice. Enough for the patterns a content config writes.
 function globToRegExp(pattern: string): RegExp {
   let out = '';
   for (let i = 0; i < pattern.length; i++) {
@@ -76,6 +73,10 @@ function globToRegExp(pattern: string): RegExp {
       } else {
         out += '[^/]*';
       }
+    } else if (ch === '[' && pattern.indexOf(']', i + 2) !== -1) {
+      const close = pattern.indexOf(']', i + 2);
+      out += characterClass(pattern.slice(i + 1, close));
+      i = close;
     } else if (ch === '{') {
       const close = pattern.indexOf('}', i);
       out += `(?:${pattern
@@ -93,9 +94,20 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^${out}$`);
 }
 
-function walkFiles(directory: string, base = directory, out: string[] = [], depth = 0): string[] {
-  // A project's folders are not ours to trust: a tree deeper than any real one stops the walk
-  // there, before it can exhaust the stack.
+function characterClass(body: string): string {
+  const negated = body.startsWith('!') || body.startsWith('^');
+  const members = (negated ? body.slice(1) : body).replace(/[\\[\]^]/g, '\\$&');
+  return negated ? `[^/${members}]` : `(?!/)[${members}]`;
+}
+
+function globMatcher(pattern: LoaderInfo['pattern']): (relative: string) => boolean {
+  const list: readonly string[] = typeof pattern === 'string' ? [pattern] : (pattern ?? []);
+  const wanted = list.filter((each) => !each.startsWith('!')).map(globToRegExp);
+  const excluded = list.filter((each) => each.startsWith('!')).map((each) => globToRegExp(each.slice(1)));
+  return (relative) => wanted.some((matcher) => matcher.test(relative)) && !excluded.some((matcher) => matcher.test(relative));
+}
+
+function* walkFilesSliced(directory: string, base = directory, out: string[] = [], depth = 0): SlicedWork<string[]> {
   if (depth > MAIN_LIMITS.directoryDepthMax) {
     return out;
   }
@@ -111,11 +123,12 @@ function walkFiles(directory: string, base = directory, out: string[] = [], dept
     }
     const full = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      walkFiles(full, base, out, depth + 1);
+      yield* walkFilesSliced(full, base, out, depth + 1);
     } else {
       out.push(toPosix(path.relative(base, full)));
     }
   }
+  yield;
   return out;
 }
 
@@ -133,13 +146,13 @@ export interface ContentCollection {
   readonly loader?: LoaderInfo;
   readonly editable?: boolean;
   readonly schema?: unknown;
+  readonly build?: BuildCheck;
 }
 
 export interface Entry {
   readonly id: string;
   readonly file: string;
   readonly format: string;
-  /** The path to the record inside its file; empty for one file per entry. */
   readonly locator: readonly (string | number)[];
   readonly data: unknown;
   readonly title: string;
@@ -159,49 +172,78 @@ export interface ListResult {
   readonly entries: Entry[];
   readonly readOnly: boolean;
   readonly reason?: string | undefined;
+  readonly reasonRef?: MessageRef | undefined;
   readonly idsAreGuesses?: boolean;
   readonly idNote?: string | undefined;
+  readonly idNoteRef?: MessageRef | undefined;
   readonly shape?: string;
   readonly parsed?: boolean;
   readonly parserNote?: string | undefined;
+  readonly parserNoteRef?: MessageRef | undefined;
+  readonly skippedRows?: number;
+  readonly buildCheck?: 'matches' | 'differs' | 'threw';
+  readonly failure?: string;
 }
 
-/**
- * Every entry of one collection, as { id, file, format, locator, data, body }.
- */
+function idNoteFields(problem: Described): Pick<ListResult, 'idNote' | 'idNoteRef'> {
+  return { idNote: problem.message, ...(problem.messageRef === undefined ? {} : { idNoteRef: problem.messageRef }) };
+}
+
+function parserNoteFields(problem: Described): Pick<ListResult, 'parserNote' | 'parserNoteRef'> {
+  return { parserNote: problem.message, ...(problem.messageRef === undefined ? {} : { parserNoteRef: problem.messageRef }) };
+}
+
 function listEntries(projectPath: string, collection: ContentCollection): ListResult {
+  return runSync(entriesSliced(projectPath, collection));
+}
+
+function listEntriesSliced(projectPath: string, collection: ContentCollection): Promise<ListResult> {
+  return runSliced(entriesSliced(projectPath, collection));
+}
+
+function* entriesSliced(projectPath: string, collection: ContentCollection): SlicedWork<ListResult> {
   const loader = collection.loader ?? {};
   if (loader.kind === 'glob') {
-    return globEntries(projectPath, collection);
+    return yield* globEntries(projectPath, collection);
   }
   if (loader.kind === 'file') {
     return fileEntries(projectPath, collection);
   }
-  return { entries: [], readOnly: true, reason: readOnlyReason(collection) };
+  if (loader.kind === 'custom') {
+    const sheet = sheetSourceListing(projectPath, collection);
+    if (sheet !== undefined) {
+      return sheet;
+    }
+    const titleFields = titleFieldsOf(collection.schema);
+    const rest = restListing(projectPath, collection, (data, id) => entryTitleOf(data, { id, fields: titleFields }));
+    if (rest !== undefined) {
+      return rest;
+    }
+    const feed = feedSourceListing(projectPath, collection);
+    if (feed !== undefined) {
+      return feed;
+    }
+  }
+  return { entries: [], readOnly: true, ...readOnlyReason(collection) };
 }
 
-function readOnlyReason(collection: ContentCollection): string | undefined {
+function readOnlyReason(collection: ContentCollection): ReasonFields {
   const loader = collection.loader ?? {};
   if (loader.kind === 'custom') {
-    return (
-      `${collection.name} is built by a loader in this project, not stored in a file. ` +
-      'Its entries are rebuilt from scratch on every sync, so anything written here would be ' +
-      'overwritten.'
-    );
+    return reasonFields(described('cmsBackend.entries.customLoader', { collection: collection.name }));
   }
-  return undefined;
+  return {};
 }
 
-const patternsOf = (pattern: LoaderInfo['pattern']): RegExp[] => {
-  const list = Array.isArray(pattern) ? pattern : pattern !== undefined ? [pattern] : [];
-  return list.map(globToRegExp);
-};
+type ReasonFields = { readonly reason?: string; readonly reasonRef?: MessageRef };
+function reasonFields(problem: Described): ReasonFields {
+  return { reason: problem.message, ...(problem.messageRef === undefined ? {} : { reasonRef: problem.messageRef }) };
+}
 
-function globEntries(projectPath: string, collection: ContentCollection): ListResult {
+function* globEntries(projectPath: string, collection: ContentCollection): SlicedWork<ListResult> {
   const loader = collection.loader ?? {};
   const root = cmsDirectoryPath(projectPath, String(loader.base ?? ''));
-  const matchers = patternsOf(loader.pattern);
-  const files = walkFiles(root).filter((rel) => matchers.some((re) => re.test(rel)));
+  const files = (yield* walkFilesSliced(root)).filter(globMatcher(loader.pattern));
   files.sort();
 
   const titleFields = titleFieldsOf(collection.schema);
@@ -214,15 +256,10 @@ function globEntries(projectPath: string, collection: ContentCollection): ListRe
     }
     let text = '';
     try {
-      if (fs.statSync(abs).size > MAIN_LIMITS.contentEntryBytesMax) {
-        continue;
-      }
       text = fs.readFileSync(abs, 'utf8');
     } catch {
       continue;
     }
-    // Astro's own rule for the id: the path under the base, without its
-    // extension.
     const base: Pick<Entry, 'id' | 'file' | 'format' | 'locator'> = {
       id: rel.replace(/\.[^./]+$/, ''),
       file: toPosix(path.relative(projectPath, abs)),
@@ -241,20 +278,15 @@ function globEntries(projectPath: string, collection: ContentCollection): ListRe
       entry = { ...base, error: String(error instanceof Error ? error.message : error), data: {} };
     }
     entries.push({ ...entry, title: entryTitleOf(entry.data, { id: entry.id, fields: titleFields }) });
+    yield;
   }
 
   const generated = loader.generateId;
   return {
     entries,
     readOnly: false,
-    // The id is not the file path, and nothing outside the loader knows the
-    // rule it uses — so an id shown here is a guess, and renaming the file is
-    // not what renames the entry.
     idsAreGuesses: !!generated,
-    idNote: generated
-      ? `${collection.name} builds its ids in the loader, from the entry's own fields. ` +
-        'The ids shown are the file paths, which is not what other collections reference.'
-      : undefined,
+    ...(generated ? idNoteFields(described('cmsBackend.entries.idsGenerated', { collection: collection.name })) : {}),
   };
 }
 
@@ -266,40 +298,29 @@ interface RawRecord {
   readonly record: Record<string, unknown>;
 }
 
-// Where the records are inside a data file, and what identifies each one:
-//   [ { id: … } ]        → the id field, addressed by position
-//   { key: { … } }       → the key itself
-//   anything else        → any object with an id, wherever it sits, which is
-//                          what a parser-shaped file looks like.
-function locateRecords(data: unknown): { shape: string; records: RawRecord[] } {
+function locateRecords(data: unknown): { shape: string; records: RawRecord[]; skipped: number } {
   const list = toArray(data);
   if (list) {
-    if (!list.length || !list.every(isPlainObject)) {
-      return { shape: 'array', records: [] };
-    }
+    const ids = astroArrayIds(list);
     return {
       shape: 'array',
-      records: list.map((record, index) => {
-        const rec = toRecord(record) ?? {};
-        const id = rec['id'];
-        return {
-          id: typeof id === 'string' ? id : String(index),
-          idKey: typeof id === 'string' ? 'id' : undefined,
-          locator: [index],
-          record: rec,
-        };
+      skipped: ids.skipped.length + ids.replaced.length,
+      records: ids.kept.map(({ index, id }) => {
+        const rec = toRecord(list[index]) ?? {};
+        return { id, idKey: rec['id'] === undefined || rec['id'] === null ? 'slug' : 'id', locator: [index], record: rec };
       }),
     };
   }
   const top = toRecord(data);
   if (!top) {
-    return { shape: 'unknown', records: [] };
+    return { shape: 'unknown', records: [], skipped: 0 };
   }
 
   const keys = Object.keys(top).filter((key) => key !== '$schema');
   if (keys.length && keys.every((key) => isPlainObject(top[key]))) {
     return {
       shape: 'keyed',
+      skipped: 0,
       records: keys.map((key) => ({
         id: key,
         idKey: undefined,
@@ -310,13 +331,8 @@ function locateRecords(data: unknown): { shape: string; records: RawRecord[] } {
     };
   }
 
-  // Nested: the file groups its records under something. Every object with a
-  // string id counts, wherever it is — which is how a grouped file (categories
-  // holding questions) comes apart without knowing what the grouping means.
   const records: RawRecord[] = [];
   const visit = (node: unknown, locator: readonly (string | number)[]): void => {
-    // The file is the project's data: past the depth any IPC value may have, nothing deeper
-    // could reach the editor anyway, so the search stops there.
     const depth = locator.length;
     if (depth > LIMITS.ipcDepthMax) {
       return;
@@ -340,7 +356,7 @@ function locateRecords(data: unknown): { shape: string; records: RawRecord[] } {
     }
   };
   visit(data, []);
-  return { shape: records.length ? 'nested' : 'single', records };
+  return { shape: records.length ? 'nested' : 'single', records, skipped: 0 };
 }
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -348,26 +364,99 @@ const errorMessage = (error: unknown): string => (error instanceof Error ? error
 function fileEntries(projectPath: string, collection: ContentCollection): ListResult {
   const loader = collection.loader ?? {};
   const rel = toPosix(String(loader.file ?? '')).replace(/^\.\//, '');
+  const build = collection.build;
+  if (build?.kind === 'threw') {
+    return {
+      entries: [],
+      readOnly: true,
+      buildCheck: 'threw',
+      failure: build.detail,
+      ...reasonFields(described('cmsSources.backend.parserFailed', { collection: collection.name, detail: build.detail })),
+    };
+  }
+  const csv = csvSourceOptions(collection.loader);
+  const own = csv === undefined ? ownFileEntries(projectPath, collection, rel) : csvSourceListing(projectPath, collection, { rel, options: csv });
+  if (build?.kind !== 'rows') {
+    return own;
+  }
+  if (sameRows(own.entries, build.rows)) {
+    return { ...own, buildCheck: 'matches', skippedRows: build.skipped };
+  }
+  const titleFields = titleFieldsOf(collection.schema);
+  const entries: Entry[] = build.rows.map((row) => ({
+    id: row.id,
+    file: rel,
+    format: formatName(rel),
+    locator: [],
+    data: row.data,
+    title: entryTitleOf(row.data, { id: row.id, fields: titleFields }),
+  }));
+  return {
+    entries,
+    readOnly: true,
+    buildCheck: 'differs',
+    skippedRows: build.skipped,
+    shape: own.shape ?? 'array',
+    parsed: true,
+    ...reasonFields(described('cmsSources.backend.readOnly', { collection: collection.name })),
+  };
+}
+
+function sameRows(entries: readonly Entry[], rows: readonly { readonly id: string }[]): boolean {
+  if (entries.length !== rows.length) {
+    return false;
+  }
+  return entries.every((entry, index) => entry.id === rows[index]?.id);
+}
+
+function csvSourceListing(
+  projectPath: string,
+  collection: ContentCollection,
+  source: { readonly rel: string; readonly options: CsvSourceOptions },
+): ListResult {
+  const read = readCsvSource(projectPath, source.rel, source.options);
+  if (!read.ok) {
+    return { entries: [], readOnly: true, ...reasonFields(described('cmsBackend.data.parseFailed', { file: source.rel, detail: read.error.message })) };
+  }
+  const entries = csvSourceEntries(read.value, source.options, cellKinds(collection.schema, read.value.keys));
+  if (!entries.ok) {
+    return { entries: [], readOnly: true, ...reasonFields(described('cmsBackend.data.parseFailed', { file: source.rel, detail: entries.error.message })) };
+  }
+  const titleFields = titleFieldsOf(collection.schema);
+  return {
+    entries: entries.value.map((entry) => ({
+      id: entry.id,
+      file: source.rel,
+      format: formatName(source.rel),
+      locator: [entry.row],
+      data: entry.data,
+      title: entryTitleOf(entry.data, { id: entry.id, fields: titleFields }),
+    })),
+    readOnly: false,
+    shape: 'array',
+    skippedRows: 0,
+  };
+}
+
+function ownFileEntries(projectPath: string, collection: ContentCollection, rel: string): ListResult {
+  const loader = collection.loader ?? {};
   const abs = cmsSourcePath(projectPath, rel);
   const format = formatFor(rel);
   if (!format) {
     return {
       entries: [],
       readOnly: true,
-      reason: `Stacki cannot read ${path.extname(rel)} data files yet.`,
+      ...reasonFields(described('cmsBackend.data.unreadableFormat', { extension: path.extname(rel) })),
     };
   }
   let text = '';
   try {
-    if (fs.statSync(abs).size > MAIN_LIMITS.contentDataFileBytesMax) {
-      return { entries: [], readOnly: true, reason: `${rel} is too large to edit here.` };
-    }
     text = fs.readFileSync(abs, 'utf8');
   } catch (error: unknown) {
     return {
       entries: [],
       readOnly: true,
-      reason: `Could not read ${rel} — ${errorMessage(error)}`,
+      ...reasonFields(described('cmsBackend.data.readFailed', { file: rel, detail: errorMessage(error) })),
     };
   }
 
@@ -378,11 +467,11 @@ function fileEntries(projectPath: string, collection: ContentCollection): ListRe
     return {
       entries: [],
       readOnly: true,
-      reason: `${rel} could not be parsed — ${errorMessage(error)}`,
+      ...reasonFields(described('cmsBackend.data.parseFailed', { file: rel, detail: errorMessage(error) })),
     };
   }
 
-  const { shape, records } = locateRecords(data);
+  const { shape, records, skipped } = locateRecords(data);
   const titleFields = titleFieldsOf(collection.schema);
   const entries: Entry[] = records.map(({ id, locator, record, keyed }) => ({
     id,
@@ -398,23 +487,12 @@ function fileEntries(projectPath: string, collection: ContentCollection): ListRe
     entries,
     readOnly: false,
     shape,
-    // A parser stands between the file and the entries, so some of what an
-    // entry holds was never in the file — and the fields it invented cannot be
-    // written back through it.
+    skippedRows: skipped,
     parsed: !!loader.parser,
-    parserNote: loader.parser
-      ? `${collection.name} is parsed by a function in the content config before Astro sees it. ` +
-        'Fields that are not in the file itself were made by that parser: they are shown, ' +
-        'but editing one here would have nowhere to go.'
-      : undefined,
+    ...(loader.parser ? parserNoteFields(described('cmsBackend.entries.parserNote', { collection: collection.name })) : {}),
   };
 }
 
-/**
- * Applies edits to one entry. `edits` are { path, value } against the entry's
- * own data — the locator that puts it inside its file is added here — plus an
- * optional `body` for the formats that have one.
- */
 function writeEntry(
   projectPath: string,
   entry: { readonly file: string; readonly locator?: readonly (string | number)[] },
@@ -432,19 +510,6 @@ function writeEntry(
   if (!format) {
     throw new Error(`Stacki cannot write ${path.extname(entry.file)} files.`);
   }
-  // The larger of the readers' bounds (a whole data file): a file can grow between
-  // listing and edit, and nothing larger was ever listed to be edited.
-  const size = fs.statSync(abs).size;
-  if (size > MAIN_LIMITS.contentDataFileBytesMax) {
-    throw new Error('This file is too large to edit here.');
-  }
-  // Every project write goes through the document layer, which holds at most a source file's
-  // bound: a data file listed above it reads, but says why it cannot be saved.
-  if (size > LIMITS.sourceBytesMax) {
-    const sizeMb = Math.ceil((size / (1024 * 1024)) * 10) / 10;
-    const limitMb = Math.floor(LIMITS.sourceBytesMax / (1024 * 1024));
-    throw new Error(`${entry.file} is ${sizeMb} MB; Stacki saves files up to ${limitMb} MB.`);
-  }
   const text = fs.readFileSync(abs, 'utf8');
 
   const locator = entry.locator ?? [];
@@ -455,8 +520,6 @@ function writeEntry(
     }
   }
   const prefixed: FormatEdit[] = edits.map((edit) =>
-    // A rename names a key rather than setting a value, so it carries no value
-    // at all — and must not be read as one being cleared.
     edit.rename !== undefined
       ? { path: [...locator, ...edit.path], rename: edit.rename }
       : {
@@ -473,21 +536,23 @@ function writeEntry(
   return { ok: true, changed: true };
 }
 
-/**
- * How many entries a collection has, without reading them. The panel shows a
- * count next to every collection, and parsing a hundred markdown files to draw
- * a number is a cost with nothing to show for it.
- */
 function countEntries(projectPath: string, collection: ContentCollection): number {
+  return runSync(countEntriesWork(projectPath, collection));
+}
+
+function countEntriesSliced(projectPath: string, collection: ContentCollection): Promise<number> {
+  return runSliced(countEntriesWork(projectPath, collection));
+}
+
+function* countEntriesWork(projectPath: string, collection: ContentCollection): SlicedWork<number> {
   const loader = collection.loader ?? {};
   if (loader.kind === 'glob') {
     const root = cmsDirectoryPath(projectPath, String(loader.base ?? ''));
-    const matchers = patternsOf(loader.pattern);
-    return walkFiles(root).filter((rel) => matchers.some((re) => re.test(rel))).length;
+    return (yield* walkFilesSliced(root)).filter(globMatcher(loader.pattern)).length;
   }
   if (loader.kind === 'file') {
     try {
-      return listEntries(projectPath, collection).entries.length;
+      return (yield* entriesSliced(projectPath, collection)).entries.length;
     } catch {
       return 0;
     }
@@ -495,11 +560,6 @@ function countEntries(projectPath: string, collection: ContentCollection): numbe
   return 0;
 }
 
-/**
- * The files a content collection already owns. They are edited through their
- * schema, not as loose JSON, so the file-based editor leaves them alone rather
- * than offering a second way in with different rules.
- */
 function coveredPaths(
   projectPath: string,
   collections: readonly ContentCollection[],
@@ -507,6 +567,19 @@ function coveredPaths(
   files: string[];
   dirs: string[];
 } {
+  return runSync(coveredSliced(projectPath, collections));
+}
+
+function coveredPathsSliced(projectPath: string, collections: readonly ContentCollection[]): Promise<CoveredPaths> {
+  return runSliced(coveredSliced(projectPath, collections));
+}
+
+interface CoveredPaths {
+  files: string[];
+  dirs: string[];
+}
+
+function* coveredSliced(projectPath: string, collections: readonly ContentCollection[]): SlicedWork<CoveredPaths> {
   const files: string[] = [];
   const directories: string[] = [];
   for (const collection of collections) {
@@ -516,15 +589,11 @@ function coveredPaths(
     }
     if (loader.kind === 'glob' && loader.base) {
       const base = toPosix(loader.base).replace(/^\.\//, '').replace(/\/$/, '');
-      // src/data commonly mixes content-collection entries with imported TS
-      // modules and loose data files. Only the files matching this collection's
-      // pattern are owned by it; hiding the whole directory made every sibling
-      // disappear from the file-based CMS.
       if (isDataDirectory(base)) {
         const root = cmsDirectoryPath(projectPath, base);
-        const matchers = patternsOf(loader.pattern);
-        for (const relative of walkFiles(root)) {
-          if (matchers.some((matcher) => matcher.test(relative))) {
+        const matches = globMatcher(loader.pattern);
+        for (const relative of yield* walkFilesSliced(root)) {
+          if (matches(relative)) {
             files.push(toPosix(path.relative(projectPath, path.join(root, relative))));
           }
         }
@@ -546,4 +615,16 @@ function isDataDirectory(directory: string): boolean {
   return directory.startsWith('src/data/');
 }
 
-export { listEntries, writeEntry, countEntries, coveredPaths, locateRecords, globToRegExp, formatFor, formatName };
+export {
+  listEntries,
+  listEntriesSliced,
+  writeEntry,
+  countEntries,
+  countEntriesSliced,
+  coveredPaths,
+  coveredPathsSliced,
+  locateRecords,
+  globMatcher,
+  formatFor,
+  formatName,
+};

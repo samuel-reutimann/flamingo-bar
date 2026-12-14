@@ -1,12 +1,14 @@
 import type { Result } from '../../../shared/core/result';
+import { ENGLISH_TRANSLATE } from '../../../shared/properties/i18n/englishTranslator';
+import { messageRef, type MessageKey, type Translator, type TypedMessageRef } from '../../../shared/properties/i18n/messageRef';
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
 import { variableEdit } from '../../ipc/variableEditBridge';
 import { restoreVariableTexts } from '../../../../../src/features/variables/variableTransport';
 
-// One undoable variable edit, as the app's history records it.
 export interface VariableUndo {
   readonly label: string;
+  readonly labelRef: TypedMessageRef;
   readonly coalesceKey?: string | undefined;
   readonly undo: () => Promise<void>;
   readonly redo: () => Promise<void>;
@@ -18,13 +20,13 @@ interface HistoryOptions {
   readonly refresh: () => Promise<void>;
   readonly report: (message: string) => void;
   readonly record?: ((command: VariableUndo) => void) | undefined;
+  readonly translate?: Translator | undefined;
 }
 
 export function createVariableHistory(options: HistoryOptions) {
   return async (
     files: string | undefined | readonly string[],
-    label: string,
-    // Edits sharing a key collapse into one undo step; undefined keeps each its own.
+    label: MessageKey,
     coalesceKey: string | undefined,
     run: () => Promise<boolean | void>,
   ): Promise<boolean> => {
@@ -53,7 +55,8 @@ export function createVariableHistory(options: HistoryOptions) {
     const previous = selectTexts(before.value, changed);
     const next = selectTexts(after.value, changed);
     options.record?.({
-      label,
+      label: (options.translate ?? ENGLISH_TRANSLATE)(label),
+      labelRef: messageRef(label),
       coalesceKey,
       undo: () => restoreTexts(options, previous, next),
       redo: () => restoreTexts(options, next, previous),
@@ -65,7 +68,6 @@ export function createVariableHistory(options: HistoryOptions) {
 async function readTexts(projectPath: string, files: readonly string[]): Promise<Result<FileTexts, string>> {
   assert(files.length <= LIMITS.scanEntriesMax, 'Variable undo: read limit exceeded');
   const texts: Record<string, string> = {};
-  // Reading sequentially bounds outstanding disk requests even for project-wide edits.
   for (const file of files) {
     const result = await variableEdit('readStyleFile', file);
     if (!result.ok) {

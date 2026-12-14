@@ -1,9 +1,8 @@
+import { centralIcon } from '../../ui/central/CentralIcon';
+import { lock as centralLock, unlock as centralUnlock } from '../../ui/central/centralGeometry';
 import type { ReactNode } from 'react';
 import type { TransformType } from './model/transform';
 
-// Webflow's transform axis glyphs (the tiny x/y/z is baked into each icon), shown in
-// the label slot of each axis row in the transform editor. Move, Scale and Skew reuse
-// the translate arrows; Rotate has its own curved-arrow set. Skew is 2D (X/Y only).
 
 const TRANSLATE_X_GUIDE_PATH = 'M7.00004 10.2929V4H8.00004V10H13.5V11H7.70714' + 'L3.85359 14.8536L3.14648 14.1464L7.00004 10.2929Z';
 const TRANSLATE_X_LETTER_PATH = 'M3.5 2.667L2.25 1H1L2.875 3.5L1 6H2.25L3.5 4.333L4.75 6H6L4.125 3.5L6 1H4.75L3.5 2.667Z';
@@ -102,7 +101,6 @@ const TRANSLATE: Record<'x' | 'y' | 'z', ReactNode> = {
 };
 const ROTATE: Record<'x' | 'y' | 'z', ReactNode> = { x: RotateX, y: RotateY, z: RotateZ };
 
-/** The Webflow glyph for a transform axis, chosen by type (Rotate is curved). */
 export function transformAxisIcon(type: TransformType, axis: 'x' | 'y' | 'z'): ReactNode {
   return type === 'rotate' ? ROTATE[axis] : TRANSLATE[axis];
 }
@@ -129,7 +127,6 @@ const SKEW_TYPE_OUTLINE_PATH =
   '10.5535 12.893 10.6382 12.7236L15.1382 3.72361C15.3044 3.39116 15.0627 3 14.691 3H5.80899Z';
 const SKEW_TYPE_TOP_EDGE_PATH = 'M4.99998 4H11C11 3.44771 10.5523 3 10 3H5.80899' + 'C5.61961 3 5.44648 3.107 5.36178 3.27639L4.99998 4Z';
 
-// The per-type glyph shown on each collapsed layer row (Move / Scale / Rotate / Skew).
 const TYPE_ICONS: Record<TransformType, ReactNode> = {
   move: (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -168,30 +165,9 @@ const TYPE_ICONS: Record<TransformType, ReactNode> = {
   ),
 };
 
-/** The Webflow glyph for a transform layer type (collapsed row preview). */
 export function transformTypeIcon(type: TransformType): ReactNode {
   return TYPE_ICONS[type];
 }
 
-const LOCK_ICON_PATH =
-  'M5 6V4.5a3 3 0 0 1 6 0V6h.5A1.5 1.5 0 0 1 13 7.5v5A1.5 1.5 0 0 1 11.5 14h-7' +
-  'A1.5 1.5 0 0 1 3 12.5v-5A1.5 1.5 0 0 1 4.5 6H5Zm1 0h4V4.5a2 2 0 1 0-4 0V6' +
-  'ZM4.5 7a.5.5 0 0 0-.5.5v5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5v-5a.5.5 0 0 0-.5-.5h-7Z';
-
-/** Padlock — locked (X & Y linked). */
-export const LockIcon = (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path fillRule="evenodd" clipRule="evenodd" d={LOCK_ICON_PATH} fill="currentColor" />
-  </svg>
-);
-const UNLOCK_ICON_PATH =
-  'M5 6V4.5a3 3 0 0 1 5.83-1l-.9.44A2 2 0 0 0 6 4.5V6h5.5A1.5 1.5 0 0 1 13 7.5v5' +
-  'A1.5 1.5 0 0 1 11.5 14h-7A1.5 1.5 0 0 1 3 12.5v-5A1.5 1.5 0 0 1 4.5 6H5' +
-  'Zm-.5 1a.5.5 0 0 0-.5.5v5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5v-5a.5.5 0 0 0-.5-.5h-7Z';
-
-/** Open padlock — unlocked (X & Y independent). */
-export const UnlockIcon = (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path fillRule="evenodd" clipRule="evenodd" d={UNLOCK_ICON_PATH} fill="currentColor" />
-  </svg>
-);
+export const LockIcon = centralIcon(centralLock);
+export const UnlockIcon = centralIcon(centralUnlock);

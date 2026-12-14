@@ -1,15 +1,195 @@
-// A collection's settings while they are being edited: each change is made to
-// a copy in memory and kept in order, and nothing reaches the content config
-// until Save — when the changes are sent one by one, as they were made
-// (RemoteCollectionSettings.tsx). Cancel drops the copy. A change the config
-// would refuse (a name that is taken, a field that is gone) is refused here
-// first, so the list never holds one that would stop a save halfway.
 import { assert } from '../../../shared/core/assert';
-import { COLLECTION_SETTINGS_LIMITS, type CollectionSettings, type SettingsChange, type SettingsField } from '../../../shared/properties/collectionSettings';
+import { described, type Described } from '../../../shared/properties/i18n/messageRef';
+import {
+  COLLECTION_SETTINGS_LIMITS,
+  fieldNameProblem,
+  holdsMembers,
+  itemKindOf,
+  listKindOf,
+  newFieldMembers,
+  pointsAtCollection,
+  typedFieldName,
+  type CollectionSettings,
+  type ItemKind,
+  type FieldSettings,
+  type NewFieldKind,
+  type SettingsChange,
+  type SettingsField,
+  type SettingsMember,
+} from '../../../shared/properties/collectionSettings';
 
-export type DraftResult = { readonly ok: true; readonly value: CollectionSettings } | { readonly ok: false; readonly message: string };
+export type DraftResult = { readonly ok: true; readonly value: CollectionSettings } | ({ readonly ok: false } & Described);
 
-/** The settings with `change` made, or why it cannot be. */
+export type FieldFormState =
+  { readonly kind: 'blank' } | ({ readonly kind: 'invalid' } & Described) | { readonly kind: 'ready'; readonly changes: readonly SettingsChange[] };
+
+export function newFieldFormState(
+  settings: CollectionSettings,
+  form: { readonly draft: SettingsField; readonly kind: NewFieldKind; readonly target: string },
+): FieldFormState {
+  const typed = typedFieldName(form.draft.name);
+  const pointing = pointsAtCollection(form.kind);
+  switch (typed.kind) {
+    case 'blank':
+      return typed;
+    case 'invalid':
+      return typed;
+    case 'key':
+      if (settings.fields.some((field) => field.name === typed.key)) {
+        return { kind: 'invalid', ...described('cms.draft.fieldExists', { name: typed.key }) };
+      }
+      if (pointing && form.target === '') {
+        return { kind: 'invalid', ...described('cms.draft.chooseTarget') };
+      }
+      const members = resolvedMembers(form.draft);
+      if (!members.ok) {
+        return { kind: 'invalid', ...members };
+      }
+      return {
+        kind: 'ready',
+        changes: [
+          {
+            kind: 'addField',
+            name: typed.key,
+            fieldKind: form.kind,
+            target: pointing ? form.target : undefined,
+            settings: fieldSettingsOf(form.draft),
+            members: members.value,
+            itemKind: plainItemKind(form.draft),
+          },
+        ],
+      };
+    default: {
+      const exhaustive: never = typed;
+      return exhaustive;
+    }
+  }
+}
+
+export function openFieldFormState(settings: CollectionSettings, field: SettingsField, draft: SettingsField): FieldFormState {
+  assert(field.kind === draft.kind || (holdsItems(field.kind) && holdsItems(draft.kind)), 'A field keeps its kind while it is edited');
+  const typed = typedFieldName(draft.name);
+  switch (typed.kind) {
+    case 'blank':
+      return { kind: 'invalid', ...described('cms.draft.nameField') };
+    case 'invalid':
+      return typed;
+    case 'key': {
+      const name = typed.key;
+      if (name !== field.name && settings.fields.some((each) => each.name === name)) {
+        return { kind: 'invalid', ...described('cms.draft.fieldExists', { name }) };
+      }
+      const renames: readonly SettingsChange[] = name === field.name ? [] : [{ kind: 'renameField', from: field.name, to: name }];
+      const members = resolvedMembers(draft);
+      if (!members.ok) {
+        return { kind: 'invalid', ...members };
+      }
+      const update = fieldSettingsOf(draft);
+      const changed =
+        JSON.stringify([update, members.value, plainItemKind(draft)]) !== JSON.stringify([fieldSettingsOf(field), field.members, plainItemKind(field)]);
+      const updated = field.editable && changed;
+      return {
+        kind: 'ready',
+        changes: updated ? [...renames, { kind: 'updateField', update: { name, ...update, members: members.value, itemKind: plainItemKind(draft) } }] : renames,
+      };
+    }
+    default: {
+      const exhaustive: never = typed;
+      return exhaustive;
+    }
+  }
+}
+
+export function resolvedMembers(
+  draft: Pick<SettingsField, 'kind' | 'members'>,
+  depth = 0,
+): { readonly ok: true; readonly value: readonly SettingsMember[] | undefined } | ({ readonly ok: false } & Described) {
+  if (!holdsMembers(draft.kind) || draft.members === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (depth >= COLLECTION_SETTINGS_LIMITS.memberDepthMax) {
+    return { ok: false, ...described('cms.draft.membersDepth', { count: COLLECTION_SETTINGS_LIMITS.memberDepthMax }) };
+  }
+  if (draft.members.length === 0) {
+    return { ok: false, ...described('cms.draft.membersEmpty') };
+  }
+  const resolved: SettingsMember[] = [];
+  for (const member of draft.members) {
+    const typed = typedFieldName(member.name);
+    switch (typed.kind) {
+      case 'blank':
+        return { ok: false, ...described('cms.draft.nameField') };
+      case 'invalid':
+        return { ok: false, message: typed.message, messageRef: typed.messageRef };
+      case 'key': {
+        if (resolved.some((each) => each.name === typed.key)) {
+          return { ok: false, ...described('cms.draft.memberExists', { name: typed.key }) };
+        }
+        const inner = resolvedMembers(member, depth + 1);
+        if (!inner.ok) {
+          return inner;
+        }
+        resolved.push({ ...member, name: typed.key, members: inner.value });
+        break;
+      }
+      default: {
+        const exhaustive: never = typed;
+        return exhaustive;
+      }
+    }
+  }
+  assert(resolved.length === draft.members.length, 'Every field of a group is kept or refused');
+  return { ok: true, value: resolved };
+}
+
+function holdsItems(kind: SettingsField['kind']): boolean {
+  return kind === 'list' || kind === 'repeater';
+}
+
+export function plainItemKind(field: Pick<SettingsField, 'kind' | 'itemKind'>): ItemKind | undefined {
+  const item = itemKindOf(field);
+  return item === 'other' ? undefined : item;
+}
+
+export function fieldSettingsOf(field: SettingsField): FieldSettings {
+  return {
+    description: field.description?.trim() || undefined,
+    required: field.required,
+    checks: field.checks,
+    options: field.options,
+    defaultValue: field.defaultValue,
+  };
+}
+
+export function applyDrafts(settings: CollectionSettings, changes: readonly SettingsChange[]): DraftResult {
+  let value = settings;
+  for (const change of changes) {
+    const next = applyDraft(value, change);
+    if (!next.ok) {
+      return next;
+    }
+    value = next.value;
+  }
+  return { ok: true, value };
+}
+
+export function replayDrafts(
+  settings: CollectionSettings,
+  changes: readonly SettingsChange[],
+): { readonly value: CollectionSettings; readonly changes: readonly SettingsChange[] } {
+  let value = settings;
+  const kept: SettingsChange[] = [];
+  for (const change of changes) {
+    const next = applyDraft(value, change);
+    if (next.ok) {
+      value = next.value;
+      kept.push(change);
+    }
+  }
+  assert(kept.length <= changes.length, 'A replay adds no changes');
+  return { value, changes: kept };
+}
+
 export function applyDraft(settings: CollectionSettings, change: SettingsChange): DraftResult {
   const { fields } = settings;
   const has = (name: string) => fields.some((field) => field.name === name);
@@ -21,36 +201,46 @@ export function applyDraft(settings: CollectionSettings, change: SettingsChange)
     case 'reorder': {
       const ordered = change.order.flatMap((name) => fields.filter((field) => field.name === name));
       if (ordered.length !== fields.length) {
-        return { ok: false, message: 'The fields changed since they were listed.' };
+        return { ok: false, ...described('cms.draft.fieldsChanged') };
       }
       return { ok: true, value: { ...settings, fields: ordered } };
     }
-    case 'renameField':
+    case 'renameField': {
+      const refusal = fieldNameProblem(change.to);
+      if (refusal !== undefined) {
+        return { ok: false, ...refusal };
+      }
       if (!has(change.from)) {
-        return { ok: false, message: `There is no field ${change.from}.` };
+        return { ok: false, ...described('cms.draft.noField', { name: change.from }) };
       }
       if (has(change.to)) {
-        return { ok: false, message: `A field named ${change.to} already exists.` };
+        return { ok: false, ...described('cms.draft.fieldExists', { name: change.to }) };
       }
       return withFields(
         settings,
         fields.map((field) => (field.name === change.from ? { ...field, name: change.to } : field)),
       );
+    }
     case 'updateField': {
       const { update } = change;
       if (!has(update.name)) {
-        return { ok: false, message: `There is no field ${update.name}.` };
+        return { ok: false, ...described('cms.draft.noField', { name: update.name }) };
       }
       return withFields(
         settings,
-        fields.map((field) => (field.name === update.name ? { ...field, ...update } : field)),
+        fields.map((field) => (field.name === update.name ? updated(field, update) : field)),
       );
     }
-    case 'addField':
+    case 'addField': {
+      const refusal = fieldNameProblem(change.name);
+      if (refusal !== undefined) {
+        return { ok: false, ...refusal };
+      }
       if (has(change.name)) {
-        return { ok: false, message: `A field named ${change.name} already exists.` };
+        return { ok: false, ...described('cms.draft.fieldExists', { name: change.name }) };
       }
       return withFields(settings, [...fields, newField(change)]);
+    }
     case 'removeField':
       return withFields(
         settings,
@@ -64,14 +254,10 @@ export function applyDraft(settings: CollectionSettings, change: SettingsChange)
 }
 
 function withFields(settings: CollectionSettings, fields: readonly SettingsField[]): DraftResult {
-  if (fields.length > COLLECTION_SETTINGS_LIMITS.fieldsMax) {
-    return { ok: false, message: 'A collection holds at most 200 fields.' };
-  }
   assert(new Set(fields.map((field) => field.name)).size === fields.length, 'Field names stay unique');
   return { ok: true, value: { ...settings, fields } };
 }
 
-// A field as the config will write it: with the settings it was added with.
 function newField(change: Extract<SettingsChange, { readonly kind: 'addField' }>): SettingsField {
   return {
     name: change.name,
@@ -79,5 +265,26 @@ function newField(change: Extract<SettingsChange, { readonly kind: 'addField' }>
     ...change.settings,
     editable: true,
     target: change.target,
+    members: keptMembers(change.members ?? newFieldMembers(change.fieldKind)),
+    itemKind: change.fieldKind === 'list' ? (change.itemKind ?? 'text') : undefined,
   };
+}
+
+function updated(field: SettingsField, update: Extract<SettingsChange, { readonly kind: 'updateField' }>['update']): SettingsField {
+  const kind = update.itemKind !== undefined && holdsItems(field.kind) ? listKindOf(update.itemKind) : field.kind;
+  const itemKind = kind === 'list' ? (update.itemKind ?? field.itemKind) : undefined;
+  return {
+    ...field,
+    ...update,
+    kind,
+    itemKind,
+    members: keptMembers(holdsMembers(kind) ? (update.members ?? field.members ?? newFieldMembers(kind)) : undefined),
+  };
+}
+
+function keptMembers(members: readonly SettingsMember[] | undefined, depth = 0): readonly SettingsMember[] | undefined {
+  if (depth > COLLECTION_SETTINGS_LIMITS.memberDepthMax) {
+    return members;
+  }
+  return members?.map((member) => ({ ...member, from: member.name, members: keptMembers(member.members, depth + 1) }));
 }

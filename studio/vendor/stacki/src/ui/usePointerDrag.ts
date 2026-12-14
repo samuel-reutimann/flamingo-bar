@@ -9,8 +9,6 @@ interface DragStart {
   readonly pointerId?: number;
 }
 
-// One session owns the listeners and one animation frame. Starting another drag
-// releases the previous one before applying its cursor or scheduling more work.
 export function usePointerDrag() {
   const stopRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stopRef.current?.(), []);
@@ -29,7 +27,6 @@ function startPointerDrag(event: DragStart, options: DragOptions, release: () =>
   }
   let frame: number | undefined;
   let latest: PointerEvent | undefined;
-  // A platform event may carry a null pointerId; either side missing one matches anything.
   const matches = (next: Event): boolean =>
     !('pointerId' in next) || next.pointerId === undefined || next.pointerId === null || event.pointerId === undefined || next.pointerId === event.pointerId;
   const apply = (): void => {

@@ -5,16 +5,24 @@ import { sameFilesystemPath } from '../lib/platform';
 import { record, list } from '../../shared/core/boundary';
 import { parseGitHubRepository } from '../../shared/ipc/githubRepository';
 import {
+  classifyCreateFailure,
+  classifyOrganizationFailure,
+  mergeOrganizations,
+  ORGANIZATION_PAGE_SIZE,
+  ORGANIZATION_PAGES_MAX,
+  parseOrganizationMemberships,
   parseRepositoryRequest,
   REPOSITORIES_MAX,
+  type OrganizationAccess,
   type RepositoryRequest,
   type RepositoryResult,
   type PublishingRepositories,
 } from '../../shared/ipc/publishRepository';
 import { DEFAULT_PUBLISH_CONFIG } from '../../shared/properties/publishConfig';
+import { described, type Described, type MessageKey } from '../../shared/properties/i18n/messageRef';
+import type { MessageParams } from '../../shared/core/i18n/catalog';
 import { publishingGitEnvironment } from './publishGitHub';
 
-/** Repository setup never commits, pulls, or pushes project files. */
 export async function publishingRepositories(root: string, input: RepositoryRequest): Promise<RepositoryResult> {
   const request = parseRepositoryRequest(input);
   try {
@@ -27,24 +35,54 @@ export async function publishingRepositories(root: string, input: RepositoryRequ
       githubAccount: request.account,
     });
     if (request.action === 'create') {
-      const repository = parseGitHubRepository(`${request.account}/${request.name}`);
-      await repositoryCommand(root, ['repo', 'create', repository, request.private ? '--private' : '--public'], environment);
+      const repository = parseGitHubRepository(`${request.owner}/${request.name}`);
+      try {
+        await repositoryCommand(root, ['repo', 'create', repository, request.private ? '--private' : '--public'], environment);
+      } catch (failure: unknown) {
+        return createFailure(failure, request.owner, repository);
+      }
       return { ok: true, value: { ...state, repositories: [repository] } };
     }
     const access = record(await repositoryJSON(root, ['api', `repos/${request.repository}`], environment));
     if (record(access['permissions'])['push'] !== true) {
-      return { ok: false, error: 'This account does not have write access to that repository.' };
+      return failure('publish.repositories.error.noWriteAccess');
     }
     return connectPublishingRepository(root, request);
   } catch {
-    return {
-      ok: false,
-      error:
-        request.action === 'create'
-          ? 'Could not create the repository. Check the name, account permissions, and connection.'
-          : 'Could not access GitHub repositories. Refresh or reconnect this GitHub account.',
-    };
+    return failure(request.action === 'create' ? 'publish.repositories.error.createFailed' : 'publish.repositories.error.accessFailed');
   }
+}
+
+function failure(key: MessageKey, params?: MessageParams): Extract<RepositoryResult, { readonly ok: false }> {
+  const problem: Described = described(key, params);
+  return problem.messageRef === undefined ? { ok: false, error: problem.message } : { ok: false, error: problem.message, errorRef: problem.messageRef };
+}
+
+function createFailure(failureValue: unknown, owner: string, repository: string): Extract<RepositoryResult, { readonly ok: false }> {
+  const kind = classifyCreateFailure(commandErrorText(failureValue));
+  switch (kind) {
+    case 'exists':
+      return failure('publish.repositories.error.exists', { repository });
+    case 'approval':
+      return failure('publish.repositories.error.organizationApproval', { owner });
+    case 'forbidden':
+      return failure('publish.repositories.error.organizationForbids', { owner });
+    case 'other':
+      return failure('publish.repositories.error.createFailed');
+    default: {
+      const exhaustive: never = kind;
+      return exhaustive;
+    }
+  }
+}
+
+function commandErrorText(failureValue: unknown): string {
+  if (typeof failureValue !== 'object' || failureValue === null) {
+    return '';
+  }
+  const stderr: unknown = Reflect.get(failureValue, 'stderr');
+  const message: unknown = Reflect.get(failureValue, 'message');
+  return `${typeof stderr === 'string' ? stderr : ''}\n${typeof message === 'string' ? message : ''}`;
 }
 
 export async function repositoryState(root: string): Promise<PublishingRepositories> {
@@ -66,6 +104,8 @@ export async function repositoryState(root: string): Promise<PublishingRepositor
     revision: createHash('sha256').update(remote).digest('hex'),
     repositories: connected ? [connected] : [],
     mode: 'editable',
+    organizations: [],
+    organizationAccess: 'available',
     notice: '',
   };
 }
@@ -76,7 +116,7 @@ export async function connectPublishingRepository(
 ): Promise<RepositoryResult> {
   const current = await repositoryState(root);
   if (current.revision !== request.revision) {
-    return { ok: false, error: 'The connected repository changed. Refresh before saving.' };
+    return failure('publish.repositories.error.changed');
   }
   if (!(await repositoryRoot(root))) {
     await git(root, ['init', '--initial-branch=main']);
@@ -85,10 +125,7 @@ export async function connectPublishingRepository(
   await git(root, ['remote', remotes.includes('origin') ? 'set-url' : 'add', 'origin', `https://github.com/${request.repository}.git`]);
   const saved = await repositoryState(root);
   if (saved.connected !== request.repository) {
-    return {
-      ok: false,
-      error: 'The repository connection changed while saving. Refresh to review it.',
-    };
+    return failure('publish.repositories.error.changedWhileSaving');
   }
   return { ok: true, value: saved };
 }
@@ -122,11 +159,30 @@ async function listRepositories(root: string, account: string, environment: Node
       throw new Error('Too many repositories.');
     }
     if (values.length < 100) {
-      // Owned repositories come first; accessible organization repositories remain selectable.
       return repositories.sort((left, right) => Number(right.startsWith(`${account}/`)) - Number(left.startsWith(`${account}/`)));
     }
   }
   throw new Error('More than 500 repositories are available. Narrow repository access first.');
+}
+async function listOrganizations(
+  root: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<{ readonly organizations: readonly string[]; readonly organizationAccess: OrganizationAccess }> {
+  const pages: Array<readonly string[]> = [];
+  try {
+    for (let page = 1; page <= ORGANIZATION_PAGES_MAX; page++) {
+      const query = `user/memberships/orgs?state=active&per_page=${ORGANIZATION_PAGE_SIZE}&page=${page}`;
+      const memberships = await repositoryJSON(root, ['api', query], environment);
+      const entries = list(record)(memberships).length;
+      pages.push(parseOrganizationMemberships(memberships));
+      if (entries < ORGANIZATION_PAGE_SIZE) {
+        break;
+      }
+    }
+    return { organizations: mergeOrganizations(pages), organizationAccess: 'available' };
+  } catch (failureValue: unknown) {
+    return { organizations: [], organizationAccess: classifyOrganizationFailure(commandErrorText(failureValue)) };
+  }
 }
 async function repositoryJSON(root: string, args: readonly string[], environment: NodeJS.ProcessEnv) {
   const output = await repositoryCommand(root, args, environment);
@@ -144,11 +200,10 @@ async function repositoryList(root: string, account: string, state: PublishingRe
       ...DEFAULT_PUBLISH_CONFIG,
       githubAccount: account,
     });
-    return { ...state, repositories: await listRepositories(root, account, environment) };
+    const [repositories, organizations] = await Promise.all([listRepositories(root, account, environment), listOrganizations(root, environment)]);
+    return { ...state, repositories, ...organizations };
   } catch {
-    return {
-      ...state,
-      notice: 'Could not list repositories for this account. Refresh or reconnect the account.',
-    };
+    const notice = described('publish.repositories.error.listFailed');
+    return { ...state, notice: notice.message, noticeRef: notice.messageRef };
   }
 }

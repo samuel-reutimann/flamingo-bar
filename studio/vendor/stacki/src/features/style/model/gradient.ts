@@ -1,39 +1,22 @@
-// Parse / serialize a CSS gradient function into a structured model so the
-// Backgrounds panel can offer Webflow's visual gradient editor (position grid,
-// size presets, a draggable stops bar, a repeat toggle) instead of raw CSS text.
-//
-// Handles (repeating-)linear / radial / conic gradients. Anything it can't parse
-// stays editable as raw text (the caller falls back), so this never has to be
-// exhaustive — just faithful for the shapes Webflow emits.
 
 import { assert } from '../../../../shared/core/assert';
 import { splitTopLevelCommas, splitTopLevelSpaces } from './background';
 
 export type GradientType = 'linear' | 'radial' | 'conic';
 
-/** One color stop: a color plus an optional position (`''` = auto/unspecified). */
 export type GradientStop = { color: string; pos: string };
 
 export type Gradient = {
   type: GradientType;
   repeating: boolean;
-  /** linear: `180deg` / `to bottom` (`''` = default top→bottom). */
   angle: string;
-  /** radial: `circle` | `ellipse` (`''` = ellipse, the CSS default). */
   shape: string;
-  /** radial: `closest-side` | `closest-corner` | `farthest-side` | `farthest-corner`
-   *  or an explicit length/`%` (`''` = farthest-corner, the CSS default). */
   size: string;
-  /** conic: `from 45deg` angle value without the keyword (`''` = 0deg). */
   from: string;
-  /** radial/conic center — `''` treated as `50%` (center). */
   posX: string;
   posY: string;
   stops: GradientStop[];
 };
-// One control's edit. Each member names the fields that control owns — an
-// explicit update surface rather than `Partial<T>` (AGENTS.md §4); the
-// type and the stop list change only through their own paths.
 export type GradientPatch =
   | Pick<Gradient, 'angle'>
   | Pick<Gradient, 'from'>
@@ -56,13 +39,11 @@ const POSITION_KEYWORDS: Record<string, string> = {
   center: '50%',
 };
 
-/** Map a position keyword/length to a percentage string (best effort). */
 function positionValue(token: string): string {
   const normalized = token.trim().toLowerCase();
   return POSITION_KEYWORDS[normalized] ?? token.trim();
 }
 
-/** Parse `x y` (or a single value → x, y=center) into { posX, posY }. */
 function parseCenter(text: string): { posX: string; posY: string } {
   const toks = splitTopLevelSpaces(text);
   if (!toks.length) {
@@ -71,7 +52,6 @@ function parseCenter(text: string): { posX: string; posY: string } {
   if (toks.length === 1) {
     const first = toks[0] ?? '';
     const position = positionValue(first);
-    // A lone vertical keyword sets Y; anything else sets X (center the other axis).
     if (/^(top|bottom)$/i.test(first)) {
       return { posX: '50%', posY: position };
     }
@@ -80,7 +60,6 @@ function parseCenter(text: string): { posX: string; posY: string } {
   return { posX: positionValue(toks[0] ?? ''), posY: positionValue(toks[1] ?? '') };
 }
 
-/** Split one stop into color + optional trailing position (handles rgba()/color-mix). */
 function parseStop(part: string): GradientStop {
   const toks = splitTopLevelSpaces(part);
   if (toks.length > 1 && isLength(toks[toks.length - 1] ?? '')) {
@@ -89,7 +68,6 @@ function parseStop(part: string): GradientStop {
   return { color: toks.join(' '), pos: '' };
 }
 
-/** Is the first comma-group a prelude (direction/shape/size/position) vs a color stop? */
 function isPrelude(type: GradientType, part: string): boolean {
   const normalized = part.trim().toLowerCase();
   if (type === 'linear') {
@@ -98,15 +76,6 @@ function isPrelude(type: GradientType, part: string): boolean {
   if (type === 'conic') {
     return normalized.startsWith('from ') || normalized.startsWith('at ');
   }
-  // radial: shape / size keyword / explicit size / an `at <pos>`.
-  //
-  // EVERY token has to look like geometry, not just one of them. A colour stop
-  // carries a position — `red 0%` — and `0%` on its own reads as a radial
-  // size, so testing whether ANY token looked like geometry swallowed the
-  // first stop as though it were a prelude. On a two-stop gradient that left
-  // one stop, which is not a gradient, and the whole thing came back
-  // unparseable: `radial-gradient(red 0%, blue 100%)` — ordinary, valid CSS —
-  // could not be read by the editor at all.
   if (normalized.startsWith('circle') || normalized.startsWith('ellipse') || normalized.includes(' at ') || normalized.startsWith('at ')) {
     return true;
   }
@@ -137,18 +106,10 @@ export function parseGradient(image: string): Gradient | undefined {
   const stops = rest.map(parseStop).filter((stop) => stop.color);
   if (stops.length < 2) {
     return undefined;
-  } // not a usable gradient
+  }
   return { ...blankGradientOf(type), repeating: !!match[1], ...geometry, stops };
 }
 
-/**
- * Whether the visual editor can show and write `gradient` as it is. Each stop
- * must be one colour and at most one plain length, and the geometry plain
- * values: a stop like `transparent var(--divider-size)` (a position the parser
- * cannot read as one) or `red 10% 20%` (two positions) was read as a colour
- * named by the whole text, so the editor showed it wrongly and rewrote it
- * wrongly. Those are edited as code instead.
- */
 export function gradientFitsEditor(gradient: Gradient): boolean {
   assert(gradient.stops.length >= 2, 'gradientFitsEditor: a gradient has two stops');
   for (const stop of gradient.stops) {
@@ -165,8 +126,6 @@ export function gradientFitsEditor(gradient: Gradient): boolean {
 
 type Geometry = Partial<Pick<Gradient, 'angle' | 'shape' | 'size' | 'from' | 'posX' | 'posY'>>;
 
-// The geometry a prelude spells: a linear angle, a conic `from … at …`, or a radial
-// `<shape?> <size?> at <pos?>`. Fields it doesn't mention are left out.
 function parsePrelude(type: GradientType, prelude: string): Geometry {
   const trimmed = prelude.trim();
   if (type === 'linear') {
@@ -191,7 +150,6 @@ function parsePrelude(type: GradientType, prelude: string): Geometry {
   return { shape, size, ...center };
 }
 
-/** The effective center as percentages (defaults to 50%/50% = center). */
 export function gradientCenter(gradient: Gradient): { x: string; y: string } {
   return { x: gradient.posX.trim() || '50%', y: gradient.posY.trim() || '50%' };
 }
@@ -200,7 +158,6 @@ function radialPrelude(gradient: Gradient): string {
   const shapeSize = [gradient.shape.trim(), gradient.size.trim()].filter(Boolean).join(' ');
   const x = gradient.posX.trim();
   const y = gradient.posY.trim();
-  // Emit `at x y` only when the center isn't the default center.
   const centered = (!x || x === '50%') && (!y || y === '50%');
   const at = centered ? '' : `at ${x || '50%'} ${y || '50%'}`;
   return [shapeSize, at].filter(Boolean).join(' ');
@@ -215,15 +172,6 @@ function conicPrelude(gradient: Gradient): string {
   return [from, at].filter(Boolean).join(' ');
 }
 
-/**
- * A gradient of `type` with no colours and no geometry set.
- *
- * Used when switching a layer between gradient kinds: the stops carry over,
- * the geometry does not. An angle is a direction for a linear gradient and
- * means nothing to a radial one; a centre point is the other way round. So each
- * kind starts on its own CSS defaults — every field `''` — and the caller puts
- * the colours back.
- */
 export function blankGradientOf(type: GradientType): Gradient {
   return {
     type,
@@ -245,7 +193,6 @@ export function serializeGradient(gradient: Gradient): string {
   return `${functionName}(${prelude ? `${prelude}, ` : ''}${stops})`;
 }
 
-/** A horizontal CSS gradient string previewing the stops (for the editor bar). */
 export function stopsBarCss(stops: GradientStop[]): string {
   if (stops.length < 2) {
     return 'transparent';
@@ -257,20 +204,62 @@ export function stopsBarCss(stops: GradientStop[]): string {
   return `linear-gradient(90deg, ${parts.join(', ')})`;
 }
 
-/** A stop's numeric position (0–100), inferring evenly-spaced when unset. */
 export function stopPercent(stops: GradientStop[], i: number): number {
   const raw = stops[i]?.pos.trim();
   const match = raw ? /^(-?[\d.]+)%$/.exec(raw) : undefined;
-  if (match) {
-    return Math.max(0, Math.min(100, parseFloat(match[1] ?? '')));
+  const amount = match ? parseFloat(match[1] ?? '') : Number.NaN;
+  if (Number.isFinite(amount)) {
+    return Math.max(0, Math.min(100, amount));
   }
   return stops.length > 1 ? (i / (stops.length - 1)) * 100 : 0;
 }
 
-// ── Angle in degrees (for the dial) ────────────────────────────────────────────
+const PERCENT_DECIMALS = 2;
+const PERCENT_SCALE = 10 ** PERCENT_DECIMALS;
 
-// A linear gradient's angle keyword → degrees (CSS: 0 = up, 90 = right, 180 = down),
-// keyed by the side words sorted alphabetically so `to top right` == `to right top`.
+export function clampedPercent(value: number): number {
+  assert(Number.isFinite(value), 'clampedPercent: a position is a finite number');
+  const rounded = Math.round(Math.max(0, Math.min(100, value)) * PERCENT_SCALE) / PERCENT_SCALE;
+  const percent = rounded + 0;
+  assert(percent >= 0, 'clampedPercent: a position is at least 0');
+  assert(percent <= 100, 'clampedPercent: a position is at most 100');
+  return percent;
+}
+
+export function formatPercent(value: number): string {
+  const text = `${clampedPercent(value)}%`;
+  assert(PLAIN_PERCENT_RE.test(text), 'formatPercent: a position is written in plain notation');
+  return text;
+}
+
+const PLAIN_PERCENT_RE = /^\d{1,3}(\.\d+)?%$/;
+
+export function withStopAt(gradient: Gradient, index: number, percent: number): Gradient {
+  assert(Number.isSafeInteger(index), 'withStopAt: a stop index is an integer');
+  assert(index >= 0, 'withStopAt: a stop index is at least 0');
+  assert(index < gradient.stops.length, 'withStopAt: the stop exists');
+  const position = formatPercent(percent);
+  const next = { ...gradient, stops: gradient.stops.map((stop, other) => (other === index ? { ...stop, pos: position } : stop)) };
+  const reread = parseGradient(serializeGradient(next));
+  if (reread?.stops.length === next.stops.length) {
+    assert(reread.stops[index]?.pos === position, 'withStopAt: the written stop reads back at its position');
+  }
+  return next;
+}
+
+export function stopPositionWritable(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === '') {
+    return true;
+  }
+  if (/^[a-z-]+\(/i.test(trimmed)) {
+    return true;
+  }
+  const match = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(px|%|em|rem|vw|vh|vmin|vmax|ch)?$/i.exec(trimmed);
+  return match !== null && Number.isFinite(parseFloat(match[1] ?? ''));
+}
+
+
 const SIDE_DEG: Record<string, number> = {
   top: 0,
   right: 90,
@@ -282,7 +271,6 @@ const SIDE_DEG: Record<string, number> = {
   'left top': 315,
 };
 
-/** A linear gradient's direction in degrees (defaults to 180 = top→bottom, per CSS). */
 export function angleToDegrees(angle: string): number {
   const normalized = angle.trim().toLowerCase();
   if (!normalized) {
@@ -290,19 +278,8 @@ export function angleToDegrees(angle: string): number {
   }
   const match = normalized.match(/^(-?[\d.]+)(deg|grad|rad|turn)$/);
   if (match) {
-    const amount = parseFloat(match[1] ?? '');
-    switch (match[2]) {
-      case 'turn':
-        return amount * 360;
-      case 'grad':
-        return amount * 0.9;
-      case 'rad':
-        return (amount * 180) / Math.PI;
-      case 'deg':
-        return amount;
-      case undefined:
-        return amount;
-    }
+    const degrees = matchedDegrees(parseFloat(match[1] ?? ''), match[2]);
+    return Number.isFinite(degrees) ? degrees : 180;
   }
   if (normalized.startsWith('to ')) {
     const sides = normalized.slice(3).trim().split(/\s+/).filter(Boolean).sort().join(' ');
@@ -311,16 +288,35 @@ export function angleToDegrees(angle: string): number {
   return 180;
 }
 
-/** Degrees → a normalized `<n>deg` string (0–359). */
-export function degreesToAngle(deg: number): string {
-  return `${((Math.round(deg) % 360) + 360) % 360}deg`;
+function matchedDegrees(amount: number, unit: string | undefined): number {
+  switch (unit) {
+    case 'turn':
+      return amount * 360;
+    case 'grad':
+      return amount * 0.9;
+    case 'rad':
+      return (amount * 180) / Math.PI;
+    case 'deg':
+    case undefined:
+      return amount;
+    default:
+      return Number.NaN;
+  }
 }
 
-// ── Colour interpolation (inserting a stop between two others) ──────────────────
+export function degreesToAngle(deg: number): string {
+  assert(Number.isFinite(deg), 'degreesToAngle: an angle is a finite number');
+  const whole = Number.isSafeInteger(Math.round(deg)) ? Math.round(deg) : 180;
+  const normalized = (((whole % 360) + 360) % 360) + 0;
+  assert(Number.isSafeInteger(normalized), 'degreesToAngle: a whole number of degrees');
+  assert(normalized >= 0, 'degreesToAngle: at least 0');
+  assert(normalized < 360, 'degreesToAngle: less than one turn');
+  return `${normalized}deg`;
+}
+
 
 type RGBA = [number, number, number, number];
 
-/** Parse a hex or rgb()/rgba() colour to RGBA; undefined for names/var()/hsl (no mix). */
 function parseColor(input: string): RGBA | undefined {
   const normalized = input.trim().toLowerCase();
   const hex = normalized.match(/^#([0-9a-f]{3,8})$/i);
@@ -369,7 +365,6 @@ function formatColor([red, green, blue, alpha]: RGBA): string {
   return `rgba(${channels}, ${Math.round(alpha * 100) / 100})`;
 }
 
-/** Mix two colours (t in 0–1). Falls back to `a` when either can't be parsed. */
 export function mixColors(left: string, right: string, amount: number): string {
   const leftColor = parseColor(left);
   const rightColor = parseColor(right);
@@ -384,7 +379,6 @@ export function mixColors(left: string, right: string, amount: number): string {
   ]);
 }
 
-/** The interpolated colour of the ramp at percentage `p` (0–100) — for a new stop. */
 export function colorAt(stops: GradientStop[], percent: number): string {
   if (!stops.length) {
     return 'transparent';

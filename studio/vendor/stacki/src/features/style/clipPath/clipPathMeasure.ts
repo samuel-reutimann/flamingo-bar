@@ -1,7 +1,3 @@
-// Numbers, units and space in the clip-path editor: formatting a percent, a
-// unit value or a coordinate, snapping a point or a shape to guides, bounds,
-// distances and segment intersections, and where a polygon handle is drawn
-// (ClipPath.tsx).
 
 import {
   type Point,
@@ -59,36 +55,23 @@ export function formatCqw(value: number) {
 
 const SHAPE_VARIABLE_NAME = /^--[A-Za-z0-9_-]+$/;
 
-// A shape-variable field's text as the custom-property name the shape() reads. The
-// field holds either a typed name (`--size`) or, once bound from the purple dot or
-// a `--` suggestion, a reference (`var(--size)`): both name the same property, so a
-// reference is unwrapped before the name is tidied.
-// Anything that is not yet a whole name (`--` mid-typing, `size` before blur adds
-// its dashes) is no name, so the shape() keeps its raw value rather than writing
-// `var(--, 100cqw)` or `var(size, 100cqw)`, which no browser reads.
 export function sanitizeShapeScaleVariableName(value: string) {
   const reference = shapeVariableReferenceName(value);
   const name = (reference ?? value.trim()).replace(/[^a-zA-Z0-9_-]/g, '');
   return SHAPE_VARIABLE_NAME.test(name) ? name : '';
 }
 
-// The name inside a field that is exactly one `var(--name)` reference (a fallback
-// after the name is allowed and dropped), or undefined for any other text.
 const SHAPE_VARIABLE_REFERENCE = /^var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,[^()]*)?\)$/;
 export function shapeVariableReferenceName(value: string): string | undefined {
   const match = SHAPE_VARIABLE_REFERENCE.exec(value.trim());
   return match?.[1];
 }
 
-// A custom-property name as the text its field shows: a reference, so the field
-// draws it as a variable chip. No name shows as an empty field (its placeholder).
 export function shapeVariableFieldText(name: string): string {
   const formatted = formatShapeVariableName(name);
   return formatted ? `var(${formatted})` : '';
 }
 
-// A shape-variable field's text tidied on blur: a reference stays as it is, and a
-// typed name becomes a reference to the property it names.
 export function formatShapeVariableField(value: string): string {
   const reference = shapeVariableReferenceName(value);
   if (reference !== undefined) {
@@ -97,8 +80,6 @@ export function formatShapeVariableField(value: string): string {
   return shapeVariableFieldText(value);
 }
 
-// Coerce free-text into a valid CSS custom-property name (e.g. "Element Size" -> "--element-size").
-// An already-valid `--name` is left untouched so existing variables keep their casing.
 export function formatShapeVariableName(value: string) {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -108,12 +89,12 @@ export function formatShapeVariableName(value: string) {
     return trimmed;
   }
   const body = trimmed
-    .replace(/^-+/, '') // drop leading dashes (re-added as the -- prefix)
-    .replace(/([a-z0-9])([A-Z])/g, '$1-$2') // camelCase -> kebab-case
+    .replace(/^-+/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-') // spaces & other invalid chars -> hyphen
-    .replace(/-+/g, '-') // collapse repeated hyphens
-    .replace(/^-+|-+$/g, ''); // trim leading/trailing hyphens
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
   return body ? `--${body}` : '';
 }
 

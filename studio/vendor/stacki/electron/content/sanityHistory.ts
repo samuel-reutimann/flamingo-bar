@@ -1,15 +1,7 @@
-// A Sanity document's revision history, and restoring an earlier version, as
-// the Studio's History panel does.
-//
-//   Revisions  the transactions that touched the document or its draft, newest
-//              first, from Sanity's history API, each with when and by whom
-//              (names from the project's member list; an unknown author is
-//              "Someone" rather than a failure).
-//   Restore    the document as it stood after a transaction — its draft then,
-//              else its published version — becomes the draft, with Sanity's
-//              replace-draft action. Nothing is published.
 
 import { assert } from '../../shared/core/assert';
+import type { MessageRef } from '../../shared/core/i18n/messageReference';
+import { described } from '../../shared/properties/i18n/messageRef';
 import { CMS_REMOTE_LIMITS, type RemoteRevision } from '../../shared/properties/cmsRemote';
 import { SANITY_API_VERSION, sanityGet, sanityRequest, type SanityDataset } from './sanityContent';
 
@@ -34,11 +26,15 @@ export async function sanityRevisions(target: SanityDataset, id: string): Promis
   });
   const names = await authorNames(target, [...new Set(transactions.map((entry) => entry.author))]);
   assert(transactions.length <= CMS_REMOTE_LIMITS.revisionsMax, 'History stays within its bound');
-  return transactions.map((entry) => ({
-    id: entry.id,
-    timestamp: entry.timestamp,
-    author: names.get(entry.author) ?? 'Someone',
-  }));
+  return transactions.map((entry) => {
+    const name = names.get(entry.author);
+    return name === undefined ? { id: entry.id, timestamp: entry.timestamp, ...anonymous() } : { id: entry.id, timestamp: entry.timestamp, author: name };
+  });
+}
+
+function anonymous(): { readonly author: string; readonly authorRef: MessageRef } {
+  const someone = described('cmsBackend.sanity.someone');
+  return { author: someone.message, authorRef: someone.messageRef };
 }
 
 export async function sanityRestore(target: SanityDataset, id: string, revision: string): Promise<void> {
@@ -52,7 +48,6 @@ export async function sanityRestore(target: SanityDataset, id: string, revision:
   if (!isObject(shown)) {
     throw new Error('That version can no longer be read.');
   }
-  // The content as it was; Sanity sets the system fields of the new draft itself.
   const attributes = Object.fromEntries(Object.entries(shown).filter(([key]) => !['_rev', '_createdAt', '_updatedAt'].includes(key)));
   assert(typeof Reflect.get(attributes, '_type') === 'string', 'A restored version has a type');
   await sanityRequest(target, `actions/${target.dataset}`, {
@@ -66,9 +61,8 @@ export async function sanityRestore(target: SanityDataset, id: string, revision:
   });
 }
 
-// Display names for user ids, from the project's members; any it cannot read are left out.
 async function authorNames(target: SanityDataset, ids: readonly string[]): Promise<ReadonlyMap<string, string>> {
-  const named = ids.filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id)).slice(0, 50);
+  const named = ids.filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id));
   if (named.length === 0) {
     return new Map();
   }

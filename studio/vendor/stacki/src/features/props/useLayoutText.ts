@@ -45,7 +45,6 @@ export function useLayoutText(props: ElementPropsPanelProps): PageText | undefin
       stop();
     };
   }, [enabled, projectPath, filePath, node.id, title, description]);
-  // Metadata belongs to this layout on this page; late replies cannot cross selections.
   if (!enabled || rendered === undefined) {
     return undefined;
   }

@@ -1,60 +1,100 @@
-// The sections a component prop's settings are made of, shared by the two
-// places a prop is made or edited: the Settings panel's "Property settings"
-// pop-up (NewPropForm.tsx, opened from a field's bind dot) and the Properties
-// panel's property editor (PropertyEditor.tsx). Each host keeps its own chrome
-// — its title, its buttons, its own state — and draws these sections from it,
-// so an option offered in one place is the same control in the other.
-//
-// - Required and Readonly: whether the member is written without `?`, and
-//   with `readonly`.
-// - Code type: the TypeScript written for the prop, behind a disclosure.
-// - Item fields: a List's fields, a name and a kind each.
-// - The default items: the very field an instance of the component edits the
-//   list with (PropField), with its `{}` toggle between the list and its code.
 
-import { ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon } from '../../ui/Icons';
+import { ErrorToast } from '../../ui/ErrorToast';
+import { useRef, type ReactNode } from 'react';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import { ENGLISH_TRANSLATE } from '../../../shared/properties/i18n/englishTranslator';
+import type { MessageKey, Translator } from '../../../shared/properties/i18n/messageRef';
+import {
+  CalendarIcon,
+  DropletIcon,
+  FieldNumberIcon,
+  FieldSwitchIcon,
+  MailIcon,
+  PaperclipIcon,
+  ParagraphIcon,
+  PhoneCallIcon,
+  PlusIcon,
+  TextIcon,
+  TrashIcon,
+} from '../../ui/Icons';
+import { BoldIcon } from '../../ui/richTextIcons';
+import { ElementDivIcon, ElementImageIcon, ElementLinkIcon, ElementListDefaultIcon, ElementSelectIcon, ElementVideoIcon } from '../../ui/ElementIcons';
+import Dropdown, { type DropdownOption } from '../../ui/Dropdown';
+import ExprInput from '../../ui/ExprInput';
 import { assert } from '../../../shared/core/assert';
 import { PROPERTY_LIMITS } from '../../../shared/properties/propertyEditing';
 import {
   fieldNameProblem,
+  fieldsOf,
+  fieldsProblem,
   ITEM_FIELD_KINDS,
-  ITEM_FIELD_TITLES,
-  itemFieldType,
-  LIST_LIMITS,
+  ITEM_FIELD_LIMITS,
+  itemFieldTitle,
   type ItemFieldDeclaration,
   type ItemFieldKind,
-} from '../../editor/listPropType';
+} from '../../editor/itemFields';
 import type { Attr } from '../../../shared/page/pageNode';
 import { arrayItems, arrayText, type Item } from './arrayValue';
-import { blankItemOf, renamedItemField } from './listItemShape';
+import { addedField, fieldAtPath, optionsAtPath, removedFieldAt, renamedFieldAt, retypedFieldAt, type FieldPath, type ListShape } from './itemFieldEdits';
+import { shapeMembersOf } from './listItemShape';
+import ListField from './ListField';
 import PropField from './PropField';
 import type { FieldDefinition } from './propRules';
 import './loopSettings.css';
+import { CodeBraceButton } from '../../ui/CodeBraceButton';
 
-/** The two TypeScript modifiers a prop's member can carry. */
+export type { ListShape };
+
+export type EditPace = 'typing' | 'at-once';
+
 export interface PropertyFlags {
   readonly required: boolean;
   readonly readonly: boolean;
 }
 
-/** Required (no `?`) and Readonly (`readonly`), as two checkboxes. */
 export function PropertyFlagsFields(props: PropertyFlags & { readonly onChange: (flags: PropertyFlags) => void }) {
+  const translate = useTranslate();
   const { required, readonly, onChange } = props;
   return (
-    <div className="property-flags" role="group" aria-label="Property flags">
+    <div className="property-flags" role="group" aria-label={translate('props.sections.flags')}>
       <label>
-        <input type="checkbox" aria-label="Required" checked={required} onChange={(event) => onChange({ required: event.target.checked, readonly })} />
-        Required
-      </label>
-      <label>
-        <input type="checkbox" aria-label="Readonly" checked={readonly} onChange={(event) => onChange({ required, readonly: event.target.checked })} />
-        Readonly
+        <input
+          type="checkbox"
+          aria-label={translate('props.sections.required')}
+          checked={required}
+          onChange={(event) => onChange({ required: event.target.checked, readonly })}
+        />
+        {translate('props.sections.required')}
       </label>
     </div>
   );
 }
 
-/** The TypeScript written for the prop, behind a "Code type" disclosure the host opens and shuts. */
+export function CodeTypeToggle(props: { readonly open: boolean; readonly onToggle: () => void }) {
+  const translate = useTranslate();
+  const action = props.open ? translate('props.sections.useControls') : translate('props.sections.editCodeType');
+  return <CodeBraceButton className="property-code-toggle" label={action} pressed={props.open} onClick={props.onToggle} />;
+}
+
+export function CodeTypeEditor(props: { readonly type: string; readonly placeholder: string; readonly onChange: (type: string) => void }) {
+  const translate = useTranslate();
+  return (
+    <ExprInput
+      ariaLabel={translate('props.sections.codeType')}
+      className="property-code"
+      language="typescript"
+      value={props.type}
+      syncValue={props.type}
+      placeholder={props.placeholder}
+      onChange={(type) => {
+        if (type.length <= PROPERTY_LIMITS.textCharsMax) {
+          props.onChange(type);
+        }
+      }}
+    />
+  );
+}
+
 export function CodeTypeField(props: {
   readonly type: string;
   readonly placeholder: string;
@@ -62,164 +102,233 @@ export function CodeTypeField(props: {
   readonly onToggle: () => void;
   readonly onChange: (type: string) => void;
 }) {
-  const action = props.open ? 'Hide the code type' : 'Show the code type';
+  const translate = useTranslate();
   return (
     <>
-      <button type="button" className="property-code-toggle" aria-expanded={props.open} aria-label={action} title={action} onClick={props.onToggle}>
-        {props.open ? <ChevronDownIcon size={10} /> : <ChevronRightIcon size={10} />}
-        Code type
-      </button>
-      {props.open && (
-        <input
-          aria-label="Code type"
-          className="property-code"
-          value={props.type}
-          placeholder={props.placeholder}
-          maxLength={PROPERTY_LIMITS.textCharsMax}
-          spellCheck={false}
-          onChange={(event) => props.onChange(event.target.value)}
+      <div className="property-code-heading">
+        <span>{translate('props.sections.codeType')}</span>
+        <CodeTypeToggle open={props.open} onToggle={props.onToggle} />
+      </div>
+      {props.open && <CodeTypeEditor type={props.type} placeholder={props.placeholder} onChange={props.onChange} />}
+    </>
+  );
+}
+
+const ITEM_KIND_ICONS: Readonly<Record<ItemFieldKind, ReactNode>> = {
+  text: <TextIcon size={14} />,
+  longText: <ParagraphIcon size={14} />,
+  richText: <BoldIcon size={14} />,
+  number: <FieldNumberIcon size={14} />,
+  switch: <FieldSwitchIcon size={14} />,
+  image: <ElementImageIcon size={14} />,
+  video: <ElementVideoIcon size={14} />,
+  file: <PaperclipIcon size={14} />,
+  link: <ElementLinkIcon size={14} />,
+  email: <MailIcon size={14} />,
+  phone: <PhoneCallIcon size={14} />,
+  color: <DropletIcon size={14} />,
+  date: <CalendarIcon size={14} />,
+  option: <ElementSelectIcon size={14} />,
+  list: <ElementListDefaultIcon size={14} />,
+  group: <ElementDivIcon size={14} />,
+};
+
+const ITEM_KIND_GROUPS: Readonly<Record<ItemFieldKind, MessageKey>> = {
+  text: 'props.itemKinds.group.text',
+  longText: 'props.itemKinds.group.text',
+  richText: 'props.itemKinds.group.text',
+  number: 'props.itemKinds.group.values',
+  switch: 'props.itemKinds.group.values',
+  color: 'props.itemKinds.group.values',
+  date: 'props.itemKinds.group.values',
+  option: 'props.itemKinds.group.values',
+  image: 'props.itemKinds.group.media',
+  video: 'props.itemKinds.group.media',
+  file: 'props.itemKinds.group.media',
+  link: 'props.itemKinds.group.contact',
+  email: 'props.itemKinds.group.contact',
+  phone: 'props.itemKinds.group.contact',
+  list: 'props.itemKinds.group.structure',
+  group: 'props.itemKinds.group.structure',
+};
+
+export function itemKindOptions(kinds: readonly ItemFieldKind[], translate: Translator = ENGLISH_TRANSLATE): readonly DropdownOption<ItemFieldKind>[] {
+  return kinds.map((kind) => ({ value: kind, label: itemFieldTitle(kind, translate), group: translate(ITEM_KIND_GROUPS[kind]), icon: ITEM_KIND_ICONS[kind] }));
+}
+
+export const ITEM_KIND_OPTIONS = itemKindOptions(ITEM_FIELD_KINDS);
+const PLAIN_KINDS = ITEM_FIELD_KINDS.filter((kind) => kind !== 'list' && kind !== 'group');
+export const ITEM_KIND_OPTIONS_PLAIN = itemKindOptions(PLAIN_KINDS);
+
+const ITEM_FIELD_MENU_WIDTH_PX_MIN = 148;
+
+type ShapeChange = (shape: ListShape, pace: EditPace) => void;
+
+export function ItemFieldsEditor(props: ListShape & { readonly onChange: ShapeChange }) {
+  const translate = useTranslate();
+  const { fields, itemsText, onChange } = props;
+  const heldKeys = useRef(new Map<string, string>());
+  const problem = fieldsProblem(fields, 1, translate);
+  return (
+    <div className="new-prop-settings property-item-fields" role="group" aria-label={translate('props.sections.itemFields')}>
+      <div className="loop-bind-title">{translate('props.sections.itemFields')}</div>
+      <ItemFieldRows shape={{ fields, itemsText }} parent={[]} heldKeys={heldKeys.current} onChange={onChange} />
+      <ErrorToast message={problem} />
+    </div>
+  );
+}
+
+interface RowsProps {
+  readonly shape: ListShape;
+  readonly parent: FieldPath;
+  readonly heldKeys: Map<string, string>;
+  readonly onChange: ShapeChange;
+}
+
+function ItemFieldRows({ shape, parent, heldKeys, onChange }: RowsProps) {
+  const translate = useTranslate();
+  assert(parent.length < ITEM_FIELD_LIMITS.depthMax, 'ItemFieldRows: the fields nest within their bound');
+  const owner = parent.length === 0 ? undefined : fieldAtPath(shape.fields, parent);
+  const siblings = owner === undefined ? shape.fields : fieldsOf(owner);
+  return (
+    <>
+      {siblings.map((field, index) => (
+        <ItemFieldRow
+          key={index}
+          field={field}
+          path={[...parent, index]}
+          siblingCount={siblings.length}
+          shape={shape}
+          heldKeys={heldKeys}
+          onChange={onChange}
         />
+      ))}
+      <button
+        type="button"
+        className="loop-bind-button new-prop-add"
+        disabled={siblings.length >= ITEM_FIELD_LIMITS.fieldsPerLevelMax}
+        onClick={() => onChange(addedField(shape, parent), 'at-once')}
+      >
+        <PlusIcon size={11} /> {translate('props.sections.addField')}
+      </button>
+    </>
+  );
+}
+
+function ItemFieldRow(props: Omit<RowsProps, 'parent'> & { readonly field: ItemFieldDeclaration; readonly path: FieldPath; readonly siblingCount: number }) {
+  const translate = useTranslate();
+  const { field, path, siblingCount, shape, heldKeys, onChange } = props;
+  const heldAt = path.join('.');
+  const rename = (name: string): void => {
+    const key = fieldNameProblem(field.name) === undefined ? field.name : (heldKeys.get(heldAt) ?? field.name);
+    if (fieldNameProblem(name) === undefined) {
+      heldKeys.delete(heldAt);
+    } else {
+      heldKeys.set(heldAt, key);
+    }
+    onChange(renamedFieldAt(shape, path, name, key), 'typing');
+  };
+  const remove = (): void => {
+    heldKeys.clear();
+    onChange(removedFieldAt(shape, path), 'at-once');
+  };
+  return (
+    <>
+      <div className="new-prop-list-field">
+        <input
+          className="new-prop-input"
+          aria-label={translate('props.sections.fieldName')}
+          placeholder={translate('props.newProp.form.attributeNameHint')}
+          spellCheck={false}
+          value={field.name}
+          onChange={(event) => rename(event.target.value.replace(/[^\w$]/g, ''))}
+        />
+        <Dropdown
+          ariaLabel={translate('props.sections.fieldType')}
+          value={field.kind}
+          options={itemKindOptions(path.length < ITEM_FIELD_LIMITS.depthMax ? ITEM_FIELD_KINDS : PLAIN_KINDS, translate)}
+          livePreview={false}
+          menuWidthMin={ITEM_FIELD_MENU_WIDTH_PX_MIN}
+          onChange={(kind) => onChange(retypedFieldAt(shape, path, kind), 'at-once')}
+        />
+        <button
+          type="button"
+          className="loop-settings-remove"
+          aria-label={translate('props.sections.removeField')}
+          data-tooltip={translate('ui.remove')}
+          disabled={siblingCount <= 1}
+          onClick={remove}
+        >
+          <TrashIcon size={12} />
+        </button>
+      </div>
+      {field.kind === 'option' && <OptionChoices field={field} onChange={(options) => onChange(optionsAtPath(shape, path, options), 'at-once')} />}
+      {(field.kind === 'list' || field.kind === 'group') && (
+        <div className="property-nested-fields" role="group" aria-label={translate('props.sections.fieldsOf', { name: field.name })}>
+          <div className="property-nested-title">
+            {field.kind === 'list' ? translate('props.sections.eachItemHas', { name: field.name }) : translate('props.sections.groupHas', { name: field.name })}
+          </div>
+          <ItemFieldRows shape={shape} parent={path} heldKeys={heldKeys} onChange={onChange} />
+        </div>
       )}
     </>
   );
 }
 
-/** A list's item fields and its default items, which change together: renaming a field renames it in every item. */
-export interface ListShape {
-  readonly fields: readonly ItemFieldDeclaration[];
-  /** The default items as array code, `[{ title: "One" }]`. */
-  readonly itemsText: string;
-}
-
-/**
- * The fields each item of a list has: a name and a kind per row, + to add one.
- * Renaming a field keeps what the default items hold in it; changing its kind
- * or removing it clears that field in them, since a text cannot be a switch.
- */
-export function ItemFieldsEditor(props: ListShape & { readonly onChange: (shape: ListShape) => void }) {
-  const { fields, itemsText, onChange } = props;
-  const items = (): readonly Item[] => arrayItems(itemsText) ?? [];
-  const rename = (index: number, name: string): void => {
-    const previous = fields[index];
-    assert(previous !== undefined, 'ItemFieldsEditor: the renamed field exists');
-    onChange({
-      fields: fields.map((field, at) => (at === index ? { ...field, name } : field)),
-      itemsText: arrayItems(itemsText) === undefined ? itemsText : arrayText(renamedItemField(items(), previous.name, name)),
-    });
-  };
-  const retype = (index: number, kind: ItemFieldKind): void => {
-    const previous = fields[index];
-    assert(previous !== undefined, 'ItemFieldsEditor: the retyped field exists');
-    const next = { ...previous, kind };
-    onChange({
-      fields: fields.map((field, at) => (at === index ? next : field)),
-      itemsText: arrayItems(itemsText) === undefined ? itemsText : arrayText(items().map((item) => withBlankField(item, next))),
-    });
-  };
-  const remove = (index: number): void => {
-    const removed = fields[index];
-    assert(removed !== undefined, 'ItemFieldsEditor: the removed field exists');
-    onChange({
-      fields: fields.filter((_, at) => at !== index),
-      itemsText:
-        arrayItems(itemsText) === undefined
-          ? itemsText
-          : arrayText(items().map((item) => (item.fields === undefined ? item : { fields: item.fields.filter((field) => field.key !== removed.name) }))),
-    });
-  };
-  const nameProblem = fields.map((field) => fieldNameProblem(field.name)).find((problem) => problem !== undefined);
+function OptionChoices(props: { readonly field: Extract<ItemFieldDeclaration, { kind: 'option' }>; readonly onChange: (options: readonly string[]) => void }) {
+  const translate = useTranslate();
+  const items: readonly Item[] = props.field.options.map((option) => ({ text: option, quote: '"' }));
   return (
-    <div className="new-prop-settings property-item-fields" role="group" aria-label="Item fields">
-      <div className="loop-bind-title">Item fields</div>
-      {fields.map((field, index) => (
-        <div className="new-prop-list-field" key={index}>
-          <input
-            className="new-prop-input"
-            aria-label="Field name"
-            placeholder="name"
-            spellCheck={false}
-            value={field.name}
-            onChange={(event) => rename(index, event.target.value.replace(/[^\w$]/g, ''))}
-          />
-          <select className="new-prop-input" aria-label="Field type" value={field.kind} onChange={(event) => retype(index, itemKindOf(event.target.value))}>
-            {ITEM_FIELD_KINDS.map((kind) => (
-              <option key={kind} value={kind}>
-                {ITEM_FIELD_TITLES[kind]}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="loop-settings-remove"
-            aria-label="Remove field"
-            title="Remove"
-            disabled={fields.length <= 1}
-            onClick={() => remove(index)}
-          >
-            <TrashIcon size={12} />
-          </button>
-        </div>
-      ))}
-      {nameProblem !== undefined && <div className="new-prop-note">{nameProblem}</div>}
-      <button
-        type="button"
-        className="loop-bind-button new-prop-add"
-        disabled={fields.length >= LIST_LIMITS.fieldsMax}
-        onClick={() => onChange({ fields: [...fields, { name: freeFieldName(fields), kind: 'text' }], itemsText })}
-      >
-        <PlusIcon size={11} /> Add field
-      </button>
+    <div className="property-nested-fields property-option-choices" role="group" aria-label={translate('props.sections.optionsOf', { name: props.field.name })}>
+      <div className="property-nested-title">{translate('props.newProp.form.options')}</div>
+      <ListField value={arrayText(items)} itemsMin={2} onChange={(text) => props.onChange(optionWords(text))} />
     </div>
   );
 }
 
-/**
- * A list's default items, in the field an instance edits the list with: the
- * items as rows of their fields, and its `{}` toggle to the same value as code.
- * Code the list cannot show stays in the code view (PropField says why).
- */
+function optionWords(text: string): readonly string[] {
+  return (arrayItems(text) ?? []).map((item) => item.text ?? '');
+}
+
 export function ListDefaultField(props: {
   readonly fields: readonly ItemFieldDeclaration[];
   readonly code: string;
   readonly projectPath: string | undefined;
-  readonly onChange: (code: string) => void;
+  readonly onChange: (code: string, pace: EditPace) => void;
 }) {
-  const field = listDefaultField(props.fields);
-  // Keyed by the shape, so a field's rows are redrawn when the fields above change.
-  const shapeKey = props.fields.map((entry) => `${entry.name}:${entry.kind}`).join(',');
+  const translate = useTranslate();
+  const field = listDefaultField(props.fields, translate);
+  const shapeKey = JSON.stringify(props.fields);
   return (
-    <div className="property-default property-list-default" role="group" aria-label="Default items">
+    <div className="property-default property-list-default" role="group" aria-label={translate('props.sections.defaultItems')}>
       <PropField
         key={shapeKey}
         nodeKey="default-items"
         field={field}
         value={defaultAttr(props.code)}
         assetContext={props.projectPath === undefined ? undefined : { projectPath: props.projectPath }}
-        onChange={(next) => props.onChange(defaultCodeOf(next))}
+        onChange={(next, immediate) => props.onChange(defaultCodeOf(next), immediate === true ? 'at-once' : 'typing')}
       />
     </div>
   );
 }
 
-/** The instance field a list default is edited in: a list of items of these fields, never required. */
-export function listDefaultField(fields: readonly ItemFieldDeclaration[]): FieldDefinition {
-  assert(fields.length <= LIST_LIMITS.fieldsMax, 'listDefaultField: the fields are bounded');
+export function listDefaultField(fields: readonly ItemFieldDeclaration[], translate: Translator = ENGLISH_TRANSLATE): FieldDefinition {
+  assert(fields.length <= ITEM_FIELD_LIMITS.fieldsPerLevelMax, 'listDefaultField: the fields are bounded');
   return {
-    name: 'Default items',
+    name: translate('props.sections.defaultItems'),
     type: 'code',
     optional: true,
-    shape: fields.map((entry) => ({ name: entry.name, type: itemFieldType(entry.kind) })),
+    shape: shapeMembersOf(fields),
     shapeIsList: true,
   };
 }
 
-/** A default's code as the value an instance field holds: none for no default, else the code. */
 export function defaultAttr(code: string): Attr | undefined {
   const text = code.trim();
   return text === '' ? undefined : { type: 'expr', value: text };
 }
 
-/** The code an instance field's value is written as, for a default: '' for none. */
 export function defaultCodeOf(value: Attr | undefined): string {
   if (value === undefined) {
     return '';
@@ -232,7 +341,6 @@ export function defaultCodeOf(value: Attr | undefined): string {
     case 'bare':
       return 'true';
     case 'spread':
-      // A list field writes items or code, never `{...rest}`.
       assert(false, 'defaultCodeOf: a default is not a spread');
       return '';
     default: {
@@ -240,32 +348,4 @@ export function defaultCodeOf(value: Attr | undefined): string {
       return exhaustive;
     }
   }
-}
-
-// The item with `field` set back to blank in its new kind.
-function withBlankField(item: Item, field: ItemFieldDeclaration): Item {
-  if (item.fields === undefined) {
-    return item;
-  }
-  const blank = blankItemOf([field], '"').fields?.[0];
-  assert(blank !== undefined, 'withBlankField: a blank item has the field');
-  return { fields: item.fields.map((own) => (own.key === field.name ? blank : own)) };
-}
-
-function itemKindOf(value: string): ItemFieldKind {
-  const kind = ITEM_FIELD_KINDS.find((candidate) => candidate === value);
-  assert(kind !== undefined, 'ItemFieldsEditor: the type menu offers only field kinds');
-  return kind;
-}
-
-// `field`, then `field2`: a name no other field has.
-function freeFieldName(fields: readonly ItemFieldDeclaration[]): string {
-  for (let suffix = 1; suffix <= LIST_LIMITS.fieldsMax + 1; suffix++) {
-    const name = suffix === 1 ? 'field' : `field${suffix}`;
-    if (!fields.some((field) => field.name === name)) {
-      return name;
-    }
-  }
-  assert(false, 'freeFieldName: a free name is found within the field bound');
-  return 'field';
 }

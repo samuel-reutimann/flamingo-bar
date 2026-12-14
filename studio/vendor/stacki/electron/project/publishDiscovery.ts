@@ -5,41 +5,66 @@ import {
   parsePublishDiscovery,
   discoveryList,
   discoveryIdentifier,
+  connectionFailureMessage,
+  type ConnectionFailure,
+  type ConnectionProblem,
+  type DiscoveryProvider,
+  type PublishAccount,
   type DiscoveryRequest,
   type PublishDiscovery,
   type PublishProject,
 } from '../../shared/properties/publishDiscovery';
-import { discoveryCommand } from './publishDiscoveryCommand';
+import { discoveryCommand, DiscoveryCommandError } from './publishDiscoveryCommand';
 import { cloudflareAccounts, cloudflareProjects, cloudflareWorkers } from './publishDiscoveryCloudflare';
 import { vercelAccounts, vercelProjects } from './publishDiscoveryVercel';
+import { netlifyAccounts, netlifyProjects } from './publishNetlify';
 import { linkedPublishProject } from './publishLinkedProject';
 
-/** This boundary returns sanitized failures, never CLI output that could contain credentials. */
 export async function discoverPublishing(root: string, input: DiscoveryRequest): Promise<PublishDiscovery> {
   const request = parseDiscoveryRequest(input);
   try {
     return parsePublishDiscovery(await discoverProvider(root, request));
-  } catch {
-    const tool = {
-      cloudflare: 'wrangler',
-      'cloudflare-workers': 'wrangler',
-      linked: 'hosting CLI',
-      vercel: 'vercel',
-      github: 'gh auth',
-    }[request.provider];
-    return {
-      kind: 'failed',
-      message:
-        `Could not discover ${request.provider} projects or accounts. ` +
-        `Install the latest CLI, run ${tool} login on this machine, then retry. ` +
-        'Check your connection and account permissions, or use manual configuration.',
-    };
+  } catch (error: unknown) {
+    return { kind: 'failed', ...connectionProblem(request.provider, failureReason(error)) };
+  }
+}
+
+const PROVIDER_LABELS: Readonly<Record<DiscoveryProvider, string>> = {
+  cloudflare: 'Cloudflare',
+  'cloudflare-workers': 'Cloudflare',
+  linked: 'hosting',
+  vercel: 'Vercel',
+  github: 'GitHub',
+  netlify: 'Netlify',
+};
+
+export function connectionProblem(provider: DiscoveryProvider, reason: ConnectionFailure): ConnectionProblem {
+  return { reason, message: connectionFailureMessage(PROVIDER_LABELS[provider], reason) };
+}
+
+function failureReason(error: unknown): ConnectionFailure {
+  return error instanceof DiscoveryCommandError ? error.reason : 'unknown';
+}
+
+function blocksPublishing(reason: ConnectionFailure): boolean {
+  switch (reason) {
+    case 'missing-cli':
+    case 'signed-out':
+    case 'expired':
+      return true;
+    case 'network':
+    case 'unknown':
+      return false;
+    default: {
+      const exhaustive: never = reason;
+      return exhaustive;
+    }
   }
 }
 
 async function discoverProvider(root: string, request: DiscoveryRequest): Promise<PublishDiscovery> {
   if (request.provider === 'linked') {
-    const results = await Promise.allSettled((['linked', 'vercel'] as const).map((provider) => linkedPublishProject(root, provider)));
+    const results = await Promise.allSettled((['linked', 'vercel', 'netlify'] as const).map((provider) => linkedPublishProject(root, provider)));
     return {
       kind: 'ready',
       accounts: [],
@@ -62,55 +87,82 @@ async function discoverProvider(root: string, request: DiscoveryRequest): Promis
     return { kind: 'ready', accounts, projects: [] };
   }
   if (request.account) {
-    const projects =
-      request.provider === 'cloudflare'
-        ? await cloudflareProjects(root, request.account)
-        : request.provider === 'cloudflare-workers'
-          ? await cloudflareWorkers(root, request.account)
-          : await vercelProjects(root, request.account);
+    const lists = hostingLists(request.provider);
+    const projects = await lists.projects(root, request.account);
     return { kind: 'ready', accounts: [], projects };
   }
   return discoverHosting(root, request.provider);
 }
 
-async function discoverHosting(root: string, provider: 'cloudflare' | 'cloudflare-workers' | 'vercel'): Promise<PublishDiscovery> {
-  const [linked, connected] = await Promise.allSettled([
-    linkedPublishProject(root, provider),
-    provider === 'vercel' ? vercelAccounts(root) : cloudflareAccounts(root),
-  ]);
+type HostingProvider = 'cloudflare' | 'cloudflare-workers' | 'vercel' | 'netlify';
+interface HostingLists {
+  readonly accounts: (root: string) => Promise<readonly PublishAccount[]>;
+  readonly reads: readonly ((root: string, account: string) => Promise<readonly PublishProject[]>)[];
+  readonly projects: (root: string, account: string) => Promise<readonly PublishProject[]>;
+}
+
+function hostingLists(provider: HostingProvider): HostingLists {
+  switch (provider) {
+    case 'cloudflare':
+      return { accounts: cloudflareAccounts, reads: [cloudflareProjects, cloudflareWorkers], projects: cloudflareProjects };
+    case 'cloudflare-workers':
+      return { accounts: cloudflareAccounts, reads: [cloudflareWorkers], projects: cloudflareWorkers };
+    case 'vercel':
+      return { accounts: vercelAccounts, reads: [vercelProjects], projects: vercelProjects };
+    case 'netlify':
+      return { accounts: netlifyAccounts, reads: [netlifyProjects], projects: netlifyProjects };
+    default: {
+      const exhaustive: never = provider;
+      return exhaustive;
+    }
+  }
+}
+
+async function discoverHosting(root: string, provider: HostingProvider): Promise<PublishDiscovery> {
+  const lists = hostingLists(provider);
+  const [linked, connected] = await Promise.allSettled([linkedPublishProject(root, provider), lists.accounts(root)]);
   const linkedProjects = linked.status === 'fulfilled' ? linked.value : [];
   if (connected.status === 'rejected' && linkedProjects.length === 0) {
-    throw new Error('No accessible provider connection.');
+    throw connected.reason instanceof DiscoveryCommandError ? connected.reason : new Error('No accessible provider connection.');
   }
   const accounts = connected.status === 'fulfilled' ? connected.value : [];
   if (accounts.length > 20) {
     throw new Error('Discovery supports at most twenty accounts per provider.');
   }
-  const requests = accounts.flatMap((account) => {
-    switch (provider) {
-      case 'cloudflare':
-        return [cloudflareProjects(root, account.id), cloudflareWorkers(root, account.id)];
-      case 'cloudflare-workers':
-        return [cloudflareWorkers(root, account.id)];
-      case 'vercel':
-        return [vercelProjects(root, account.id)];
-    }
-  });
+  const requests = accounts.flatMap((account) => lists.reads.map((read) => read(root, account.id)));
   const results = await Promise.allSettled(requests);
   const projects = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
   discoveryList(projects);
   const unique = new Map(projects.map((project) => [discoveryProjectKey(project), project]));
   for (const project of linkedProjects) {
-    unique.set(discoveryProjectKey(project), project);
+    const key = discoveryProjectKey(project);
+    const listed = unique.get(key);
+    if (listed?.account === undefined) {
+      unique.set(key, project);
+    }
   }
   return {
     kind: 'ready',
     accounts,
     projects: [...unique.values()],
-    ...(connected.status === 'rejected' || results.some((result) => result.status === 'rejected')
-      ? { notice: 'Some accounts could not be loaded. Refresh to retry.' }
-      : {}),
+    ...discoveryNotice(provider, connected.status === 'rejected' ? failureReason(connected.reason) : undefined, results),
   };
+}
+
+function discoveryNotice(
+  provider: DiscoveryProvider,
+  connection: ConnectionFailure | undefined,
+  results: readonly PromiseSettledResult<unknown>[],
+): { readonly notice?: ConnectionProblem } {
+  if (connection !== undefined) {
+    if (blocksPublishing(connection)) {
+      return { notice: connectionProblem(provider, connection) };
+    }
+  }
+  if (connection !== undefined || results.some((result) => result.status === 'rejected')) {
+    return { notice: connectionProblem(provider, connection ?? 'unknown') };
+  }
+  return {};
 }
 
 function discoveryProjectKey(project: PublishProject): string {
@@ -123,5 +175,7 @@ function discoveryProjectKey(project: PublishProject): string {
       return `${hosting.provider}/${hosting.accountId}/${hosting.project}`;
     case 'vercel':
       return `vercel/${hosting.organizationId}/${hosting.projectId}`;
+    case 'netlify':
+      return `netlify/${hosting.siteId}`;
   }
 }

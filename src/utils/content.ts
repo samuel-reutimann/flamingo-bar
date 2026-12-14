@@ -72,7 +72,7 @@ export async function getDrinkGroups(category: DrinkCategory) {
  * Ohne Bild fällt eines heraus: die Karte ist `cover`, und `Card.astro` hängt
  * sowohl das Foto als auch den Verlauf darüber an `image` — ein angehakter
  * Drink ohne Foto ergäbe eine leere Fläche. Der Haken allein genügt also
- * nicht, und genau das sagt der Hilfetext in Keystatic auch.
+ * nicht.
  *
  * Sortiert wie in der Karte: `order`, dann Name.
  */
@@ -126,7 +126,7 @@ export async function bottleFromCHF() {
 
 /**
  * Überschrift und Einleitung eines Abschnitts. Gesucht wird über das Feld
- * `section`, nicht über den Dateinamen — den bildet Keystatic aus der
+ * `section`, nicht über den Dateinamen — der entsteht beim Anlegen aus der
  * Überschrift, eine Umbenennung würde den Text sonst still verlieren.
  */
 export async function getMenuSection(section: MenuSection) {
@@ -161,8 +161,8 @@ export async function getHours(): Promise<DayHours[]> {
  * Die Kacheln der Galerie, nach `order` und dann Beschriftung.
  *
  * `eager` gehoert nicht ins Schema, sondern hierher: die ersten vier Kacheln
- * stehen ueber der Falz und laden sofort, der Rest lazy. Als Feld in
- * Keystatic waere es ein Haken, den irgendwann jede Kachel traegt — und dann
+ * stehen ueber der Falz und laden sofort, der Rest lazy. Als Feld im
+ * CMS waere es ein Haken, den irgendwann jede Kachel traegt — und dann
  * laedt die Seite elf grosse Fotos auf einmal.
  */
 const EAGER_TILES = 4;

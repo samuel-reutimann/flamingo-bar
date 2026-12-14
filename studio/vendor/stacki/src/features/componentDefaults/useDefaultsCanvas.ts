@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
 import { createDefaultsCanvas, removeDefaultsCanvas } from '../../ipc/projectMetadataBridge';
 import { CANVAS_DIRECTORY, type DefaultsCanvasSession } from '../../../shared/properties/defaultsCanvas';
-import { parseComponentDefaults, resolveComponentRecipe } from '../../../shared/properties/componentDefaults';
-import { recipeFromCanvas, type CanvasModel } from './defaultsCanvasModel';
+import { parseComponentDefaults, resolveComponentRecipe, type ComponentDefaults } from '../../../shared/properties/componentDefaults';
+import { isAssetSpecifier } from '../../../shared/properties/componentDefaultValues';
+import { recipeFromCanvas, UnsupportedChildError, UnsupportedDefaultError, type CanvasModel } from './defaultsCanvasModel';
+import { reportActionToast } from '../../ui/errorNotices';
 import type { DefaultsHost } from './defaultsHost';
 import { prepareDefaultsCanvas, type DefaultsContext } from './defaultsCanvasContext';
 
@@ -25,10 +29,12 @@ export interface CanvasHost {
   readonly defaults: DefaultsHost;
   readonly open: (session: DefaultsCanvasSession) => Promise<void>;
   readonly read: (session: DefaultsCanvasSession) => Promise<CanvasModel>;
+  readonly resolveImport: (session: DefaultsCanvasSession, specifier: string) => Promise<string | undefined>;
   readonly leave: () => Promise<void>;
 }
 
 export function useDefaultsCanvas(host: CanvasHost) {
+  const translate = useTranslate();
   const [state, setState] = useState<CanvasState>({ kind: 'idle' });
   const active = useRef<DefaultsCanvasSession>();
   const operation = useRef(false);
@@ -52,8 +58,12 @@ export function useDefaultsCanvas(host: CanvasHost) {
     const snapshot = await host.defaults.load();
     const prepared = prepareDefaultsCanvas(CANVAS_DIRECTORY + crypto.randomUUID() + '.astro', snapshot, context);
     await startCanvas(host, control, prepared.session, prepared.source);
+    const [gone] = snapshot.missingAssets ?? [];
+    if (gone !== undefined) {
+      reportActionToast(translate('componentProps.defaults.missingAsset', { file: gone }), 'warning', []);
+    }
   };
-  const run = (kind: CanvasAction) => runCanvas(host, control, kind);
+  const run = (kind: CanvasAction) => runCanvas(host, control, kind, translate);
   return { state, start, run, isOpen: host.isOpen };
 }
 
@@ -80,7 +90,7 @@ async function startCanvas(host: CanvasHost, control: CanvasControl, session: De
   }
 }
 
-async function runCanvas(host: CanvasHost, control: CanvasControl, kind: CanvasAction) {
+async function runCanvas(host: CanvasHost, control: CanvasControl, kind: CanvasAction, translate: Translator) {
   const session = control.active.current;
   if (!session || control.operation.current) {
     return;
@@ -100,7 +110,7 @@ async function runCanvas(host: CanvasHost, control: CanvasControl, kind: CanvasA
       control.setState({
         kind: 'editing',
         session: next,
-        message: 'Defaults saved to this project.',
+        message: translate('componentProps.defaults.saved'),
       });
     } else {
       await host.leave();
@@ -112,18 +122,32 @@ async function runCanvas(host: CanvasHost, control: CanvasControl, kind: CanvasA
     control.setState({
       kind: 'editing',
       session: control.active.current ?? session,
-      message: error instanceof Error ? error.message : 'Could not save component defaults.',
+      message: saveFailure(error, translate),
     });
   } finally {
     operation.current = false;
   }
 }
 
+function saveFailure(error: unknown, translate: Translator): string {
+  if (error instanceof UnsupportedDefaultError) {
+    return translate('componentProps.defaults.unsupportedValue', { prop: error.prop, tag: error.tag });
+  }
+  if (error instanceof UnsupportedChildError) {
+    return translate('componentProps.defaults.unsupportedChild', { child: error.child });
+  }
+  return error instanceof Error ? error.message : translate('componentProps.defaults.saveFailed');
+}
+
 async function saveCanvas(host: CanvasHost, session: DefaultsCanvasSession): Promise<DefaultsCanvasSession> {
-  const recipe = recipeFromCanvas(await host.read(session), session);
+  const model = await host.read(session);
+  const media = model.imports.filter((entry) => isAssetSpecifier(entry.path));
+  const resolved = await Promise.all(media.map(async (entry) => [entry.path, await host.resolveImport(session, entry.path)] as const));
+  const files = new Map(resolved.flatMap(([specifier, file]) => (file === undefined ? [] : [[specifier, file] as const])));
+  const recipe = recipeFromCanvas(model, session, files);
   const config = parseComponentDefaults({
     version: 1,
-    components: { ...session.snapshot.config.components, [session.component]: recipe },
+    components: { ...session.snapshot.config.components, [session.component]: { ...editingOf(session.snapshot.config, session.component), ...recipe } },
   });
   const result = resolveComponentRecipe(session.component, config, session.snapshot.catalog);
   if (!result.ok) {
@@ -131,4 +155,9 @@ async function saveCanvas(host: CanvasHost, session: DefaultsCanvasSession): Pro
   }
   const snapshot = await host.defaults.save({ ...session.snapshot, config });
   return { ...session, snapshot };
+}
+
+function editingOf(config: ComponentDefaults, file: string) {
+  const editing = config.components[file]?.editing;
+  return editing === undefined ? {} : { editing };
 }

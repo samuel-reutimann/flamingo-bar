@@ -1,9 +1,9 @@
-// Verify an alias against its first existing target before emitting it. Merely
-// having @/* in tsconfig does not prove it resolves to this component.
 import fs from 'node:fs';
+import { assert } from '../../shared/core/assert';
 import path from 'node:path';
 import { aliasMap } from '../content/cmsRefs';
 import { packageComponentImport } from '../lib/componentSources';
+import { isPathDescendant } from '../lib/platform';
 
 export function componentSpecifier(root: string, file: string): string | undefined {
   const installed = packageComponentImport(root, file);
@@ -32,4 +32,27 @@ export function componentSpecifier(root: string, file: string): string | undefin
     }
   }
   return undefined;
+}
+
+export function componentImportPaths(input: { readonly pagePath: string; readonly targetPath: string; readonly projectPath?: string | undefined }): {
+  readonly relative: string;
+  readonly srcRelative: string | undefined;
+} {
+  const { pagePath, targetPath, projectPath } = input;
+  const preferred = projectPath ? componentSpecifier(projectPath, targetPath) : undefined;
+  if (preferred !== undefined) {
+    return { relative: preferred, srcRelative: undefined };
+  }
+  const rel = path.relative(path.dirname(pagePath), targetPath).split(path.sep).join('/');
+  const relative = rel.startsWith('.') ? rel : './' + rel;
+  let sourceRelative: string | undefined = undefined;
+  if (projectPath) {
+    const sourceDirectory = path.join(projectPath, 'src');
+    if (isPathDescendant(sourceDirectory, targetPath)) {
+      sourceRelative = path.relative(sourceDirectory, targetPath).split(path.sep).join('/');
+    }
+  }
+  assert(relative.startsWith('.'), 'componentImportPaths: a relative import starts with a dot');
+  assert(!relative.includes('\\'), 'componentImportPaths: an import uses forward slashes');
+  return { relative, srcRelative: sourceRelative };
 }

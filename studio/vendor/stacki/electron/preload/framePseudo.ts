@@ -1,28 +1,13 @@
-// The box a node's ::before or ::after draws, for its outline.
-//
-// A pseudo-element is not in the DOM, so nothing measures it: no
-// getBoundingClientRect, no Range. So a stand-in is measured instead: a span
-// given every computed property of the pseudo-element (and its text, when
-// `content` is plain strings), put where the browser puts it (first child for
-// ::before, last for ::after). While the stand-in is there, a `:has()` rule
-// hides the real pseudo-element, so an in-flow one does not push the
-// stand-in aside: the stand-in takes exactly its place. It is added, measured
-// and removed in one go, and carries the probe attribute, so the page's own
-// mutation watch reads it as the canvas's own write (frameReports
-// mutationKind) and starts no new measurement.
 
 import { assert } from '../../shared/core/assert';
 import { type PseudoLayer } from '../../shared/page/pseudoPath';
 import { PROBE_ATTR, isElement, type Box, type Rect } from './frameBasics';
 import { elementsWithPath, runsOf, toRect } from './frameRegions';
 
-/** A node has at most this many places measured for its pseudo-element outline. */
 const PSEUDO_PLACES_MAX = 64;
-/** At most this many computed properties are copied to a stand-in. */
 const PSEUDO_PROPERTIES_MAX = 1024;
 const SHEET_ID = 'avb-pseudo-measure';
 
-/** One box per place the node renders its `pseudo`, where it draws one. */
 export function rectsForPseudo(nodePath: string, pseudo: PseudoLayer): Rect[] {
   const out: Rect[] = [];
   for (const element of placesOf(nodePath)) {
@@ -37,7 +22,6 @@ export function rectsForPseudo(nodePath: string, pseudo: PseudoLayer): Rect[] {
   return out;
 }
 
-// The element of each place the node renders, first element of each run.
 function placesOf(nodePath: string): Element[] {
   const elements: Element[] = [];
   for (const run of runsOf(nodePath) ?? []) {
@@ -49,7 +33,6 @@ function placesOf(nodePath: string): Element[] {
   return elements.length > 0 ? elements : elementsWithPath(nodePath);
 }
 
-/** The box `host`'s `pseudo` draws, in viewport pixels, or undefined where it draws none. */
 export function measurePseudo(host: Element, pseudo: PseudoLayer): Box | undefined {
   const style = window.getComputedStyle(host, `::${pseudo}`);
   if (!drawn(style)) {
@@ -79,7 +62,6 @@ export function measurePseudo(host: Element, pseudo: PseudoLayer): Box | undefin
   return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
 }
 
-// Whether a pseudo-element is drawn: `content` other than none/normal, and displayed.
 function drawn(style: CSSStyleDeclaration): boolean {
   if (style.display === 'none') {
     return false;
@@ -87,15 +69,11 @@ function drawn(style: CSSStyleDeclaration): boolean {
   return style.content !== 'none' && style.content !== 'normal' && style.content !== '';
 }
 
-// The text of a `content` made of quoted strings (`"" `, `"→"`, `"a" "b"`);
-// empty for anything else (counter(), attr(), url()), whose box the copied
-// width and height still give.
 function contentText(content: string): string {
   const parts = content.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g) ?? [];
   return parts.map((part) => part.slice(1, -1).replace(/\\(.)/g, '$1')).join('');
 }
 
-// The rule that hides the real pseudo-element while its stand-in is measured.
 function ensureSheet(): void {
   if (document.getElementById(SHEET_ID) !== null) {
     return;

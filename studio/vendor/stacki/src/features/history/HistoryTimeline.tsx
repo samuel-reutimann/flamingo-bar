@@ -1,24 +1,27 @@
+import { useFormat, useTranslate } from '../../lib/i18n/useTranslate';
 import { PanelReadStatus } from '../../ui/PanelReadStatus';
 import { ErrorToast } from '../../ui/ErrorToast';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { assert } from '../../../shared/core/assert';
+import type { MessageRef } from '../../../shared/core/i18n/messageReference';
+import { translateReference } from '../../lib/i18n/translateErrorText';
 import type { HistoryCommit, HistoryCommitFile } from './historyBridge';
 import { readHistoryLog } from './historyBridge';
 import { commitAuthor, relativeTime } from './historyModel';
 import { BranchIcon, PreviewIcon } from '../../ui/Icons';
 import HistoryCommitFiles from './HistoryCommitFiles';
+import CommitAvatar from './CommitAvatar';
+import { useCommitAvatars } from './commitAvatars';
 import { createCoalescedRun } from '../../lib/coalescedRun';
 import { onWindowReturn } from '../../lib/windowReturn';
 import MoreMenu from '../../ui/MoreMenu';
+import Dropdown from '../../ui/Dropdown';
 import Tooltip from '../../ui/Tooltip';
 import HistoryGraphLane, { HISTORY_ROW_HEIGHT, historyGraphWidth } from './HistoryGraphLane';
-import { buildHistoryGraph, HISTORY_COMMITS_MAX } from './historyGraph';
+import { buildHistoryGraph } from './historyGraph';
 import type { HistoryGraphRow } from './historyGraph';
 import { gitBranchColors, gitBranchColor, gitRefColor } from '../../lib/gitBranchColors';
-import { createPanelCache } from '../../lib/usePanelData';
-import type { HistoryLog } from './historyBridge';
-
-const timelineCache = createPanelCache<HistoryLog>();
+import { timelineCache, timelineKey } from './timelineCache';
 
 function initialTimeline(key: string): TimelineState {
   const cached = timelineCache.get(key);
@@ -37,6 +40,7 @@ type TimelineState =
       readonly commits: readonly HistoryCommit[];
       readonly atEnd: boolean;
       readonly message: string;
+      readonly messageRef?: MessageRef | undefined;
     };
 
 interface HistoryTimelineProps {
@@ -54,6 +58,7 @@ interface HistoryTimelineProps {
 }
 
 export default function HistoryTimeline(props: HistoryTimelineProps) {
+  const translate = useTranslate();
   const [scope, setScope] = useState<'all' | 'current'>('all');
   const reference = scope === 'current' ? 'HEAD' : undefined;
   const timeline = useTimeline(props, reference);
@@ -68,16 +73,15 @@ export default function HistoryTimeline(props: HistoryTimelineProps) {
   );
   const graph = useMemo(() => buildHistoryGraph(timeline.state.commits, props.trunk ?? 'main', colors), [timeline.state.commits, props.trunk, colors]);
   const [expanded, setExpanded] = useState<string | undefined>(undefined);
+  const avatars = useCommitAvatars(props.projectPath, timeline.state.commits);
   useEffect(() => {
     setExpanded((hash) => (hash && timeline.state.commits.some((commit) => commit.hash === hash) ? hash : undefined));
   }, [timeline.state.commits]);
   return (
     <>
       <HistoryScope scope={scope} branch={props.branch} setScope={setScope} />
-      {timeline.state.kind === 'error' && <ErrorToast message={timeline.state.message} />}
-      {timeline.state.kind === 'ready' && timeline.state.commits.length === 0 && (
-        <p className="history-empty">Nothing saved yet. Once you save your first version it shows up here, and you can come back to it whenever you like.</p>
-      )}
+      {timeline.state.kind === 'error' && <ErrorToast message={translateReference(timeline.state.message, timeline.state.messageRef, translate)} />}
+      {timeline.state.kind === 'ready' && timeline.state.commits.length === 0 && <p className="history-empty">{translate('history.timeline.empty')}</p>}
       {graph.rows.map((row) => (
         <CommitRow
           key={row.commit.hash}
@@ -85,16 +89,19 @@ export default function HistoryTimeline(props: HistoryTimelineProps) {
           row={row}
           colors={colors}
           width={graph.width}
+          avatar={avatars.get(row.commit.hash)}
           expanded={expanded === row.commit.hash}
           previewing={props.previewRef === row.commit.hash}
           toggle={() => setExpanded(expanded === row.commit.hash ? undefined : row.commit.hash)}
           {...props}
         />
       ))}
-      {timeline.state.kind === 'loading' && <PanelReadStatus state={timeline.state} label="Git history" layout="history" retry={async () => {}} />}
+      {timeline.state.kind === 'loading' && (
+        <PanelReadStatus state={timeline.state} label={translate('history.timeline.label')} layout="history" retry={async () => {}} />
+      )}
       {!timeline.state.atEnd && timeline.state.kind !== 'loading' && (
         <button className="history-more" onClick={timeline.loadOlder}>
-          Show older
+          {translate('history.timeline.showOlder')}
         </button>
       )}
     </>
@@ -110,20 +117,31 @@ function HistoryScope({
   readonly branch: string | undefined;
   readonly setScope: (scope: 'all' | 'current') => void;
 }) {
+  const translate = useTranslate();
   return (
     <div className="history-graph-toolbar">
-      <label className="history-graph-filter">
-        <span>Filter commits</span>
-        <select aria-label="Filter commits by branch" value={scope} onChange={(event) => setScope(parseHistoryScope(event.target.value))}>
-          <option value="all">All branches</option>
-          <option value="current">Current branch ({branch ?? 'HEAD'})</option>
-        </select>
-      </label>
+      {}
+      <div className="history-graph-filter" data-tooltip={scope === 'current' ? translate('history.scope.showing', { branch: branch ?? 'HEAD' }) : undefined}>
+        <span>{translate('history.scope.label')}</span>
+        {}
+        <Dropdown<HistoryScopeName>
+          ariaLabel={translate('history.scope.ariaLabel')}
+          value={scope}
+          options={[
+            { value: 'all', label: translate('history.scope.all') },
+            { value: 'current', label: translate('history.scope.current') },
+          ]}
+          livePreview={false}
+          onChange={(value) => setScope(parseHistoryScope(value))}
+        />
+      </div>
     </div>
   );
 }
 
-function parseHistoryScope(value: string): 'all' | 'current' {
+type HistoryScopeName = 'all' | 'current';
+
+function parseHistoryScope(value: string): HistoryScopeName {
   if (value === 'all') {
     return value;
   }
@@ -132,7 +150,7 @@ function parseHistoryScope(value: string): 'all' | 'current' {
 }
 
 function useTimeline({ projectPath, branch, head }: HistoryTimelineProps, reference: string | undefined) {
-  const key = JSON.stringify([projectPath, branch, head, reference]);
+  const key = timelineKey(projectPath, branch, head, reference);
   const [state, setState] = useState<TimelineState>(() => initialTimeline(key));
   const requestRef = useRef(0);
   useEffect(() => {
@@ -152,9 +170,8 @@ function useTimeline({ projectPath, branch, head }: HistoryTimelineProps, refere
       }
       setState((previous) => {
         if (!result.ok) {
-          return { ...previous, kind: 'error', message: result.error };
+          return { ...previous, kind: 'error', message: result.error, messageRef: result.errorRef };
         }
-        // Keep expanded rows and older pages when the newest commits have not changed.
         const prefix = previous.commits.slice(0, result.value.commits.length);
         if (
           previous.kind === 'ready' &&
@@ -172,7 +189,6 @@ function useTimeline({ projectPath, branch, head }: HistoryTimelineProps, refere
       }
     };
     void reader.request();
-    // Git refs can move without a source-file event, including commits on other branches.
     const timer = window.setInterval(refresh, 15_000);
     const offReturn = onWindowReturn(refresh);
     return () => {
@@ -183,7 +199,7 @@ function useTimeline({ projectPath, branch, head }: HistoryTimelineProps, refere
     };
   }, [branch, head, projectPath, reference, key]);
   const loadOlder = useCallback(() => {
-    if (state.kind === 'loading' || state.commits.length >= HISTORY_COMMITS_MAX) {
+    if (state.kind === 'loading') {
       return;
     }
     void appendHistory({ projectPath, reference }, state, requestRef, setState);
@@ -204,26 +220,22 @@ async function appendHistory(
     return;
   }
   if (!result.ok) {
-    setState({ kind: 'error', commits: previous.commits, atEnd: false, message: result.error });
+    setState({ kind: 'error', commits: previous.commits, atEnd: false, message: result.error, messageRef: result.errorRef });
     return;
   }
   const commits = mergeCommits(previous.commits, result.value.commits);
   setState({
     kind: 'ready',
     commits,
-    atEnd: result.value.atEnd || commits.length >= HISTORY_COMMITS_MAX,
+    atEnd: result.value.atEnd,
   });
 }
 
 function mergeCommits(previous: readonly HistoryCommit[], incoming: readonly HistoryCommit[]): readonly HistoryCommit[] {
   const commits = new Map(previous.map((commit) => [commit.hash, commit]));
   for (const commit of incoming) {
-    if (commits.size >= HISTORY_COMMITS_MAX) {
-      break;
-    }
     commits.set(commit.hash, commit);
   }
-  assert(commits.size <= HISTORY_COMMITS_MAX, 'History timeline: commit limit exceeded');
   return [...commits.values()];
 }
 
@@ -231,6 +243,7 @@ interface CommitRowProps extends HistoryTimelineProps {
   readonly colors: ReadonlyMap<string, number>;
   readonly commit: HistoryCommit;
   readonly row: HistoryGraphRow;
+  readonly avatar: string | undefined;
   readonly width: number;
   readonly expanded: boolean;
   readonly previewing: boolean;
@@ -239,6 +252,8 @@ interface CommitRowProps extends HistoryTimelineProps {
 
 function CommitRow(props: CommitRowProps) {
   const { commit } = props;
+  const translate = useTranslate();
+  const format = useFormat();
   return (
     <div
       className={`history-commit ${props.expanded ? 'open' : ''} ${props.previewing ? 'previewing' : ''}`}
@@ -252,9 +267,14 @@ function CommitRow(props: CommitRowProps) {
             <Tooltip className="history-subject" text={commit.subject} />
           </span>
           <span className="history-meta">
-            {commitAuthor(commit, props.userEmail)} · {relativeTime(commit.when)} ·{' '}
-            <span className="history-row-hash" title={commit.hash}>
-              {commit.shortHash}
+            {}
+            <CommitAvatar name={commit.author} email={commit.email} url={props.avatar} />
+            {}
+            <span className="history-meta-text">
+              {commitAuthor(commit, props.userEmail, translate)} · {relativeTime(commit.when, Date.now(), { translate, format })} ·{' '}
+              <span className="history-row-hash" data-tooltip={commit.hash}>
+                {commit.shortHash}
+              </span>
             </span>
           </span>
         </span>
@@ -283,7 +303,7 @@ function CommitRefs({ commit, current, colors }: { readonly commit: HistoryCommi
                 history-ref-branch-${color ?? 'tag'}`}
               style={color === undefined ? undefined : { color: gitBranchColor(color) }}
               key={reference}
-              title={reference}
+              data-tooltip={reference}
             >
               {reference.startsWith('tag: ') ? undefined : <BranchIcon size={10} />}
               {reference.replace(/^HEAD -> /, '')}
@@ -296,6 +316,7 @@ function CommitRefs({ commit, current, colors }: { readonly commit: HistoryCommi
 
 function CommitBody(props: CommitRowProps) {
   const { commit } = props;
+  const translate = useTranslate();
   return (
     <div className="history-commit-body">
       <HistoryCommitFiles commit={commit} projectPath={props.projectPath} onRestoreFile={props.onRestoreFile} />
@@ -306,17 +327,17 @@ function CommitBody(props: CommitRowProps) {
             onClick={() => (props.previewing ? props.onExitPreview() : props.onPreviewCommit?.(commit))}
           >
             <PreviewIcon size={12} />
-            {props.previewing ? 'Back to now' : 'Preview'}
+            {props.previewing ? translate('history.backToNow') : translate('history.commit.preview')}
           </button>
         )}
-        <span className="history-hash">{commit.isMerge ? 'Merge commit' : commit.shortHash}</span>
+        <span className="history-hash">{commit.isMerge ? translate('history.commit.merge') : commit.shortHash}</span>
         {props.onRestoreProject && (
           <MoreMenu
-            title="Commit actions"
+            title={translate('history.commit.actions')}
             width={230}
             items={[
               {
-                label: 'Restore project to this commit…',
+                label: translate('history.commit.restoreProject'),
                 onSelect: () => props.onRestoreProject?.(commit),
               },
             ]}

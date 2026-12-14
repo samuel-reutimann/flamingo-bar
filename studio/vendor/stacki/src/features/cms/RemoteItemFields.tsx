@@ -1,20 +1,17 @@
-// One connected-CMS item's fields, beside its collection's column of names.
-// Every field is editable by its type; a saved field becomes a draft in the
-// CMS, and nothing is published. An Astro entry's edit that would leave a
-// required field empty is not written (saveRefused): the file keeps its value,
-// and the field says it is required, as every empty required field of the
-// entry does from the start.
-import { useMemo, useState } from 'react';
+import { NoticeToast } from '../../ui/NoticeToast';
+import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronLeftIcon } from '../../ui/Icons';
 import { ErrorToast } from '../../ui/ErrorToast';
+import { useFormat, useTranslate, useTranslateDescribed } from '../../lib/i18n/useTranslate';
 import { remoteDocument, renameContentEntry, writeRemoteDocument } from '../../ipc/remoteSource';
 import type { RemoteAsset, RemoteDocument, RemoteDocumentField } from '../../../shared/properties/cmsRemote';
 import { RemoteItemActions } from './RemoteItemActions';
 import type { RemoteValue } from '../../../shared/properties/cmsRemoteSchema';
 import { RemoteFieldList } from './RemoteFieldList';
 import type { RemoteEditContext } from './RemoteValueEditor';
-import { STATUS_LABELS } from './RemoteCmsBrowser';
-import { Loading, useRemote, type RemoteCmsSelection } from './remoteCmsShared';
+import { STATUS_KEYS } from './RemoteCmsBrowser';
+import { FieldChecksContext, Loading, useRemote, type FieldChecks, type RemoteCmsSelection } from './remoteCmsShared';
+import { entryShown, useEntryLoad, type EntryLoad } from './entryLoad';
 import { DOCUMENTS, documentKey } from './remoteCmsCache';
 import { RemoteDocumentActions } from './RemoteDocumentActions';
 import { isAstroContent } from '../../../shared/properties/astroContent';
@@ -26,60 +23,63 @@ import type { EntrySlug } from '../../../shared/properties/entrySlug';
 export function RemoteItemFields(props: {
   readonly projectPath: string;
   readonly selection: RemoteCmsSelection;
-  /** Back to the collection's table; absent when the collection is this one item. */
   readonly onBack: (() => void) | undefined;
-  /** The item no longer exists (a never-published draft was discarded). */
   readonly onRemoved: () => void;
   readonly onSaved: () => void;
-  /** Opens a copy of this item, to be created or cancelled. */
   readonly onDuplicate: (document: RemoteDocument) => void;
-  /** The item's id changed (an Astro entry's slug was renamed): it is this item now. */
   readonly onRenamed: (item: { readonly id: string; readonly title: string }) => void;
 }) {
   const { projectPath, selection } = props;
   const { connection } = selection;
+  const translateDescribed = useTranslateDescribed();
   const id = selection.item?.id ?? '';
-  // Kept across opens: an item opened before, or pointed at in the list, shows at
-  // once and is refreshed behind the view; a save shows the CMS's answer.
-  const { result, retry, replace } = useRemote(DOCUMENTS, documentKey(connection.id, id), () => remoteDocument(projectPath, connection.id, id));
-  const [error, setError] = useState<string | undefined>(undefined);
+  const { result, retry, replace, replaceAt } = useRemote(DOCUMENTS, documentKey(connection.id, id), () => remoteDocument(projectPath, connection.id, id));
+  const load = useEntryLoad(id, result);
+  const [error, setError] = useState<{ readonly id: string; readonly message: string } | undefined>(undefined);
   const enforced = isAstroContent(connection);
-  const save = async (field: RemoteDocumentField, value: RemoteValue | undefined) => {
+  const save = async (target: RemoteDocument, field: RemoteDocumentField, value: RemoteValue | undefined) => {
     setError(undefined);
     if (enforced && saveRefused(field, value)) {
-      // Its control already says the field is required; the file is left as it was.
       return;
     }
-    const write = { id, field: field.name, value };
+    const write = { id: target.id, field: field.name, value };
     const written = await writeRemoteDocument(projectPath, connection.id, write);
     if (written.ok) {
-      replace(written.value);
+      replaceAt(documentKey(connection.id, target.id), written.value);
       props.onSaved();
     } else {
-      setError(written.message);
+      setError({ id: target.id, message: translateDescribed(written) });
     }
   };
-  // One rename moves the file and every reference to it; the item is then named by its new id.
-  const rename = async (slug: EntrySlug, to: string) => {
+  const rename = async (target: RemoteDocument, slug: EntrySlug, to: string) => {
     setError(undefined);
-    const renamed = await renameContentEntry(projectPath, id, to);
+    const renamed = await renameContentEntry(projectPath, target.id, to);
     if (renamed.ok) {
       const before = `${slug.folder}${slug.value}`;
       const title = selection.item?.title ?? before;
       props.onRenamed({ id: renamed.value.id, title: title === before ? `${slug.folder}${to}` : title });
     } else {
-      setError(renamed.message);
+      setError({ id: target.id, message: translateDescribed(renamed) });
     }
   };
-  const renameTo = (loaded: RemoteDocument, to: string) => {
-    if (loaded.slug !== undefined) {
-      void rename(loaded.slug, to);
+  const renameTo = (target: RemoteDocument, to: string) => {
+    if (target.slug !== undefined) {
+      void rename(target, target.slug, to);
     }
   };
-  const document = result?.ok ? result.value : undefined;
-  const context = useEditContext(projectPath, connection.id, document);
-  // Every required field may say so: an empty one on an entry already saved is a problem now.
-  const requiredShown = enforced && document !== undefined ? new Set(document.fields.filter((field) => field.required).map((field) => field.name)) : undefined;
+  const document = load.kind === 'ready' ? load.document : undefined;
+  const context = useEditContext(projectPath, connection.id, entryShown(load));
+  const form = (shown: RemoteDocument, checks: FieldChecks) => (
+    <EntryForm
+      {...props}
+      document={shown}
+      checks={checks}
+      context={context}
+      error={error?.id === shown.id ? error.message : undefined}
+      onSave={(field, value) => void save(shown, field, value)}
+      onRename={(to) => renameTo(shown, to)}
+    />
+  );
   return (
     <div className="cms-detail remote-cms-item">
       <ItemHeader
@@ -88,7 +88,6 @@ export function RemoteItemFields(props: {
         onChanged={(changed) => {
           props.onSaved();
           if (changed === undefined) {
-            // A discarded draft that was never published is gone.
             props.onRemoved();
           } else {
             replace(changed);
@@ -96,31 +95,82 @@ export function RemoteItemFields(props: {
         }}
       />
       <div className="cms-detail-body">
-        <Loading result={result} retry={retry}>
-          {(loaded) => (
-            <div className="remote-cms-fields">
-              {error && <ErrorToast message={error} />}
-              {loaded.slug && <EntrySlugField slug={loaded.slug} onCommit={(to) => renameTo(loaded, to)} />}
-              <RemoteFieldList document={loaded} context={context} requiredShown={requiredShown} onSave={(field, value) => void save(field, value)} />
-              <RemoteItemActions
-                projectPath={projectPath}
-                selection={selection}
-                document={loaded}
-                onChanged={props.onSaved}
-                onRemoved={props.onRemoved}
-                onDuplicate={props.onDuplicate}
-              />
-            </div>
-          )}
-        </Loading>
+        <EntryBody load={load} retry={retry}>
+          {form}
+        </EntryBody>
       </div>
     </div>
   );
 }
 
-// What every field's editor reaches: the connection, the stored assets the
-// document points at, with any uploaded since it loaded, and the folder of the
-// project file it lives in, which its image paths are relative to.
+function EntryBody(props: {
+  readonly load: EntryLoad;
+  readonly retry: () => void;
+  readonly children: (document: RemoteDocument, checks: FieldChecks) => ReactNode;
+}) {
+  const { load, retry } = props;
+  switch (load.kind) {
+    case 'loading':
+      if (load.held === undefined) {
+        return (
+          <Loading result={undefined} retry={retry}>
+            {() => undefined}
+          </Loading>
+        );
+      }
+      return props.children(load.held, 'held');
+    case 'failed':
+      return (
+        <Loading result={{ ok: false, message: load.message }} retry={retry}>
+          {() => undefined}
+        </Loading>
+      );
+    case 'ready':
+      return props.children(load.document, 'shown');
+    default: {
+      const exhaustive: never = load;
+      return exhaustive;
+    }
+  }
+}
+
+const HELD_FORM = { inert: '' };
+
+function EntryForm(props: {
+  readonly projectPath: string;
+  readonly selection: RemoteCmsSelection;
+  readonly document: RemoteDocument;
+  readonly checks: FieldChecks;
+  readonly context: RemoteEditContext;
+  readonly error: string | undefined;
+  readonly onSave: (field: RemoteDocumentField, value: RemoteValue | undefined) => void;
+  readonly onRename: (to: string) => void;
+  readonly onSaved: () => void;
+  readonly onRemoved: () => void;
+  readonly onDuplicate: (document: RemoteDocument) => void;
+}) {
+  const { document } = props;
+  const translate = useTranslate();
+  return (
+    <FieldChecksContext.Provider value={props.checks}>
+      <div className="remote-cms-fields" {...(props.checks === 'held' ? HELD_FORM : {})}>
+        {props.error && <ErrorToast message={props.error} />}
+        {document.appliesLive === true && <NoticeToast message={translate('settings.cms.payload.liveNotice')} kind="warning" />}
+        {document.slug && <EntrySlugField key={document.id} slug={document.slug} onCommit={props.onRename} />}
+        <RemoteFieldList document={document} context={props.context} onSave={props.onSave} />
+        <RemoteItemActions
+          projectPath={props.projectPath}
+          selection={props.selection}
+          document={document}
+          onChanged={props.onSaved}
+          onRemoved={props.onRemoved}
+          onDuplicate={props.onDuplicate}
+        />
+      </div>
+    </FieldChecksContext.Provider>
+  );
+}
+
 export function useEditContext(projectPath: string, connectionId: string, document: RemoteDocument | undefined): RemoteEditContext {
   const [uploaded, setUploaded] = useState<readonly RemoteAsset[]>([]);
   const loaded = document?.assets;
@@ -132,13 +182,13 @@ export function useEditContext(projectPath: string, connectionId: string, docume
       assets: new Map([...(loaded ?? []), ...uploaded].map((asset) => [asset.id, asset])),
       addAsset: (asset: RemoteAsset) => setUploaded((known) => [...known, asset]),
       folder,
+      file: document?.file,
       depth: 0,
     }),
-    [projectPath, connectionId, loaded, uploaded, folder],
+    [projectPath, connectionId, loaded, uploaded, folder, document?.file],
   );
 }
 
-// The item's name, where it stands, and what can be done to it as a whole.
 function ItemHeader(props: {
   readonly projectPath: string;
   readonly selection: RemoteCmsSelection;
@@ -147,21 +197,25 @@ function ItemHeader(props: {
   readonly onChanged: (document: RemoteDocument | undefined) => void;
 }) {
   const { document } = props;
-  // A project's file has no draft to publish or discard, and its history is git's.
+  const translate = useTranslate();
   const files = isAstroContent(props.selection.connection);
   return (
     <div className="cms-detail-head remote-cms-item-head">
       {props.onBack && (
-        <button className="ghost cms-back" title="Back to the list" onClick={props.onBack}>
+        <button
+          className="ghost cms-back"
+          data-tooltip={translate('cmsRemote.item.backToList')}
+          aria-label={translate('cmsRemote.item.backToList')}
+          onClick={props.onBack}
+        >
           <ChevronLeftIcon size={13} />
         </button>
       )}
       <span className="cms-detail-title">{props.selection.item?.title}</span>
       {document && (
-        // One group, so a narrow header moves state and actions to the next line together.
         <div className="remote-cms-item-meta">
           <DocumentState document={document} shows={files ? 'times' : 'status'} />
-          {!files && (
+          {!files && document.appliesLive !== true && (
             <RemoteDocumentActions
               projectPath={props.projectPath}
               connectionId={props.selection.connection.id}
@@ -175,24 +229,24 @@ function ItemHeader(props: {
   );
 }
 
-// Where the document stands, as Sanity Studio shows it: published, a draft
-// never published, or published with unpublished edits, with when each changed.
 function DocumentState(props: {
   readonly document: RemoteDocument;
-  /** A file shows only when it changed; a CMS document also where it stands. */
   readonly shows: 'status' | 'times';
 }) {
   const { status, editedAt, publishedAt } = props.document;
+  const translate = useTranslate();
+  const format = useFormat();
+  const text = { translate, format };
   const times = [
-    editedAt === undefined ? undefined : `Edited ${relativeTime(editedAt)}`,
-    publishedAt === undefined ? undefined : `Published ${relativeTime(publishedAt)}`,
+    editedAt === undefined ? undefined : translate('cmsRemote.item.edited', { time: relativeTime(editedAt, Date.now(), text) }),
+    publishedAt === undefined ? undefined : translate('cmsRemote.item.publishedAt', { time: relativeTime(publishedAt, Date.now(), text) }),
   ].filter((part): part is string => part !== undefined);
   return (
     <>
-      {/* The times are its tooltip too, for a header too narrow to show them. */}
+      {}
       {props.shows === 'status' && (
-        <span className={`remote-cms-status is-${status}`} title={times.join(' · ')}>
-          {STATUS_LABELS[status]}
+        <span className={`remote-cms-status is-${status}`} data-tooltip={times.join(' · ')}>
+          {translate(STATUS_KEYS[status])}
         </span>
       )}
       {times.length > 0 && <span className="remote-cms-times">{times.join(' · ')}</span>}

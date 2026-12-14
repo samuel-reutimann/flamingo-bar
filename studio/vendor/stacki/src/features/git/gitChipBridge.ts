@@ -1,10 +1,11 @@
 import { gitTransport } from '../../ipc/gitTransport';
 import type { IpcResults, WireFileKind, WireGitInfo } from '../../../shared/ipc/ipcResults';
-import type { Result } from '../../../shared/core/result';
 import type { Parser } from '../../../shared/core/boundary';
 import { boolean, count, list, object, optional, pathText, record, text } from '../../../shared/core/boundary';
+import { parseFileGitState } from '../../../shared/ipc/fileExplorer';
+import { parseOptionalMessageRef } from '../../../shared/core/i18n/messageReference';
 import { parseIpcPayload } from '../../../shared/ipc/ipcPayloads';
-import { cleanError } from '../../lib/cleanError';
+import { failureOf, type Failure } from '../../lib/cleanError';
 import { parseMergeResult } from './gitBridge';
 
 const repository = object({
@@ -16,7 +17,9 @@ const repository = object({
   head: optional(text),
   userEmail: optional(text),
   trunk: optional(text),
+  defaultBranch: optional(text),
   dirtyFiles: optional(list(pathText)),
+  changedLines: optional(count),
   hasUpstream: optional(boolean),
 });
 function fileKind(input: unknown): WireFileKind {
@@ -47,7 +50,9 @@ const statusFileFields = object({
 });
 function statusFile(input: unknown) {
   const value = record(input);
-  return { ...statusFileFields(value), from: optional(pathText)(value['from']) };
+  const state = optional(parseFileGitState)(value['state']);
+  const file = { ...statusFileFields(value), from: optional(pathText)(value['from']) };
+  return state === undefined ? file : { ...file, state };
 }
 export function parseGitInfo(input: unknown): IpcResults['git:info'] {
   const value = record(input);
@@ -99,16 +104,19 @@ export function parseGitCheckout(input: unknown): IpcResults['git:checkout'] {
     parked: boolean(value['parked']),
   };
   const error = optional(text)(value['error']);
-  return error === undefined ? { ok: true, ...common } : { ok: true, ...common, error };
+  const errorRef = parseOptionalMessageRef(value['errorRef']);
+  if (error === undefined) {
+    return { ok: true, ...common };
+  }
+  return errorRef === undefined ? { ok: true, ...common, error } : { ok: true, ...common, error, errorRef };
 }
-async function gitRequest<Value>(parse: Parser<Value>, invoke: () => Promise<unknown>): Promise<Result<Value, string>> {
+async function gitRequest<Value>(parse: Parser<Value>, invoke: () => Promise<unknown>): Promise<{ readonly ok: true; readonly value: Value } | Failure> {
   let response: unknown;
   try {
     response = await invoke();
   } catch (error: unknown) {
-    return { ok: false, error: cleanError(error) };
+    return failureOf(error);
   }
-  // Contract bugs remain loud; only transport failures use the operating channel.
   return { ok: true, value: parse(response) };
 }
 export function readGitInfo(projectPath: string) {
@@ -154,6 +162,22 @@ export function readIncomingGitCommits(projectPath: string, branch: string) {
 export function pullGitBranch(projectPath: string, branch: string) {
   const payload = parseIpcPayload('git:pull', { projectPath, branch });
   return gitRequest(parseMergeResult, () => gitTransport.gitPull(payload));
+}
+function parseRestoreFile(input: unknown): IpcResults['git:restoreFile'] {
+  const value = record(input);
+  const missing = optional(boolean)(value['missing']);
+  const message = optional(text)(value['message']);
+  const messageRef = parseOptionalMessageRef(value['messageRef']);
+  return {
+    ok: boolean(value['ok']),
+    ...(missing === undefined ? {} : { missing }),
+    ...(message === undefined ? {} : { message }),
+    ...(messageRef === undefined ? {} : { messageRef }),
+  };
+}
+export function restoreGitFile(projectPath: string, reference: string, path: string) {
+  const payload = parseIpcPayload('git:restoreFile', { projectPath, ref: reference, path });
+  return gitRequest(parseRestoreFile, () => gitTransport.gitRestoreFile(payload));
 }
 export function resolveGitMerge(projectPath: string, branch: string, choices: unknown) {
   const payload = parseIpcPayload('git:resolveMerge', { projectPath, branch, choices });

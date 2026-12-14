@@ -9,7 +9,6 @@ type TooltipState =
       readonly top: number;
     };
 
-// Retain the last placement during exit so the tooltip fades where it was opened.
 export default function Tooltip({ text, className }: { readonly text: string; readonly className?: string }) {
   const id = useId();
   const [state, setState] = useState<TooltipState>({ kind: 'idle' });
@@ -19,6 +18,7 @@ export default function Tooltip({ text, className }: { readonly text: string; re
       <span
         className={className}
         aria-describedby={state.kind === 'open' ? id : undefined}
+        data-tooltip=""
         onMouseEnter={(event) => {
           const bounds = event.currentTarget.getBoundingClientRect();
           setState({

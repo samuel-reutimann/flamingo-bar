@@ -1,17 +1,27 @@
 import { projectPageFolders } from '../pages/pageFolders';
 import { readWorkspaceId } from './projectIdentity';
 import { projectPageTitles } from './projectPageTitles';
+import { readProjectRenderingFrom } from './projectRendering';
 import { ComponentAnalysis } from './componentAnalysis';
 import { batchedRead } from '../../shared/batchedRead';
 import { opendir, readFile, realpath, stat, mkdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { sourcePath, filePath, MAX_SOURCE } from '../../shared/validation';
+import { sourcePath, filePath } from '../../shared/validation';
+import { isDataFile, sourceBytesMax } from '../../shared/dataFileLimit';
+import { dataFileTooLarge } from '../../shared/dataFileRefusal';
 import { packageComponentFiles, readPackageSource, packageComponentImport } from '../../../vendor/stacki/electron/lib/componentSources';
 import { componentSpecifier } from '../../../vendor/stacki/electron/properties/componentImports';
 import { packageOf } from '../../../vendor/stacki/electron/lib/installedPackages';
+import { readLengthUnit } from '../../../vendor/stacki/electron/project/lengthUnitMarkers';
+import { readProjectFolders } from '../../../vendor/stacki/electron/lib/projectFolders';
+import { withForwardedTypes } from './componentForwards';
+import { componentGroup, configOf, folderHolding, foldersFor, isCustomized } from '../../../vendor/stacki/shared/properties/projectFolders';
 
 export async function safePath(root: string, relative: string): Promise<string> {
   filePath(relative);
+  return containedPath(root, relative);
+}
+async function containedPath(root: string, relative: string): Promise<string> {
   const absolute = path.resolve(root, relative);
   const canonicalRoot = await realpath(root);
   // Walk existing ancestors before creating anything. Reject symlinks rather than
@@ -42,6 +52,43 @@ export async function safePath(root: string, relative: string): Promise<string> 
   }
   return absolute;
 }
+/** Whether Studio can open this file at all: every route refuses a path `filePath` refuses. */
+export function supportedPath(relative: string): boolean {
+  try {
+    filePath(relative);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/**
+ * A path `walk` lists, whatever characters its name holds. For reading it, and for building a throwaway copy of the project to read:
+ * what Studio may write in the project stays `safePath`'s. It stays under src/ or public/, with no dot segment and no link.
+ */
+export async function listedPath(root: string, relative: string): Promise<string> {
+  const segments = relative.split('/');
+  const inside = segments.length > 1 && (segments[0] === 'src' || segments[0] === 'public');
+  // A backslash separates folders on Windows, where it could climb out through a segment.
+  const clean = segments.every(
+    (segment) => segment !== '' && !segment.startsWith('.') && !segment.includes('\0') && !segment.includes(path.sep === '/' ? '/' : '\\'),
+  );
+  if (!inside || !clean) {
+    throw new Error('Invalid project path');
+  }
+  return containedPath(root, relative);
+}
+/** The text of a file `walk` lists, for a scan that has to see every file to be complete. */
+export async function readListedSource(root: string, relative: string, bytesMax: number): Promise<string> {
+  const absolute = await listedPath(root, relative);
+  if ((await stat(absolute)).size > bytesMax) {
+    throw new Error(`${relative} exceeds the scan limit`);
+  }
+  return readFile(absolute, 'utf8');
+}
+/** Whether Studio can edit this file: a path its routes accept, within its editing limit (a data file's is larger, dataFileLimit.ts). */
+export async function editableSource(root: string, relative: string): Promise<boolean> {
+  return supportedPath(relative) && (await stat(await safePath(root, relative))).size <= sourceBytesMax(relative);
+}
 export async function preparePath(root: string, relative: string) {
   const absolute = await safePath(root, relative);
   await mkdir(path.dirname(absolute), { recursive: true });
@@ -50,15 +97,17 @@ export async function preparePath(root: string, relative: string) {
 export async function readSource(root: string, relative: string): Promise<string> {
   sourcePath(relative);
   const absolute = await safePath(root, relative);
-  if ((await stat(absolute)).size > MAX_SOURCE) {
-    throw new Error('File exceeds 1 MB limit');
+  // A data file opens up to the data-file limit, so a room can hold what a CMS save wrote; every other file keeps MAX_SOURCE.
+  if ((await stat(absolute)).size > sourceBytesMax(relative)) {
+    throw isDataFile(relative) ? dataFileTooLarge() : new Error('File exceeds 1 MB limit');
   }
   return readFile(absolute, 'utf8');
 }
 export async function walk(root: string, directory: string): Promise<string[]> {
   const queue = [directory];
   const files: string[] = [];
-  for (let index = 0; index < queue.length && index < 10_000; index++) {
+  // Links are skipped, so the walk visits each folder of the project once, however many there are.
+  for (let index = 0; index < queue.length; index++) {
     const current = queue[index];
     if (!current) {
       break;
@@ -72,35 +121,34 @@ export async function walk(root: string, directory: string): Promise<string[]> {
       }
       throw error;
     }
-    let visited = 0;
     for await (const entry of entries) {
-      if (++visited > 110_000) {
-        throw new Error('Project directory exceeds its entry limit');
-      }
       if (entry.name.startsWith('.') || entry.isSymbolicLink()) {
         continue;
       }
       const relative = `${current}/${entry.name}`;
       if (entry.isDirectory()) {
-        if (queue.length >= 10_000) {
-          throw new Error('Project directory limit exceeded');
-        }
         queue.push(relative);
       } else if (entry.isFile()) {
         files.push(relative);
-      }
-      if (files.length > 100_000) {
-        throw new Error('Project file limit exceeded');
       }
     }
   }
   return files.sort();
 }
 export async function scanProject(root: string, analysis = new ComponentAnalysis()) {
-  const files = [...(await walk(root, 'src')), ...(await walk(root, 'public'))];
-  const componentFiles = [...packageComponentFiles(root), ...files.filter((file) => file.endsWith('.astro') && !file.startsWith('src/pages/'))];
+  // A name Studio cannot open (`logo@2x.png`, `Card (old).astro`) is left out of the
+  // lists: reading one throws, which would stop the whole project from opening.
+  const files = [...(await walk(root, 'src')), ...(await walk(root, 'public'))].filter(supportedPath);
+  // Component and layout folders are the project's choice (.stacki/folders.json). Until it
+  // makes one, Studio lists every .astro file outside src/pages, as it always has.
+  const folders = configOf(readProjectFolders(root));
+  const layoutFolders = foldersFor('layouts', folders);
+  const componentFolders = foldersFor('components', folders);
+  const chosen = isCustomized('components', folders) || isCustomized('layouts', folders);
+  const ownComponent = (file: string) => (chosen ? folderHolding([...componentFolders, ...layoutFolders], file) !== undefined : !file.startsWith('src/pages/'));
+  const componentFiles = [...packageComponentFiles(root), ...files.filter((file) => file.endsWith('.astro') && ownComponent(file))];
   const classes = new Set<string>();
-  const components = await Promise.all(
+  const scanned = await Promise.all(
     componentFiles.map(async (file) => {
       const source = await readComponentSource(root, file);
       // Reuse the validated component source instead of reading it twice.
@@ -111,9 +159,13 @@ export async function scanProject(root: string, analysis = new ComponentAnalysis
       }
       const importPath = componentSpecifier(root, file);
       const owner = packageOf(file);
+      const isLayout = folderHolding(layoutFolders, file) !== undefined;
       return {
         file,
         name: path.basename(file, '.astro'),
+        ...(isLayout ? { isLayout: true as const } : {}),
+        // The panel's group, as Desktop's scan makes it; without settings the panel derives it from the path.
+        ...(chosen && !isLayout && folderHolding(componentFolders, file) !== undefined ? { folder: componentGroup(componentFolders, file) } : {}),
         ...(importPath === undefined ? {} : { importPath }),
         ...(owner === undefined
           ? {}
@@ -128,34 +180,59 @@ export async function scanProject(root: string, analysis = new ComponentAnalysis
       };
     }),
   );
+  // A prop handed straight to another component takes that one's type, as Desktop's scan types it.
+  const components = withForwardedTypes(scanned);
   const componentPaths = new Set(componentFiles);
   const styleFiles = files.filter((file) => /\.(css|astro)$/.test(file) && !componentPaths.has(file));
   for (const name of await scanStyleClasses(root, styleFiles)) {
     classes.add(name);
   }
+  // How pages are built, from astro.config as Desktop's scan reads it (shared/properties/pageRendering.ts).
+  const rendering = await readProjectRenderingFrom(root);
   return {
     workspaceId: await readWorkspaceId(root),
-    name: path.basename(root) === 'workspace' ? 'Example site' : path.basename(root),
+    name: await projectDisplayName(root),
     pages: files.filter((file) => /^src\/pages\/.+\.(astro|md|mdx)$/.test(file)),
-    pageMetadata: await projectPageTitles(root, files),
+    pageMetadata: await projectPageTitles(root, files, rendering),
+    rendering,
     pageFolders: await projectPageFolders(root),
     collections: files.filter((file) => /^src\/(content|data)\/.+\.(json|md|mdx)$/.test(file) && !/\/studio-cms-(schema|deleted)\.json$/.test(file)),
     assets: files.filter((file) => /\.(svg|png|jpe?g|gif|webp|avif|mp4|pdf|woff2?)$/i.test(file)),
     components,
     classes: [...classes].sort(),
+    // The same detection Desktop's scan runs, so a Lumos site writes rem in both.
+    lengthUnit: readLengthUnit(path.resolve(root)),
   };
 }
 
+/** A source file's text for the scan, whole at any size: a large one must not stop the project from opening. */
+export async function readScanSource(root: string, file: string): Promise<string> {
+  sourcePath(file);
+  return readFile(await safePath(root, file), 'utf8');
+}
+
 async function readComponentSource(root: string, file: string): Promise<string> {
-  return file.startsWith('node_modules/') ? readPackageSource(root, file) : readSource(root, file);
+  return file.startsWith('node_modules/') ? readPackageSource(root, file) : readScanSource(root, file);
 }
 
 async function scanStyleClasses(root: string, files: readonly string[]) {
-  const batches = await batchedRead(files, async (file) => sourceClasses(file, await readSource(root, file)));
+  const batches = await batchedRead(files, async (file) => sourceClasses(file, await readFile(await safePath(root, file), 'utf8')));
   return new Set(batches.flat());
 }
 
 function sourceClasses(file: string, source: string): readonly string[] {
   const styles = file.endsWith('.astro') ? [...source.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((match) => match[1]).join('\n') : source;
   return [...styles.matchAll(/\.([a-zA-Z_][\w-]*)/g)].flatMap((match) => (match[1] ? [match[1]] : []));
+}
+
+// Flamingo Bar customization (STUDIO.md): a hosted workspace is always the folder `workspace`, which upstream shows as
+// "Example site". Name it after the site's own SITE_NAME in src/consts.ts (the Lumos boilerplate's constant).
+async function projectDisplayName(root: string): Promise<string> {
+  if (path.basename(root) !== 'workspace') {
+    return path.basename(root);
+  }
+  const consts = await readFile(path.join(root, 'src/consts.ts'), 'utf8').catch(() => '');
+  const match = /export const SITE_NAME\s*=\s*["'`]([^"'`\n]{1,80})["'`]/.exec(consts.slice(0, 64 * 1024));
+  // i18n-ignore: the sample project's own name (project data, not interface text).
+  return match?.[1]?.trim() || 'Example site';
 }

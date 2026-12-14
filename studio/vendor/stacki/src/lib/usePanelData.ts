@@ -6,8 +6,6 @@ import { assert } from '../../shared/core/assert';
 
 export type PanelData<T> = { readonly kind: 'loading' } | { readonly kind: 'ready'; readonly value: T } | { readonly kind: 'error'; readonly message: string };
 
-// Panels share bounded refresh work and retry when the window returns. A failed
-// read is never an empty collection, and an unmounted project cannot publish data.
 export function usePanelData<T>(
   cache: PanelCache<T>,
   projectPath: string,
@@ -45,13 +43,24 @@ export function usePanelData<T>(
   return { state, refresh };
 }
 
-interface PanelCache<T> {
+export async function prewarmPanelCache<T>(cache: PanelCache<T>, key: string, read: () => Promise<Result<T, string>>): Promise<void> {
+  assert(key.length > 0, 'prewarmPanelCache: the cache entry has a key');
+  if (cache.get(key) !== undefined) {
+    return;
+  }
+  const result = await read();
+  if (result.ok) {
+    if (cache.get(key) === undefined) {
+      cache.set(key, result.value);
+    }
+  }
+}
+
+export interface PanelCache<T> {
   readonly get: (projectPath: string) => PanelData<T> | undefined;
   readonly set: (projectPath: string, value: T) => void;
 }
 
-// Keep only successful data for the eight most recently viewed projects. Opening
-// a panel still revalidates it, so hidden panels need no persistent subscriptions.
 export function createPanelCache<T>(): PanelCache<T> {
   const entries = new Map<string, T>();
   return {

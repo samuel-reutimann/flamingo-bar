@@ -1,6 +1,3 @@
-// HTML chunks: pages built as <Fragment set:html={x} /> where x imports
-// "chunks/foo.html?raw". Their markup is parsed into the page tree, written
-// back to the chunk files, and marked for the preview.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,18 +6,10 @@ import { LIMITS } from '../../shared/core/limits';
 import type { ParserNode, ParserPageModel } from './astroParserTypes';
 import { makeId, assignPathIds, required } from './astroAttrs';
 import { parseTemplate } from './astroTemplate';
-import { serializeNodeMarked } from './astroSerializeMarked';
+import { serializeNodesMarked } from './astroSerializeMarked';
 
-// ---------------------------------------------------------------------------
-// HTML chunks
-// ---------------------------------------------------------------------------
-// Pages built as <Fragment set:html={x} /> where x is an import of
-// "chunks/foo.html?raw" (or a joined array of them). The chunk files' markup
-// is parsed into the Fragment's children so it's editable in the navigator;
-// edits are written back to the chunk file, never the page.
 
 export function resolveChunks(model: ParserPageModel, pagePath: string, options: { readonly locs?: boolean } = {}): void {
-  // Identifier to absolute chunk file path.
   const rawImports = new Map<string, string>();
   for (const imp of model.imports) {
     if (/\.html\?raw$/i.test(imp.path) && imp.path.startsWith('.')) {
@@ -31,11 +20,8 @@ export function resolveChunks(model: ParserPageModel, pagePath: string, options:
     return;
   }
 
-  // The `const main = [a, b, c].join("")` aggregations in the frontmatter.
   const aggregates = resolveChunksAggregates(model.extraFrontmatter);
 
-  // The walk covers the parsed page, which is within the depth bound; the chunk trees it
-  // attaches are not walked.
   const walk = (list: readonly ParserNode[], depth: number): void => {
     assert(depth <= LIMITS.treeDepthMax, 'resolveChunks: depth limit');
     for (const node of list) {
@@ -81,16 +67,11 @@ export function resolveChunks(model: ParserPageModel, pagePath: string, options:
     }
   };
   walk(model.nodes, 0);
-  assignPathIds(model.nodes, '', 0); // The chunks' nodes joined the tree.
+  assignPathIds(model.nodes, '', 0);
 }
 
-// Marker path each chunk import's content occupies in the tree, keyed by the
-// import's identifier: the Fragment's own path for a lone chunk, the
-// chunk-group's path for each member of a joined aggregate. Requires a model
-// that's been through resolveChunks.
 export function chunkImportMarks(model: ParserPageModel): Map<string, { path: string; group: boolean }> {
   const marks = new Map<string, { path: string; group: boolean }>();
-  // The model has been through resolveChunks, whose path ids bound the joined tree's depth.
   const walk = (list: readonly ParserNode[], prefix: string, depth: number): void => {
     assert(depth <= LIMITS.treeDepthMax, 'chunkImportMarks: depth limit');
     list.forEach((node, i) => {
@@ -112,34 +93,15 @@ export function chunkImportMarks(model: ParserPageModel): Map<string, { path: st
   return marks;
 }
 
-// Dev-preview only: the chunk's markup with the same boundary markers the
-// page serializer emits, numbered from the Fragment's (or group's) key so
-// chunk nodes address identically to the app's tree. `prefix` is a full
-// "<file>#<path>" key — the file half rides along untouched. A group also gets
-// a marker pair of its own — nothing in the page wraps it. Returns undefined when
-// the chunk isn't representable, so the caller can serve it unmarked.
 export function markChunkHtml(source: string, prefix: string, { group }: { readonly group: boolean }): string | undefined {
-  const { nodes, clean } = parseTemplate(source);
+  const { nodes, clean } = parseTemplate(source, 0);
   if (!clean) {
     return undefined;
   }
-  const lines: string[] = [];
-  if (group) {
-    lines.push(`<!--avb-s:${prefix}-->`);
-  }
-  nodes.forEach((node, i) =>
-    serializeNodeMarked(node, '', lines, {
-      path: `${prefix}.${i}`,
-      inSlot: false,
-      atRoot: false,
-      depth: 0,
-      stamp: undefined,
-    }),
-  );
-  if (group) {
-    lines.push(`<!--avb-e:${prefix}-->`);
-  }
-  return lines.join('\n') + '\n';
+  const roots = serializeNodesMarked(nodes, { pathOf: (i) => `${prefix}.${i}`, atRoot: false, stamp: undefined, source });
+  const marked = group ? `<!--avb-s:${prefix}-->${roots}<!--avb-e:${prefix}-->` : roots;
+  assert(group || nodes.length === 0 || marked.length > 0, 'markChunkHtml: a chunk with nodes prints them');
+  return `${marked}\n`;
 }
 
 function resolveChunksParseFile(filePath: string, options: { readonly locs?: boolean }): ParserNode[] | undefined {
@@ -149,7 +111,6 @@ function resolveChunksParseFile(filePath: string, options: { readonly locs?: boo
   } catch {
     return undefined;
   }
-  // Only disk failures are caught. Broken parser invariants must stay loud.
   const { nodes, clean } = parseTemplate(source, options.locs ? 0 : undefined);
   return clean ? nodes : undefined;
 }

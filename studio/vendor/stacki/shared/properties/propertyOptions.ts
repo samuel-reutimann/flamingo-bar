@@ -1,9 +1,6 @@
-import { PROPERTY_LIMITS } from './propertyEditing';
-
-// Only literal unions expose option controls. Complex unions remain in the type editor.
 export function literalOptions(type: string): readonly string[] | undefined {
   const tokens = type.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?|true|false/g);
-  if (!tokens || tokens.length < 1 || tokens.length > PROPERTY_LIMITS.fieldsMax) {
+  if (!tokens || tokens.length < 1) {
     return undefined;
   }
   const remaining = type.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?|true|false/g, '');

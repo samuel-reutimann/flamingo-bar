@@ -1,29 +1,15 @@
-// Order ranks as Sanity's orderable-document-list plugin writes them: LexoRank
-// strings like `0|i00007:` — a bucket, a six-digit base-36 integer, and an
-// optional base-36 fraction after the colon. A document dragged between two
-// others gets a rank strictly between theirs, so only it is written; nothing
-// else is renumbered, and the Studio's own list agrees with Stacki's.
-//
-// The plugin's ranks compare as plain strings, which is how it sorts them
-// (`order(orderRank asc)`). Every rank made here has the same bucket and an
-// integer part of the same width as its neighbours, so string order and
-// numeric order stay the same thing.
 
 import { assert } from '../../shared/core/assert';
 
 const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyz';
 const BASE = 36n;
 const INTEGER_DIGITS = 6;
-// Fraction digits a rank may grow to before two neighbours are too close to
-// split; reordering one list that many times without a rebalance is not usual.
-const RANK_DIGITS_MAX = 64;
 const RANK = /^([0-9]+)\|([0-9a-z]{6})(?::([0-9a-z]*))?$/;
 
 export function isRank(value: unknown): value is string {
   return typeof value === 'string' && RANK.test(value);
 }
 
-/** A rank strictly between two (either may be absent, at an end of the list). */
 export function rankBetween(after: string | undefined, before: string | undefined): string {
   const low = after === undefined ? undefined : parseRank(after);
   const high = before === undefined ? undefined : parseRank(before);
@@ -51,10 +37,9 @@ function parseRank(rank: string): { readonly bucket: string; readonly digits: st
   return { bucket, digits: (integer + fraction).replace(/0+$/, '').padEnd(INTEGER_DIGITS, '0') };
 }
 
-// The base-36 number halfway between two digit strings read as fractions,
-// with as few digits as it needs (at least the integer width).
 function midpoint(low: string, high: string): string {
-  for (let width = Math.max(low.length, high.length); width <= RANK_DIGITS_MAX; width++) {
+  const widest = Math.max(low.length, high.length) + 1;
+  for (let width = widest - 1; width <= widest; width++) {
     const lower = toNumber(low.padEnd(width, '0'));
     const upper = toNumber(high.padEnd(width, '0'));
     if (upper - lower >= 2n) {

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "defaultRole": "admin",
+  "roles": [
+    {
+      "id": "admin",
+      "name": "Admin",
+      "members": [
+        "samuel-reutimann"
+      ]
+    },
+    {
+      "id": "content",
+      "name": "Content",
+      "members": [],
+      "access": [
+        "panel:pages",
+        "panel:assets",
+        "panel:cms",
+        "publish",
+        "settings:editor",
+        "cli:read"
+      ],
+      "editorOff": [
+        "sidePanel",
+        "drag",
+        "insert",
+        "delete",
+        "duplicate",
+        "copy",
+        "paste"
+      ]
+    }
+  ]
+}

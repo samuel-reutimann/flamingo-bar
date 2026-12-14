@@ -1,6 +1,3 @@
-// SVG shapes and paths as clip geometry: rectangles, ellipses, circles and
-// polygons, path data tokens and commands, and arcs as cubic curves
-// (ClipPath.tsx).
 
 import { type Point, type SvgShapeCommand, type SvgShapeSubpath } from './clipPathTypes';
 import { SVG_POINT_EPSILON, SVG_ARC_KAPPA } from './clipPathConstants';
@@ -172,22 +169,17 @@ export function isSvgPathCommand(token: string) {
   return /^[a-z]$/i.test(token);
 }
 
-// The command letters and numbers of an element's `d` attribute, or undefined when it
-// has none.
 export function svgPathTokens(element: Element): string[] | undefined {
   const pathData = element.getAttribute('d');
   const tokens = pathData?.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g);
   return tokens?.length ? tokens : undefined;
 }
 
-// Reads a path's tokens in order: a command letter, then the numbers after it.
 export type SvgPathCursor = {
   done: () => boolean;
-  // The next token when it is a command letter, consumed; undefined otherwise.
   takeCommand: () => string | undefined;
   hasNumber: () => boolean;
   readNumber: () => number | undefined;
-  // `count` numbers, or undefined when any is missing or not finite.
   readNumbers: (count: number) => number[] | undefined;
 };
 
@@ -231,9 +223,6 @@ export function svgPathCursor(tokens: readonly string[]): SvgPathCursor {
   };
 }
 
-// The pen of a straight-edged path: where it is, where the path began, and the
-// corners so far. The reader owns that state and changes it only through its own
-// methods, so the command helpers below ask it to move instead of writing its fields.
 export class SimpleSvgPathReader {
   #command = '';
   #current: Point = { x: 0, y: 0 };
@@ -241,7 +230,6 @@ export class SimpleSvgPathReader {
   #closed = false;
   readonly #corners: Point[] = [];
 
-  // The command whose numbers are being read; empty after a close-path.
   get command(): string {
     return this.#command;
   }
@@ -258,15 +246,11 @@ export class SimpleSvgPathReader {
     return this.#corners;
   }
 
-  // Takes the next command letter when there is one; otherwise the numbers that
-  // follow repeat the command before them.
   takeCommand(cursor: SvgPathCursor): string {
     this.#command = cursor.takeCommand() ?? this.#command;
     return this.#command;
   }
 
-  // Starts the path at `point`. Numbers after a move-to are line-tos, relative when
-  // the move was.
   moveTo(point: Point, { relative }: { relative: boolean }): void {
     this.#current = point;
     this.#start = point;
@@ -280,7 +264,6 @@ export class SimpleSvgPathReader {
     this.#corners.push(point);
   }
 
-  // Returns the pen to where the path began. False when the path never began.
   close(): boolean {
     if (!this.#start) {
       return false;
@@ -317,7 +300,6 @@ export function parseSimpleSvgPath(element: Element) {
   return simplifySvgContour(points);
 }
 
-// One command of a straight-edged path. False when the path is not one this reads.
 export function applySimpleSvgCommand(reader: SimpleSvgPathReader, cursor: SvgPathCursor): boolean {
   const relative = reader.command === reader.command.toLowerCase();
   switch (reader.command.toUpperCase()) {
@@ -359,8 +341,6 @@ export function applySimpleSvgCommand(reader: SimpleSvgPathReader, cursor: SvgPa
   }
 }
 
-// A straight-edged path starts once: a second move-to is a second contour, which
-// this reader does not take.
 export function simpleSvgMove(reader: SimpleSvgPathReader, cursor: SvgPathCursor, { relative }: { relative: boolean }): boolean {
   if (reader.corners.length) {
     return false;
@@ -373,7 +353,6 @@ export function simpleSvgMove(reader: SimpleSvgPathReader, cursor: SvgPathCursor
   return true;
 }
 
-// The point `[x, y]` names: as written, or from `current` for a relative command.
 export function offsetSvgPoint(current: Point, [x = 0, y = 0]: readonly number[], { relative }: { relative: boolean }): Point {
   return relative ? { x: current.x + x, y: current.y + y } : { x, y };
 }
@@ -462,8 +441,6 @@ export function svgArcToCubicCurves(
   return curves;
 }
 
-// The arc from `startAngle` through `deltaAngle` on the ellipse (rx, ry) rotated by
-// phi about `center`, as cubic curves of at most a quarter turn each.
 export function svgArcSegments({
   rx,
   ry,
@@ -510,10 +487,6 @@ export function svgArcSegments({
   return curves;
 }
 
-// The pen of a curved path: where it is, the subpath it is drawing, the control
-// points a smooth curve reflects, and the subpaths finished so far. The reader owns
-// that state and changes it only through its own methods, so the command helpers
-// below ask it to draw instead of writing its fields.
 export class SvgShapePathReader {
   #command = '';
   #current: Point = { x: 0, y: 0 };
@@ -523,7 +496,6 @@ export class SvgShapePathReader {
   #previousCommand = '';
   readonly #subpaths: SvgShapeSubpath[] = [];
 
-  // The command whose numbers are being read; empty after a close-path.
   get command(): string {
     return this.#command;
   }
@@ -540,21 +512,15 @@ export class SvgShapePathReader {
     return this.#previousQuadraticControl;
   }
 
-  // The letter of the last command read, which decides whether a smooth curve
-  // reflects a control point.
   get previousCommand(): string {
     return this.#previousCommand;
   }
 
-  // Takes the next command letter when there is one; otherwise the numbers that
-  // follow repeat the command before them.
   takeCommand(cursor: SvgPathCursor): string {
     this.#command = cursor.takeCommand() ?? this.#command;
     return this.#command;
   }
 
-  // A move-to ends the subpath being drawn and starts the next at `point`. Numbers
-  // after it are line-tos, relative when the move was.
   moveTo(point: Point, { relative }: { relative: boolean }): void {
     this.#finishSubpath();
     this.#current = point;
@@ -580,8 +546,6 @@ export class SvgShapePathReader {
     this.#previousCubicControl = undefined;
   }
 
-  // An arc arrives as the cubic curves that approximate it; a smooth curve after it
-  // reflects nothing.
   arcTo(curves: readonly SvgShapeCommand[]): void {
     for (const curve of curves) {
       this.#addCommand(curve);
@@ -594,13 +558,10 @@ export class SvgShapePathReader {
     this.#previousQuadraticControl = undefined;
   }
 
-  // Records the letter of a command once all its numbers are read.
   recordCommand(letter: string): void {
     this.#previousCommand = letter;
   }
 
-  // A close-path returns the pen to the subpath's start and ends the subpath. False
-  // when no subpath is being drawn.
   close(): boolean {
     const subpath = this.#activeSubpath;
     if (!subpath) {
@@ -615,8 +576,6 @@ export class SvgShapePathReader {
     return true;
   }
 
-  // Ends the path: the subpath being drawn is finished, and the subpaths kept are
-  // returned.
   finish(): SvgShapeSubpath[] {
     this.#finishSubpath();
     return this.#subpaths;
@@ -632,7 +591,6 @@ export class SvgShapePathReader {
     }
   }
 
-  // Closes the subpath being drawn and keeps it when it encloses anything.
   #finishSubpath(): void {
     if (!this.#activeSubpath) {
       return;

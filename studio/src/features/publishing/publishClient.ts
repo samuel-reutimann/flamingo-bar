@@ -1,9 +1,10 @@
-import type { PublishTarget } from '../../../vendor/stacki/shared/properties/publishConfig';
+import type { PublishRequestTarget } from '../../../vendor/stacki/shared/properties/publishDestinations';
 import type { PublishState } from './publish';
 import { request } from '../project/projectClient';
 import { StudioRequestError } from '../project/responseError';
 import { beginOperation } from '../session/activity';
 import { record, string } from '../../shared/validation';
+import { parseOptionalMessageRef } from '../../../vendor/stacki/shared/core/i18n/messageReference';
 import { parseReviewReceipt } from '../../../vendor/stacki/shared/properties/publishReview';
 
 export function parsePublishState(value: unknown): PublishState {
@@ -36,25 +37,38 @@ export function parsePublishState(value: unknown): PublishState {
     throw new Error('Invalid publish stage');
   }
   if (kind === 'failed') {
-    return { kind, id, message: string(data['message'], 20_000) };
+    const messageRef = parseOptionalMessageRef(data['messageRef']);
+    return { kind, id, message: string(data['message'], 20_000), ...(messageRef === undefined ? {} : { messageRef }) };
   }
   if (kind === 'committed') {
     if (data['github'] !== undefined && data['github'] !== 'skipped') {
       throw new Error('Invalid GitHub publish status');
     }
+    const custom = data['custom'];
+    if (custom !== undefined && custom !== 'github' && custom !== 'script') {
+      throw new Error('Invalid custom publish status');
+    }
     return {
       kind,
       id,
+      ...(custom === undefined ? {} : { custom }),
       sha: string(data['sha'], 64),
       url: string(data['url'], 1000),
       ...(deployment ? { deployment } : {}),
       ...(data['github'] === 'skipped' ? { github: 'skipped' as const } : {}),
       ...(data['cleanupWarning'] ? { cleanupWarning: string(data['cleanupWarning'], 2000) } : {}),
+      ...(data['cleanupWarning'] && parseOptionalMessageRef(data['cleanupWarningRef'])
+        ? { cleanupWarningRef: parseOptionalMessageRef(data['cleanupWarningRef']) }
+        : {}),
     };
   }
   throw new Error('Invalid publish status');
 }
-export async function publishProject(signal: AbortSignal, target: PublishTarget = 'all', progress?: (state: PublishState) => void): Promise<PublishState> {
+export async function publishProject(
+  signal: AbortSignal,
+  target: PublishRequestTarget = 'all',
+  progress?: (state: PublishState) => void,
+): Promise<PublishState> {
   const finish = beginOperation();
   try {
     // Never automatically retry a POST: it may already have started a commit.

@@ -1,22 +1,12 @@
-// Measuring what the editor tracks: a path's rectangles, its classes, its
-// padding, margins and gap bands, and the thin elements that get a wider hit
-// area so they can still be pointed at.
 
+import { assert } from '../../shared/core/assert';
 import type { Box, GapBand, GapRow, Rect, Spacing, ThinTarget } from './frameBasics';
-import { isElement } from './frameBasics';
-import { PATH_ATTR, addNode, elementsWithPath, inFocus, inScope, pathsOf, regions, runsOf, taggedPlaces, toRect } from './frameRegions';
+import { PROBE_ATTR, isElement } from './frameBasics';
+import { PATH_ATTR, addNode, elementsWithPath, inFocus, inScope, pathsOf, placesOf, regions, runsOf, toRect } from './frameRegions';
 import { inlineTextRuns } from './inlineText';
 import { rectsForPseudo } from './framePseudo';
 import { splitPseudoPath } from '../../shared/page/pseudoPath';
 
-// One rect per marker-pair occurrence (a loop child renders once per
-// item — each instance gets its own box), unioned across the nodes
-// inside each occurrence.
-// The box of the nearest descendants that DO have regions, unioned. Used for
-// a node whose own markers could not survive the HTML parser: a layout wraps
-// <html>, so its start marker is hoisted into <head> and its end into <body>
-// — never siblings, so the pair is never found. Its children are inside the
-// body and marked normally, and their union is exactly the layout's box.
 const rectsFromDescendants = (nodePath: string): Rect[] | undefined => {
   const prefix = nodePath + '.';
   let best = Infinity;
@@ -45,23 +35,11 @@ const rectsFromDescendants = (nodePath: string): Rect[] | undefined => {
   return acc ? [toRect(acc)] : undefined;
 };
 
-// A box with no width or no height, sitting beside boxes that have both.
-//
-// A line-splitter (GSAP's SplitText, Splitting.js) rebuilds a heading into
-// one element per line and leaves the original inline elements behind, empty.
-// Emptied, they still carry the path tag and still have a box — zero wide and
-// a line tall — so the node that WAS a word now reported two places: a hollow
-// one and the real one. The hollow one is first in the document, so it is the
-// one an outline drew: a 1px bar against the left edge of the line.
-//
-// Kept when it is all there is: an element that genuinely renders nothing wide
-// should still show where it sits.
 const withoutHollow = (list: Rect[]): Rect[] => {
   const real = list.filter((rect) => rect.w > 0 && rect.h > 0);
   return real.length ? real : list;
 };
 
-// One box per place the unmarked text run renders, around its words only.
 const rectsForInlineText = (nodePath: string): Rect[] => {
   const out: Rect[] = [];
   for (const run of inlineTextRuns(nodePath)) {
@@ -76,8 +54,104 @@ const rectsForInlineText = (nodePath: string): Rect[] => {
   return out;
 };
 
+export const boxOfRun = (nodePath: string, run: readonly Node[], runCount: number): Box | undefined => {
+  let acc = run.reduce<Box | undefined>((grown, node) => addNode(grown, node), undefined);
+  if (runCount === 1) {
+    for (const element of elementsWithPath(nodePath)) {
+      acc = addNode(acc, element);
+    }
+  }
+  return acc;
+};
+
+const collapsedRects = (nodePath: string, tagged?: readonly Element[]): Rect[] | undefined => {
+  const elements: Element[] = [];
+  for (const run of runsOf(nodePath) || []) {
+    for (const node of run) {
+      if (isElement(node) && node.tagName !== 'TEMPLATE') {
+        elements.push(node);
+      }
+    }
+  }
+  if (!elements.length) {
+    elements.push(...(tagged ?? elementsWithPath(nodePath)));
+  }
+  const out: Rect[] = [];
+  for (const element of elements) {
+    if (!element.isConnected) {
+      continue;
+    }
+    const own = element.getClientRects()[0];
+    if (own) {
+      out.push({ x: own.left, y: own.top, w: own.width, h: own.height });
+      continue;
+    }
+    if (window.getComputedStyle(element).display === 'contents') {
+      out.push(contentsAnchor(element));
+    }
+  }
+  return out.length ? out : undefined;
+};
+
+const contentsAnchor = (element: Element): Rect => {
+  const before = element.previousElementSibling;
+  const beforeRect = before?.getBoundingClientRect();
+  if (beforeRect && (beforeRect.width > 0 || beforeRect.height > 0)) {
+    return { x: beforeRect.left, y: beforeRect.bottom, w: 0, h: 0 };
+  }
+  const parent = element.parentElement;
+  if (!parent) {
+    return { x: 0, y: 0, w: 0, h: 0 };
+  }
+  const parentRect = parent.getBoundingClientRect();
+  const style = window.getComputedStyle(parent);
+  return {
+    x: parentRect.left + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0),
+    y: parentRect.top + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0),
+    w: 0,
+    h: 0,
+  };
+};
+
+const SHOWN_ELEMENTS_CHECKED_MAX = 200;
+const UNPAINTED_TAGS: ReadonlySet<string> = new Set(['TEMPLATE', 'SCRIPT', 'STYLE', 'LINK', 'META']);
+
+const paintsNothing = (nodes: readonly Node[]): boolean => {
+  const pending: Element[] = [];
+  const queue = (element: Element): void => {
+    if (element.isConnected && !UNPAINTED_TAGS.has(element.tagName)) {
+      pending.push(element);
+    }
+  };
+  for (const node of nodes) {
+    if (isElement(node)) {
+      queue(node);
+    }
+  }
+  if (pending.length === 0) {
+    const parent = nodes.find((node) => node.isConnected && node.nodeType === 3)?.parentElement ?? undefined;
+    return parent !== undefined && window.getComputedStyle(parent).visibility === 'hidden';
+  }
+  for (let index = 0; index < pending.length; index += 1) {
+    const element = pending[index];
+    if (element === undefined || index >= SHOWN_ELEMENTS_CHECKED_MAX) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility !== 'hidden') {
+      return false;
+    }
+    for (const child of Array.from(element.children).slice(0, SHOWN_ELEMENTS_CHECKED_MAX)) {
+      queue(child);
+    }
+  }
+  return true;
+};
+
+const shownAs = (rect: Rect, nodes: readonly Node[]): Rect => (paintsNothing(nodes) ? { ...rect, hidden: true } : rect);
+
+const hiddenCopy = (): Rect => ({ x: 0, y: 0, w: 0, h: 0, hidden: true });
+
 export const rectsForPath = (nodePath: string): Rect[] | undefined => {
-  // A ::before or ::after layer (shared/page/pseudoPath.ts) is measured on its element.
   const pseudo = splitPseudoPath(nodePath);
   if (pseudo !== undefined) {
     const boxes = rectsForPseudo(pseudo.nodePath, pseudo.pseudo);
@@ -85,49 +159,39 @@ export const rectsForPath = (nodePath: string): Rect[] | undefined => {
   }
   const runs = runsOf(nodePath);
   if (!runs) {
-    const places = taggedPlaces(nodePath);
+    const tagged = elementsWithPath(nodePath);
+    const places = placesOf(tagged);
     if (places.length) {
-      return places.map((place) => place.rect);
+      return places.map((place) => shownAs(place.rect, [place.el]));
     }
-    // A text run in an inline run has neither markers nor a tag (inlineText.ts).
     const inline = rectsForInlineText(nodePath);
-    return inline.length ? inline : rectsFromDescendants(nodePath);
+    return inline.length ? inline : (rectsFromDescendants(nodePath) ?? collapsedRects(nodePath, tagged));
   }
   const out: Rect[] = [];
+  let measured = 0;
   for (const run of runs) {
     let acc: Box | undefined = undefined;
     for (const node of run) {
       acc = addNode(acc, node);
     }
     if (acc) {
-      out.push(toRect(acc));
+      out.push(shownAs(toRect(acc), run));
+      measured += 1;
+    } else {
+      out.push(hiddenCopy());
     }
   }
-  // A single node can still be many elements on the page — see PATH_ATTR:
-  // a split paragraph's original element covers only its last line, and
-  // the rest of it lives in clones. Union every tagged piece back into one
-  // box. Repeated occurrences (a loop child, once per item) are meant to
-  // stay separate boxes, so they keep the per-run rects above.
+  assert(out.length === runs.length, 'rectsForPath: one box per copy, so copy numbers match the runs');
   if (runs.length === 1) {
-    let acc = (runs[0] || []).reduce<Box | undefined>((grown, node) => addNode(grown, node), undefined);
-    for (const element of elementsWithPath(nodePath)) {
-      acc = addNode(acc, element);
-    }
-    // Nothing measurable: fall through to the children (see below).
+    const acc = boxOfRun(nodePath, runs[0] || [], runs.length);
     if (acc) {
-      return [toRect(acc)];
+      return [shownAs(toRect(acc), [...(runs[0] ?? []), ...elementsWithPath(nodePath)])];
     }
   }
-  if (out.length) {
+  if (measured > 0) {
     return out;
   }
-  // Every run measured nothing, yet the node may well be on screen: a page
-  // script can replace the recorded nodes outright (a marquee that clones its
-  // track, a slider that rebuilds slides). The tag survives on the clones, so
-  // re-resolve from the live DOM — one box per tagged element, in document
-  // order, which is the order occurrences are counted in. Without this a
-  // looped node under such a script draws no outline at all, even though
-  // clicking it still selects (nodeAt reads the same tag).
+  out.length = 0;
   const tagged = elementsWithPath(nodePath);
   if (tagged.length) {
     for (const element of tagged) {
@@ -141,21 +205,9 @@ export const rectsForPath = (nodePath: string): Rect[] | undefined => {
       return real;
     }
   }
-  // A region that exists but contains nothing with a box — the layout case:
-  // its start marker is orphaned in <head>, so the walk collected the head's
-  // scripts and links rather than the page. Its children still measure.
-  return rectsFromDescendants(nodePath);
+  return rectsFromDescendants(nodePath) ?? collapsedRects(nodePath, tagged);
 };
 
-// The classes actually on the page for a node, one entry per occurrence (a
-// node inside a loop renders once per item). The model can't answer this:
-// `class:list={[...]}` and `class={expr}` are expressions, so the authored
-// source has no class text to read — only the rendered element knows what
-// the expression evaluated to for THIS instance.
-// The classes this file puts on the page itself, which the app must never see
-// among the element's own: they would show up in the class picker, in the
-// selector well, and in the navigator's labels as if the project had written
-// them.
 export const STACKI_CLASSES = new Set(['stacki-opened', 'stacki-designer', 'stacki-preview']);
 export const ownClasses = (element: Element): string[] => Array.from(element.classList).filter((className) => !STACKI_CLASSES.has(className));
 
@@ -175,30 +227,8 @@ export const classesForPath = (nodePath: string): string[][] => {
   return out;
 };
 
-// The element's own spacing, in px, for the box the style panel draws over the
-// canvas: hovering `padding-top` there lights the strip of this element that
-// padding-top actually occupies. Read from the computed style rather than the
-// authored value, because that is the question being asked — where is it on
-// the page, not what was typed.
 const SIDES = ['top', 'right', 'bottom', 'left'];
 
-// Where an element's `gap` actually is, as rectangles.
-//
-// Padding and margin are four numbers on the element itself, so the panel can
-// draw them from the box alone. A gap is not: it lives BETWEEN children, and
-// where those children are is a question only the laid-out page can answer —
-// flex wraps, grid places, and neither is reconstructable from the parent's
-// rectangle. So the bands are measured here, in the same viewport coordinates
-// as every other rect, and the app only has to draw them.
-//
-// Measured, but never larger than the gap: with `justify-content:
-// space-between` the space between two children is the gap PLUS the free
-// space shared out between them, and lighting all of that would say `gap` is
-// bigger than it is. The band is capped at the computed gap and sits against
-// the child before it, which is the part of that space the property is
-// actually responsible for.
-// The children of a flex or grid box a gap can be seen between: each laid
-// out, with a box of its own.
 const gapChildRects = (element: Element): DOMRect[] => {
   const kids: DOMRect[] = [];
   for (const child of Array.from(element.children)) {
@@ -206,7 +236,6 @@ const gapChildRects = (element: Element): DOMRect[] => {
       continue;
     }
     const rect = child.getBoundingClientRect();
-    // A child with no box is not somewhere a gap can be seen.
     if (rect.width <= 0 && rect.height <= 0) {
       continue;
     }
@@ -219,8 +248,6 @@ const gapChildRects = (element: Element): DOMRect[] => {
   return kids;
 };
 
-// Children grouped into visual rows: two that overlap vertically are on
-// the same line, whether that line came from flex-wrap or from grid.
 const visualRows = (kids: DOMRect[]): GapRow[] => {
   const byTop = [...kids].sort((left, right) => left.top - right.top || left.left - right.left);
   const rows: GapRow[] = [];
@@ -238,7 +265,6 @@ const visualRows = (kids: DOMRect[]): GapRow[] => {
   return rows;
 };
 
-// Between columns, within each row.
 const columnGapBands = (rows: GapRow[], colGap: number): GapBand[] => {
   const bands: GapBand[] = [];
   for (const row of rows) {
@@ -266,7 +292,6 @@ const columnGapBands = (rows: GapRow[], colGap: number): GapBand[] => {
   return bands;
 };
 
-// Between rows, across the width the children occupy.
 const rowGapBands = (rows: GapRow[], rowGap: number): GapBand[] => {
   const bands: GapBand[] = [];
   for (let i = 1; i < rows.length; i++) {
@@ -288,13 +313,71 @@ const rowGapBands = (rows: GapRow[], rowGap: number): GapBand[] => {
   return bands;
 };
 
+const PX_LENGTH = /^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?px$/i;
+const gapPx = (cs: CSSStyleDeclaration, axis: GapBand['axis']): number => {
+  const value = (axis === 'column' ? cs.columnGap : cs.rowGap).trim();
+  if (value === '' || value === 'normal') {
+    return 0;
+  }
+  if (PX_LENGTH.test(value)) {
+    return Math.max(0, parseFloat(value));
+  }
+  const basisPx = contentBoxPx(cs, axis);
+  const resolved = probeLengthPx(value, basisPx, axis);
+  assert(Number.isFinite(resolved), 'gapPx: a probed gap is a finite number');
+  return Math.max(0, resolved);
+};
+
+const contentBoxPx = (cs: CSSStyleDeclaration, axis: GapBand['axis']): number => {
+  const sides = axis === 'column' ? (['left', 'right'] as const) : (['top', 'bottom'] as const);
+  const size = parseFloat(axis === 'column' ? cs.width : cs.height) || 0;
+  if (cs.boxSizing !== 'border-box') {
+    return Math.max(0, size);
+  }
+  let edges = 0;
+  for (const side of sides) {
+    edges += (parseFloat(cs.getPropertyValue(`padding-${side}`)) || 0) + (parseFloat(cs.getPropertyValue(`border-${side}-width`)) || 0);
+  }
+  return Math.max(0, size - edges);
+};
+
+const probeLengthPx = (value: string, basisPx: number, axis: GapBand['axis']): number => {
+  assert(basisPx >= 0, 'probeLengthPx: a percentage basis is never negative');
+  const body = document.body;
+  if (!body) {
+    return 0;
+  }
+  const reset = 'margin:0;padding:0;border:0;box-sizing:content-box;';
+  const outer = document.createElement('div');
+  outer.setAttribute(PROBE_ATTR, '');
+  outer.setAttribute(
+    'style',
+    `position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;overflow:hidden;${reset}width:${basisPx}px;height:${basisPx}px`,
+  );
+  const inner = document.createElement('div');
+  inner.setAttribute(PROBE_ATTR, '');
+  inner.setAttribute('style', `display:block;${reset}width:0;height:0`);
+  inner.style.setProperty(axis === 'column' ? 'width' : 'height', value);
+  outer.appendChild(inner);
+  body.appendChild(outer);
+  try {
+    const rect = inner.getBoundingClientRect();
+    const size = axis === 'column' ? rect.width : rect.height;
+    return Number.isFinite(size) ? size : 0;
+  } finally {
+    outer.remove();
+  }
+};
+
 export const gapBandsFor = (element: Element, cs: CSSStyleDeclaration): GapBand[] => {
   const display = cs.display;
   if (!/(^|\s)(flex|grid|inline-flex|inline-grid)$/.test(display)) {
     return [];
   }
-  const colGap = parseFloat(cs.columnGap) || 0;
-  const rowGap = parseFloat(cs.rowGap) || 0;
+  const colGap = gapPx(cs, 'column');
+  const rowGap = gapPx(cs, 'row');
+  assert(colGap >= 0, 'gapBandsFor: a column gap is never negative');
+  assert(rowGap >= 0, 'gapBandsFor: a row gap is never negative');
   if (colGap <= 0 && rowGap <= 0) {
     return [];
   }
@@ -304,6 +387,74 @@ export const gapBandsFor = (element: Element, cs: CSSStyleDeclaration): GapBand[
   }
   const rows = visualRows(kids);
   return [...(colGap > 0 ? columnGapBands(rows, colGap) : []), ...(rowGap > 0 ? rowGapBands(rows, rowGap) : [])];
+};
+
+const COLLAPSING_DISPLAYS = new Set(['block', 'list-item', 'flow-root']);
+const ADJOINING_SLACK_PX = 0.5;
+
+const floated = (cs: CSSStyleDeclaration): boolean => cs.float !== 'none' && cs.float !== '';
+
+const inNormalFlow = (cs: CSSStyleDeclaration): boolean =>
+  COLLAPSING_DISPLAYS.has(cs.display) && !floated(cs) && (cs.position === 'static' || cs.position === 'relative' || cs.position === 'sticky');
+
+const flowSibling = (element: Element, direction: 'previous' | 'next'): Element | 'text' | undefined => {
+  let node: Node | undefined = (direction === 'previous' ? element.previousSibling : element.nextSibling) ?? undefined;
+  for (let steps = 0; node && steps < 1000; steps++) {
+    if (isElement(node)) {
+      const cs = window.getComputedStyle(node);
+      if (cs.display !== 'none' && cs.position !== 'absolute' && cs.position !== 'fixed' && !floated(cs)) {
+        return node;
+      }
+    } else if (node.nodeType === 3 && (node.textContent || '').trim() !== '') {
+      return 'text';
+    }
+    node = (direction === 'previous' ? node.previousSibling : node.nextSibling) ?? undefined;
+  }
+  return undefined;
+};
+
+const sideMargin = (cs: CSSStyleDeclaration, side: 'top' | 'bottom'): number => parseFloat(cs.getPropertyValue(`margin-${side}`)) || 0;
+
+const collapseOnSide = (element: Element, cs: CSSStyleDeclaration, side: 'top' | 'bottom') => {
+  const parent = element.parentElement;
+  if (!parent || !inNormalFlow(cs)) {
+    return undefined;
+  }
+  const parentStyle = window.getComputedStyle(parent);
+  if (parentStyle.display !== 'block' && parentStyle.display !== 'flow-root' && parentStyle.display !== 'list-item') {
+    return undefined;
+  }
+  const sibling = flowSibling(element, side === 'top' ? 'previous' : 'next');
+  if (sibling === 'text') {
+    return undefined;
+  }
+  if (sibling) {
+    const siblingStyle = window.getComputedStyle(sibling);
+    if (!inNormalFlow(siblingStyle)) {
+      return undefined;
+    }
+    return { partner: side === 'top' ? ('previous' as const) : ('next' as const), margin: sideMargin(siblingStyle, side === 'top' ? 'bottom' : 'top') };
+  }
+  const box = element.getBoundingClientRect();
+  const parentBox = parent.getBoundingClientRect();
+  const edge = side === 'top' ? box.top - parentBox.top : parentBox.bottom - box.bottom;
+  const inset =
+    side === 'top'
+      ? (parseFloat(parentStyle.borderTopWidth) || 0) + (parseFloat(parentStyle.paddingTop) || 0)
+      : (parseFloat(parentStyle.borderBottomWidth) || 0) + (parseFloat(parentStyle.paddingBottom) || 0);
+  if (Math.abs(edge - inset) > ADJOINING_SLACK_PX) {
+    return undefined;
+  }
+  return { partner: 'parent' as const, margin: sideMargin(parentStyle, side) };
+};
+
+export const marginCollapses = (element: Element, cs: CSSStyleDeclaration): Spacing['collapse'] => {
+  const top = collapseOnSide(element, cs, 'top');
+  const bottom = collapseOnSide(element, cs, 'bottom');
+  if (!top && !bottom) {
+    return undefined;
+  }
+  return { ...(top ? { top } : {}), ...(bottom ? { bottom } : {}) };
 };
 
 export const spacingForPath = (nodePath: string): (Spacing | undefined)[] => {
@@ -321,9 +472,6 @@ export const spacingForPath = (nodePath: string): (Spacing | undefined)[] => {
     try {
       const cs = window.getComputedStyle(element);
       const box = (kind: string) => Object.fromEntries(SIDES.map((side): [string, number] => [side, parseFloat(cs.getPropertyValue(`${kind}-${side}`)) || 0]));
-      // What a length is worth here, so a value being dragged in the panel can
-      // be drawn in pixels before the page has laid it out (withLiveSpacing in
-      // the app): em is this element's font, rem the root's, vw and vh the frame.
       const rootFont = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
       const units = {
         em: parseFloat(cs.fontSize) || rootFont,
@@ -332,27 +480,18 @@ export const spacingForPath = (nodePath: string): (Spacing | undefined)[] => {
         vh: window.innerHeight / 100,
       };
       const gaps = gapBandsFor(element, cs);
-      return { padding: box('padding'), margin: box('margin'), gaps, units };
+      const collapse = marginCollapses(element, cs);
+      return { padding: box('padding'), margin: box('margin'), ...(collapse ? { collapse } : {}), gaps, units };
     } catch {
-      // Whatever went wrong measuring one element, the boxes everything else
-      // depends on still have to be reported.
       return undefined;
     }
   });
 };
 
-// Nodes that render as a line — an empty <div>, an <hr>, a wrapper whose
-// children are all absolutely positioned. They have a box, and the app draws
-// it, but nothing can be *inside* something zero pixels tall, so the hit test
-// below always lands on the parent and they'd be reachable only from the
-// navigator. Hit-test those with a few pixels of slack instead, which is how
-// wide the outline looks anyway.
-const THIN = 3; // a box this flat can't be entered
-const THIN_SLACK = 5; // …so accept the cursor this near it
+const THIN = 3;
+const THIN_SLACK = 5;
 let thinCache: ThinTarget[] | undefined = undefined;
 
-// The widened targets are found again on the next hit test: boxes moved, or
-// the scope that decides what is hit-testable changed.
 export function resetThinCache(): void {
   thinCache = undefined;
 }
@@ -370,8 +509,6 @@ const thinTargets = (): ThinTarget[] => {
       continue;
     }
     const rect = element.getBoundingClientRect();
-    // Fully collapsed (0×0) is left alone: the app draws no outline for it,
-    // so snapping to it would highlight nothing.
     if (rect.width < 1 && rect.height < 1) {
       continue;
     }
@@ -383,9 +520,6 @@ const thinTargets = (): ThinTarget[] => {
   return thinCache;
 };
 
-// The deepest line-thin node the cursor is within slack of. Constrained to
-// descendants of what the normal hit test found, so this only ever refines
-// the answer — it can't jump to something else on the page.
 export const thinAt = (x: number, y: number, best: string | undefined): ThinTarget | undefined => {
   let hit: ThinTarget | undefined = undefined;
   let hitDepth = best ? best.split('.').length : 0;

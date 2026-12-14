@@ -1,6 +1,6 @@
 import { gitWorkspaceBusy } from '../history/gitWorkspaceLease';
 import { managedHostingFromEnvironment, managedPublishConfig } from './managedHosting';
-import { parsePublishSource, type PublishConfig, type PublishTarget } from '../../../vendor/stacki/shared/properties/publishConfig';
+import { deploysFromStacki, parsePublishSource, type PublishConfig, type PublishTarget } from '../../../vendor/stacki/shared/properties/publishConfig';
 import { deployHosting, runPublishScripts } from '../../../vendor/stacki/electron/project/publishCommands';
 import { readMetadataSource } from '../settings/projectMetadata';
 import { deploymentFromEnvironment } from './deployment';
@@ -19,6 +19,8 @@ import { published, publishFailure, PublishFailure } from './publishFailure';
 import { record, string } from '../../shared/validation';
 import { SerialQueue } from '../../shared/serialQueue';
 import type { ReviewReceipt } from '../../../vendor/stacki/shared/properties/publishReview';
+import type { MessageRef } from '../../../vendor/stacki/shared/core/i18n/messageReference';
+import { described, type Described } from '../../../vendor/stacki/shared/properties/i18n/messageRef';
 
 export type PublishStage = 'preparing' | 'building' | 'committing' | 'cleanup' | 'deploying';
 export type PublishState =
@@ -36,10 +38,12 @@ export type PublishState =
       readonly sha: string;
       readonly url: string;
       readonly cleanupWarning?: string;
+      readonly cleanupWarningRef?: MessageRef | undefined;
       readonly github?: 'skipped';
       readonly deployment?: 'live' | 'pending';
+      readonly custom?: 'github' | 'script';
     }
-  | { readonly kind: 'failed'; readonly id: string; readonly message: string };
+  | { readonly kind: 'failed'; readonly id: string; readonly message: string; readonly messageRef?: MessageRef | undefined };
 export class Publisher {
   private current: PublishState = { kind: 'idle' };
   private readonly listeners = new Set<(state: PublishState) => void>();
@@ -69,13 +73,16 @@ export class Publisher {
     readonly persistDraft?: () => Promise<void>,
     readonly managedHosting = managedHostingFromEnvironment(),
   ) {}
-  start(target: PublishTarget = 'all'): PublishState {
+  /** Who asked for the running publish, when they are not a GitHub person: named in its commit message (publishAttribution.ts). */
+  private editor: string | undefined;
+  start(target: PublishTarget = 'all', editor?: string): PublishState {
     if (!this.github && target !== 'hosting') {
       throw new Error('Configure the GitHub App and repository before publishing.');
     }
     if (!this.running) {
       // Respond before building. The browser polls this job instead of holding
       // one request open through a build, GitHub commit, and storage cleanup.
+      this.editor = editor;
       void this.publish(target).catch((error: unknown) => {
         queueMicrotask(() => {
           throw error;
@@ -89,7 +96,7 @@ export class Publisher {
       throw new Error('Configure the GitHub App and repository before publishing.');
     }
     if (gitWorkspaceBusy(this.root)) {
-      throw new PublishFailure('Wait for the Git operation to finish before publishing.');
+      throw new PublishFailure(described('publish.studio.error.gitBusy'));
     }
     if (this.running) {
       throw new Error('A publish is already running');
@@ -112,9 +119,13 @@ export class Publisher {
           .then(ok, publishFailure),
       );
       const config = managedPublishConfig(storedConfig, target, this.deploy ? this.managedHosting : undefined);
+      if (target !== 'github' && config.customHosting?.deploy === 'link' && config.githubWorkflow?.kind !== 'pull-request') {
+        // Refused before anything is built or committed: Studio keeps no deploy links.
+        throw new PublishFailure(described('publish.custom.link.studio'));
+      }
       if (config.githubWorkflow?.kind === 'pull-request') {
         if (target === 'hosting') {
-          throw new PublishFailure('Submit changes for review and deploy the merged branch through your repository workflow.');
+          throw new PublishFailure(described('error.publish.reviewHint'));
         }
         return await this.submitReview(temporary, progress);
       }
@@ -128,11 +139,9 @@ export class Publisher {
       if (!(error instanceof PublishFailure)) {
         throw error;
       }
-      this.state = {
-        kind: 'failed',
-        id,
-        message: (savedToGitHub ? 'Saved to GitHub. Remaining publish steps failed: ' : '') + (error instanceof Error ? error.message : 'Publish failed'),
-      };
+      // After a GitHub save, the earlier failure's English text travels as a parameter: a composite cannot reuse its reference.
+      const problem = savedToGitHub ? described('publish.studio.error.savedThenFailed', { message: error.message }) : error.problem;
+      this.state = { kind: 'failed', id, message: problem.message, ...(problem.messageRef === undefined ? {} : { messageRef: problem.messageRef }) };
       return this.state;
     } finally {
       this.running = false;
@@ -159,26 +168,29 @@ export class Publisher {
     const deployment =
       target === 'github'
         ? undefined
-        : config.hosting.provider !== 'none'
-          ? await this.deployConfigured(snapshot, progress, config)
+        : deploysFromStacki(config)
+          ? await this.deployConfigured(snapshot, progress, config, target)
           : this.deploy
             ? await this.confirmDeployment(result.sha, progress)
             : undefined;
-    if (target !== 'github' && config.hosting.provider !== 'none') {
+    if (target !== 'github' && deploysFromStacki(config)) {
       await afterPublish(snapshot, config, target, { hostingComplete: deployment === 'live' });
     }
     this.state = {
       kind: 'committed',
       id: progress.id,
       ...result,
-      ...(cleanupWarning ? { cleanupWarning } : {}),
+      ...(cleanupWarning
+        ? { cleanupWarning: cleanupWarning.message, ...(cleanupWarning.messageRef === undefined ? {} : { cleanupWarningRef: cleanupWarning.messageRef }) }
+        : {}),
       ...(deployment ? { deployment } : {}),
+      ...customHandoff(config, target),
     };
     return this.state;
   }
   private async submitReview(temporary: string, progress: Extract<PublishState, { kind: 'building' }>): Promise<PublishState> {
     if (!this.github?.review) {
-      throw new PublishFailure('This repository connection does not support pull request review.');
+      throw new PublishFailure(described('publish.studio.error.noReview'));
     }
     if (this.refresh) {
       published(await this.refresh().then(ok, publishFailure));
@@ -228,20 +240,17 @@ export class Publisher {
             })
             .then(ok, publishFailure),
         );
-        if (target !== 'github' && config.hosting.provider !== 'none') {
+        if (target !== 'github' && deploysFromStacki(config)) {
           published(await createHostingSnapshot(this.root, snapshot));
         }
-        const sourceRoot = target !== 'github' && config.hosting.provider !== 'none' ? snapshot : this.root;
-        const source = published(await capturePublishSource(sourceRoot, path.dirname(snapshot), { assetRoot: this.root }));
+        const sourceRoot = target !== 'github' && deploysFromStacki(config) ? snapshot : this.root;
+        const captured = published(await capturePublishSource(sourceRoot, path.dirname(snapshot), { assetRoot: this.root }));
+        const source = { ...captured, editor: this.editor };
         return { source, expectedHead };
       });
-      if (target !== 'github' && config.hosting.provider !== 'none') {
+      if (target !== 'github' && deploysFromStacki(config)) {
         this.state = { ...progress, stage: 'building' };
-        published(
-          await runPublishScripts(snapshot, config.beforePublish, {
-            STACKI_PUBLISH_TARGET: target,
-          }).then(ok, publishFailure),
-        );
+        published(await runPublishScripts(snapshot, config.beforePublish, productionEnvironment(target)).then(ok, publishFailure));
         if (config.buildScript === 'build') {
           published(await this.build(snapshot).then(ok, publishFailure));
         } else {
@@ -258,33 +267,34 @@ export class Publisher {
       }
       published(await rm(path.dirname(snapshot), { recursive: true, force: true }).then(ok, publishFailure));
     }
-    throw new PublishFailure('GitHub is changing too quickly. Try publishing again.');
+    throw new PublishFailure(described('publish.studio.error.tooFast'));
   }
-  private async deployConfigured(snapshot: string, progress: Extract<PublishState, { kind: 'building' }>, config: PublishConfig): Promise<'live'> {
+  private async deployConfigured(
+    snapshot: string,
+    progress: Extract<PublishState, { kind: 'building' }>,
+    config: PublishConfig,
+    target: PublishTarget,
+  ): Promise<'live'> {
     this.state = { ...progress, stage: 'deploying', deployment: 'pending' };
-    published(await deployHosting(snapshot, config).then(ok, publishFailure));
+    published(await deployHosting(snapshot, config, productionEnvironment(target)).then(ok, publishFailure));
     return 'live';
   }
   private async publishHosting(snapshot: string, progress: Extract<PublishState, { kind: 'building' }>, config: PublishConfig): Promise<PublishState> {
-    if (config.hosting.provider === 'none') {
-      throw new PublishFailure('Choose a hosting provider in Publish settings.');
+    if (!deploysFromStacki(config)) {
+      throw new PublishFailure(described(config.customHosting === undefined ? 'error.publish.chooseHosting' : 'publish.custom.autoDeploy'));
     }
     await this.coordinator.run(async () => {
       await this.persistDraft?.();
       published(await createHostingSnapshot(this.root, snapshot));
     });
     this.state = { ...progress, stage: 'building', deployment: 'pending' };
-    published(
-      await runPublishScripts(snapshot, config.beforePublish, {
-        STACKI_PUBLISH_TARGET: 'hosting',
-      }).then(ok, publishFailure),
-    );
+    published(await runPublishScripts(snapshot, config.beforePublish, productionEnvironment('hosting')).then(ok, publishFailure));
     if (config.buildScript === 'build') {
       published(await this.build(snapshot).then(ok, publishFailure));
     } else {
       published(await runPublishScripts(snapshot, [config.buildScript]).then(ok, publishFailure));
     }
-    await this.deployConfigured(snapshot, progress, config);
+    await this.deployConfigured(snapshot, progress, config, 'hosting');
     await afterPublish(snapshot, config, 'hosting', { hostingComplete: true });
     this.state = {
       kind: 'committed',
@@ -293,6 +303,7 @@ export class Publisher {
       url: '',
       github: 'skipped',
       deployment: 'live',
+      ...customHandoff(config, 'hosting'),
     };
     return this.state;
   }
@@ -305,19 +316,33 @@ export class Publisher {
       return 'pending';
     }
   }
-  private async cleanPublishedAssets(files: readonly PublishedFile[], sha: string) {
+  private async cleanPublishedAssets(files: readonly PublishedFile[], sha: string): Promise<Described | undefined> {
     try {
-      return (await this.cleanup?.(files, sha))?.warning;
+      const warning = (await this.cleanup?.(files, sha))?.warning;
+      // The storage cleanup writes its own sentence (already in the server's language), so it has no reference here.
+      return warning === undefined ? undefined : { message: warning };
     } catch (error: unknown) {
       publishFailure(error);
-      return 'Published successfully. Storage cleanup will retry after the next GitHub publish.';
+      return described('publish.studio.error.cleanupRetry');
     }
   }
 }
 
+function productionEnvironment(target: PublishTarget): Readonly<Record<string, string>> {
+  return { STACKI_PUBLISH_TARGET: target, STACKI_PUBLISH_ENV: 'production' };
+}
+
+/** For a custom host: how far Studio saw the publish go, so nothing says the site is live. */
+function customHandoff(config: PublishConfig, target: PublishTarget): { readonly custom?: 'github' | 'script' } {
+  if (config.customHosting === undefined) {
+    return {};
+  }
+  return { custom: target !== 'github' && config.customHosting.deploy === 'script' ? 'script' : 'github' };
+}
+
 export async function runBuild(root: string): Promise<void> {
   // A bounded child heap leaves room for the preview and Git on the standard-2 container.
-  await runPublishScripts(root, ['build'], { NODE_OPTIONS: '--max-old-space-size=2048' });
+  await runPublishScripts(root, ['build'], { NODE_OPTIONS: '--max-old-space-size=2048', STACKI_PUBLISH_ENV: 'production' });
 }
 export function githubFromEnvironment(root?: string) {
   const backend = process.env['STUDIO_BACKEND_URL'];
@@ -346,10 +371,12 @@ export function githubFromEnvironment(root?: string) {
 
 async function afterPublish(snapshot: string, config: PublishConfig, target: PublishTarget, options: { readonly hostingComplete: boolean }) {
   try {
-    await runPublishScripts(snapshot, config.afterPublish, { STACKI_PUBLISH_TARGET: target });
+    await runPublishScripts(snapshot, config.afterPublish, productionEnvironment(target));
   } catch (error: unknown) {
     const failure = publishFailure(error);
-    const message = failure.ok ? '' : failure.error.message;
-    throw new PublishFailure((options.hostingComplete ? 'Hosting deployment completed. ' : '') + message);
+    const problem: Described = failure.ok ? { message: '' } : { message: failure.error.message, messageRef: failure.error.messageRef };
+    // The completed-hosting note is a sentence of its own around the failure text, which is English as received.
+    const done = config.customHosting === undefined ? 'publish.studio.error.hostingDoneThen' : 'publish.custom.scriptDoneThen';
+    throw new PublishFailure(options.hostingComplete ? described(done, { message: problem.message }) : problem);
   }
 }

@@ -1,182 +1,196 @@
-// The rich text editor's toolbar: the block the caret is in, the marks, lists,
-// links and rules, and undo. Each control shows whether it applies where the
-// caret is, and its tooltip names its keyboard shortcut. Buttons never take
-// focus from the text, so the selection they act on stays where it was.
-import type { ReactNode } from 'react';
+import { useCallback, useEffect, type ReactNode, type RefCallback } from 'react';
+import { useCoarsePointer } from './coarsePointer';
+import { useTranslate } from '../lib/i18n/useTranslate';
+import type { MessageKey, Translator } from '../lib/i18n/localeContext';
 import Dropdown from './Dropdown';
-import type { FormatState, Mark, RichTextAction } from './richTextCommands';
-import {
-  BoldIcon,
-  BulletListIcon,
-  ClearFormatIcon,
-  InlineCodeIcon,
-  ItalicIcon,
-  LinkIcon,
-  NumberListIcon,
-  QuoteIcon,
-  RedoIcon,
-  RuleIcon,
-  StrikeIcon,
-  UnderlineIcon,
-  UndoIcon,
-} from './richTextIcons';
+import { MoreIcon } from './Icons';
+import Menu, { useMenuTrigger, type MenuEntry } from './Menu';
+import type { FormatState, RawBlock, RichTextAction } from './richTextCommands';
 import type { Block } from './richTextModel';
+import type { RichFeature } from './richTextFormat';
+import { richToolsFor, splitTools, type RichTool } from './richToolbarModel';
+import { MOD, RICH_TOOL_SPECS, richToolLabel, type FieldTool } from './richToolbarTools';
+import { useToolbarFit } from './useToolbarFit';
+
+export { MOD } from './richToolbarTools';
 
 interface Props {
   readonly format: FormatState;
-  readonly source: boolean;
-  /** Markup the editor cannot show locks the visual controls; HTML still edits it. */
   readonly locked: boolean;
   readonly onAction: (action: RichTextAction) => void;
-  readonly onToggleSource: () => void;
-  readonly onFormat: () => void;
+  readonly onImage?: (() => void) | undefined;
+  readonly onGfm?: ((tool: Exclude<FieldTool, 'image' | 'component'>, anchor: HTMLElement | undefined) => void) | undefined;
+  readonly features?: ReadonlySet<RichFeature> | undefined;
+  readonly onComponent?: (() => void) | undefined;
 }
 
-/** The platform's modifier as tooltips write it. */
-export const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
-
-const BLOCK_OPTIONS: readonly {
+const BLOCK_CHOICES: readonly {
   readonly value: Block;
-  readonly label: string;
+  readonly label: MessageKey;
+  readonly level?: number;
   readonly hint: string;
 }[] = [
-  { value: 'p', label: 'Paragraph', hint: `${MOD}⌥0` },
-  { value: 'h1', label: 'Heading 1', hint: '#' },
-  { value: 'h2', label: 'Heading 2', hint: '##' },
-  { value: 'h3', label: 'Heading 3', hint: '###' },
-  { value: 'h4', label: 'Heading 4', hint: '####' },
-  { value: 'h5', label: 'Heading 5', hint: '#####' },
-  { value: 'h6', label: 'Heading 6', hint: '######' },
-  { value: 'blockquote', label: 'Quote', hint: '>' },
-  { value: 'pre', label: 'Code block', hint: '```' },
+  { value: 'p', label: 'ui.htmlToolbar.paragraph', hint: `${MOD}⌥0` },
+  { value: 'h1', label: 'ui.htmlToolbar.heading', level: 1, hint: '#' },
+  { value: 'h2', label: 'ui.htmlToolbar.heading', level: 2, hint: '##' },
+  { value: 'h3', label: 'ui.htmlToolbar.heading', level: 3, hint: '###' },
+  { value: 'h4', label: 'ui.htmlToolbar.heading', level: 4, hint: '####' },
+  { value: 'h5', label: 'ui.htmlToolbar.heading', level: 5, hint: '#####' },
+  { value: 'h6', label: 'ui.htmlToolbar.heading', level: 6, hint: '######' },
+  { value: 'blockquote', label: 'ui.htmlToolbar.quote', hint: '>' },
+  { value: 'pre', label: 'ui.htmlToolbar.codeBlock', hint: '```' },
 ];
-
-const MARK_BUTTONS: readonly {
-  readonly mark: Mark;
-  readonly label: string;
-  readonly keys: string;
-  readonly icon: ReactNode;
-}[] = [
-  { mark: 'bold', label: 'Bold', keys: `${MOD}B`, icon: <BoldIcon size={14} /> },
-  { mark: 'italic', label: 'Italic', keys: `${MOD}I`, icon: <ItalicIcon size={14} /> },
-  { mark: 'underline', label: 'Underline', keys: `${MOD}U`, icon: <UnderlineIcon size={14} /> },
-  { mark: 'strike', label: 'Strikethrough', keys: `${MOD}⇧X`, icon: <StrikeIcon size={14} /> },
-  { mark: 'code', label: 'Inline code', keys: `${MOD}E`, icon: <InlineCodeIcon size={14} /> },
-  { mark: 'superscript', label: 'Superscript', keys: `${MOD}.`, icon: <ScriptIcon at="sup" /> },
-  { mark: 'subscript', label: 'Subscript', keys: `${MOD},`, icon: <ScriptIcon at="sub" /> },
-];
-
-// The letter x with a small figure raised (x²) or lowered (x₂).
-function ScriptIcon(props: { readonly at: 'sup' | 'sub' }) {
-  return (
-    <span className="html-script-icon" aria-hidden="true">
-      x<span className={props.at === 'sup' ? 'is-raised' : 'is-lowered'}>2</span>
-    </span>
-  );
-}
 
 export function HtmlToolbar(props: Props) {
-  const { format, onAction } = props;
-  const visual = !props.source;
+  const { format, onAction, onImage, onGfm } = props;
+  const translate = useTranslate();
+  const touch = useCoarsePointer();
+  const tools = richToolsFor({ image: onImage !== undefined, history: touch, features: props.features, gfm: onGfm !== undefined });
+  const fit = useToolbarFit(tools.length);
+  const split = splitTools(tools, fit.count ?? tools.length);
+  const press = (tool: RichTool): void => {
+    const action = RICH_TOOL_SPECS[tool].action;
+    if (action === 'image') {
+      onImage?.();
+    } else if (action === 'component') {
+      props.onComponent?.();
+    } else if (action === 'table' || action === 'taskList' || action === 'footnote') {
+      const row = document.activeElement?.closest('.html-field') ?? undefined;
+      const anchor = row?.querySelector<HTMLElement>(`[data-tool="${tool}"]`) ?? row?.querySelector<HTMLElement>('.html-tool-more') ?? undefined;
+      onGfm?.(action, anchor ?? undefined);
+    } else {
+      onAction(action);
+    }
+  };
+  const blockOptions = BLOCK_CHOICES.map((choice) => ({
+    value: choice.value,
+    label: translate(choice.label, { level: choice.level ?? 0 }),
+    hint: choice.hint,
+  }));
   return (
-    <div className="html-toolbar" role="toolbar" aria-label="Text formatting">
-      {visual && (
-        <fieldset className="html-toolbar-controls" disabled={props.locked}>
-          <Dropdown
-            className="html-block-style"
-            ariaLabel="Text style"
-            value={format.block}
-            // Choosing is a click: hovering a style must not restyle the text.
-            livePreview={false}
-            options={BLOCK_OPTIONS}
-            onChange={(block) => onAction({ kind: 'block', block })}
-          />
-          <span className="html-toolbar-group">
-            {MARK_BUTTONS.map((button) => (
-              <ToolButton
-                key={button.mark}
-                label={button.label}
-                keys={button.keys}
-                pressed={format.marks.has(button.mark)}
-                onPress={() => onAction({ kind: 'mark', mark: button.mark })}
-              >
-                {button.icon}
-              </ToolButton>
-            ))}
-          </span>
-          <InsertButtons format={format} onAction={onAction} />
-        </fieldset>
-      )}
-      {props.source && (
-        <button type="button" className="html-source-toggle html-format" title="Lay the HTML out to read" onClick={props.onFormat}>
-          Format
-        </button>
-      )}
-      <button
-        type="button"
-        className="html-source-toggle"
-        aria-pressed={props.source}
-        title={props.source ? 'Back to the visual editor' : 'Edit the HTML'}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={props.onToggleSource}
-      >
-        {props.source ? 'Visual' : 'HTML'}
-      </button>
+    <div className="html-toolbar" role="toolbar" aria-label={translate('ui.htmlToolbar.ariaLabel')}>
+      <fieldset ref={fit.row} className="html-toolbar-controls" disabled={props.locked}>
+        <Dropdown<Block | 'raw'>
+          className="html-block-style"
+          ariaLabel={translate('ui.htmlToolbar.textStyle')}
+          value={format.raw === undefined ? format.block : 'raw'}
+          disabled={format.raw !== undefined}
+          livePreview={false}
+          options={format.raw === undefined ? blockOptions : [...blockOptions, { value: 'raw' as const, label: rawLabel(format.raw, translate), hint: '' }]}
+          onChange={(block) => {
+            if (block !== 'raw') {
+              onAction({ kind: 'block', block });
+            }
+          }}
+        />
+        {split.inline.map((tool) => {
+          const spec = RICH_TOOL_SPECS[tool];
+          return (
+            <ToolButton
+              key={tool}
+              tool={tool}
+              label={translate(richToolLabel(tool, format))}
+              keys={spec.keys}
+              pressed={spec.pressed(format)}
+              onPress={() => press(tool)}
+            >
+              {spec.icon}
+            </ToolButton>
+          );
+        })}
+        <MoreTools sections={split.sections} format={format} more={fit.more} onPress={press} />
+      </fieldset>
     </div>
   );
 }
 
-// Links, lists, quote, rule, clearing, and history.
-function InsertButtons(props: Pick<Props, 'format' | 'onAction'>) {
-  const { format, onAction } = props;
-  const quote = format.block === 'blockquote';
+function rawLabel(raw: RawBlock, translate: Translator): string {
+  switch (raw.kind) {
+    case 'component':
+      return raw.name === '' ? translate('ui.richMdx.componentBlock') : raw.name;
+    case 'html':
+      return translate('ui.htmlToolbar.htmlBlock');
+    case 'imports':
+      return translate('ui.richMdx.importLines');
+    default: {
+      const exhaustive: never = raw;
+      return exhaustive;
+    }
+  }
+}
+
+function MoreTools(props: {
+  readonly sections: readonly (readonly RichTool[])[];
+  readonly format: FormatState;
+  readonly more: RefCallback<HTMLButtonElement>;
+  readonly onPress: (tool: RichTool) => void;
+}) {
+  const translate = useTranslate();
+  const trigger = useMenuTrigger();
+  const idle = props.sections.length === 0;
+  const { open, close } = trigger;
+  const attachTrigger = trigger.ref;
+  const attachMore = props.more;
+  const attach = useCallback<RefCallback<HTMLButtonElement>>(
+    (element) => {
+      attachTrigger(element);
+      attachMore(element);
+    },
+    [attachTrigger, attachMore],
+  );
+  useEffect(() => {
+    if (idle && open) {
+      close();
+    }
+  }, [idle, open, close]);
+  const label = translate('ui.htmlToolbar.more');
+  const entries: MenuEntry[] = [];
+  props.sections.forEach((section, at) => {
+    if (at > 0) {
+      entries.push({ kind: 'divider', id: `divider-${String(at)}` });
+    }
+    for (const tool of section) {
+      const spec = RICH_TOOL_SPECS[tool];
+      const pressed = spec.pressed(props.format);
+      entries.push({
+        kind: 'item',
+        id: tool,
+        label: translate(richToolLabel(tool, props.format)),
+        icon: spec.icon,
+        ...(spec.keys === '' ? {} : { shortcut: spec.keys }),
+        ...(pressed === undefined ? {} : { checked: pressed, checkRole: 'checkbox' as const }),
+        onSelect: () => props.onPress(tool),
+      });
+    }
+  });
+  const anyOn = props.sections.some((section) => section.some((tool) => RICH_TOOL_SPECS[tool].pressed(props.format) === true));
   return (
     <>
-      <span className="html-toolbar-group">
-        <ToolButton label={format.link ? 'Edit link' : 'Link'} keys={`${MOD}K`} pressed={format.link !== undefined} onPress={() => onAction({ kind: 'link' })}>
-          <LinkIcon size={14} />
-        </ToolButton>
-      </span>
-      <span className="html-toolbar-group">
-        <ToolButton label="Bulleted list" keys={`${MOD}⇧8`} pressed={format.list === 'ul'} onPress={() => onAction({ kind: 'list', list: 'ul' })}>
-          <BulletListIcon size={14} />
-        </ToolButton>
-        <ToolButton label="Numbered list" keys={`${MOD}⇧7`} pressed={format.list === 'ol'} onPress={() => onAction({ kind: 'list', list: 'ol' })}>
-          <NumberListIcon size={14} />
-        </ToolButton>
-        <ToolButton label="Quote" keys={`${MOD}⇧9`} pressed={quote} onPress={() => onAction({ kind: 'block', block: 'blockquote' })}>
-          <QuoteIcon size={14} />
-        </ToolButton>
-        <ToolButton label="Divider" keys="---" onPress={() => onAction({ kind: 'rule' })}>
-          <RuleIcon size={14} />
-        </ToolButton>
-      </span>
-      <HistoryButtons onAction={onAction} />
+      <button
+        ref={attach}
+        type="button"
+        className={`html-tool html-tool-more${idle ? ' is-idle' : ''}${anyOn ? ' has-on' : ''}`}
+        data-tooltip={label}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={trigger.open}
+        aria-hidden={idle ? true : undefined}
+        tabIndex={idle ? -1 : undefined}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={trigger.toggle}
+      >
+        <MoreIcon size={14} />
+      </button>
+      {!idle && <Menu open={open} anchor={trigger.anchor} entries={entries} label={label} placement="below-end" widthPxMin={200} onClose={close} />}
     </>
   );
 }
 
-function HistoryButtons(props: Pick<Props, 'onAction'>) {
-  const { onAction } = props;
-  return (
-    <span className="html-toolbar-group">
-      <ToolButton label="Clear formatting" keys={`${MOD}\\`} onPress={() => onAction({ kind: 'clear' })}>
-        <ClearFormatIcon size={14} />
-      </ToolButton>
-      <ToolButton label="Undo" keys={`${MOD}Z`} onPress={() => onAction({ kind: 'history', step: 'undo' })}>
-        <UndoIcon size={14} />
-      </ToolButton>
-      <ToolButton label="Redo" keys={`${MOD}⇧Z`} onPress={() => onAction({ kind: 'history', step: 'redo' })}>
-        <RedoIcon size={14} />
-      </ToolButton>
-    </span>
-  );
-}
-
 function ToolButton(props: {
+  readonly tool: RichTool;
   readonly label: string;
   readonly keys: string;
-  readonly pressed?: boolean;
+  readonly pressed: boolean | undefined;
   readonly children: ReactNode;
   readonly onPress: () => void;
 }) {
@@ -184,10 +198,10 @@ function ToolButton(props: {
     <button
       type="button"
       className="html-tool"
-      title={`${props.label}  ${props.keys}`}
+      data-tool={props.tool}
+      data-tooltip={props.keys === '' ? props.label : `${props.label}  ${props.keys}`}
       aria-label={props.label}
       aria-pressed={props.pressed}
-      // The text keeps focus, and with it the selection this acts on.
       onMouseDown={(event) => event.preventDefault()}
       onClick={props.onPress}
     >

@@ -1,15 +1,9 @@
-// Package locations and import spelling are separate: an alias must never turn an
-// installed component into an editable local file with the same display name.
 import { record, text } from '../core/boundary';
+import { LIMITS, PLATFORM_LIMITS } from '../core/limits';
 
 export const COMPONENT_SOURCE_FILE = '.stacki/component-sources.json';
 export const COMPONENT_SOURCE_LIMITS = {
-  sourcesMax: 16,
-  filesMax: 10000,
-  directoriesMax: 1000,
-  sourceBytesMax: 1024 * 1024,
-  sourceBytesTotalMax: 16 * 1024 * 1024,
-  configBytesMax: 16384,
+  sourcesMax: PLATFORM_LIMITS.arrayLengthMax,
 } as const;
 
 export interface PackageComponentSource {
@@ -32,8 +26,8 @@ export function parseComponentSources(input: unknown): ComponentSources {
     throw new Error('Unsupported component sources version.');
   }
   const sources = value['sources'];
-  if (!Array.isArray(sources) || sources.length > COMPONENT_SOURCE_LIMITS.sourcesMax) {
-    throw new Error('Component sources must contain at most 16 entries.');
+  if (!Array.isArray(sources)) {
+    throw new Error('Component sources must be a list.');
   }
   const parsed = sources.map(parsePackageComponentSource);
   for (const [index, source] of parsed.entries()) {
@@ -72,8 +66,8 @@ export function componentSourceRoot(source: PackageComponentSource): string {
 
 export function componentImportPath(input: unknown): string {
   const value = text(input);
-  if (value.length > 500 || !/^(?:@\/|@?[\w-])[\w@./-]*\.astro$/.test(value)) {
-    throw new Error('Expected a bounded component import specifier.');
+  if (value.length > LIMITS.ipcPathCharsMax || !/^(?:@\/|@?[\w-])[\w@./-]*\.astro$/.test(value)) {
+    throw new Error('Expected a component import specifier.');
   }
   if (value.split('/').some((segment) => segment === '..' || segment === '.')) {
     throw new Error('Component imports cannot traverse directories.');
@@ -87,7 +81,7 @@ function parsePackageComponentSource(input: unknown): PackageComponentSource {
     throw new Error('Component sources currently support installed packages.');
   }
   const directory = text(value['directory']);
-  if (directory.length > 300 || !/^[\w-]+(?:\/[\w-]+)*$/.test(directory)) {
+  if (directory.length > LIMITS.ipcPathCharsMax || !/^[\w-]+(?:\/[\w-]+)*$/.test(directory)) {
     throw new Error('Component source directory must be relative to its package.');
   }
   const importPrefix = text(value['importPrefix']);

@@ -4,7 +4,9 @@
   "account_id": "1138b58e0e939d00d48ad87334e14283",
   "main": "../src/cloudflare/worker.ts",
   "compatibility_date": "2026-10-16",
-  "compatibility_flags": ["nodejs_compat"],
+  // enable_request_signal: a request whose browser left aborts its signal, so the container can release it and
+  // sleep (src/cloudflare/abandonedResponse.ts). Without it the container can stay awake (and billed) around the clock.
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "workers_dev": false,
   // Studio and its isolated preview live on sibling subdomains of the site.
   "routes": [

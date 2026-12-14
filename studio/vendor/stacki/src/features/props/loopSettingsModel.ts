@@ -1,18 +1,15 @@
-// The words and menus of the loop's list settings, apart from the React that
-// draws them: what each operator and order is called for a field of each kind,
-// the one-line summary a filter or sort shows when closed, and the check a
-// half-made filter must pass before it is written. Pure, so it is tested
-// without a DOM (test/renderer/props/loopSettings.test.js).
 
 import { assert } from '../../../shared/core/assert';
+import { ENGLISH_TRANSLATE } from '../../../shared/properties/i18n/englishTranslator';
+import type { MessageKey, Translator } from '../../../shared/properties/i18n/messageRef';
 import type { LoopReading } from '../../editor/loopQueryRead';
+import type { LoopSection, LoopSections } from '../../editor/loopSections';
 import { parseExpression } from '../../editor/loopSyntax';
 import { readGroq } from '../../editor/groqSyntax';
 import {
   emptyQuery,
   isDateValue,
   isDocumentId,
-  LOOP_QUERY_LIMITS,
   operatorsFor,
   type LoopQuery,
   type LoopCondition,
@@ -27,23 +24,23 @@ import {
 import type { CatalogField } from './loopCatalog';
 import { titled } from './loopCatalog';
 
-const OPERATOR_LABELS: Readonly<Record<LoopOperator, string>> = {
-  is: 'Equals',
-  isNot: 'Does not equal',
-  contains: 'Contains',
-  has: 'Includes',
-  isSet: 'Is set',
-  isEmpty: 'Is not set',
-  isTrue: 'Is on',
-  isFalse: 'Is off',
-  greater: 'Greater than',
-  less: 'Less than',
-  atLeast: 'At least',
-  atMost: 'At most',
-  before: 'Is before',
-  after: 'Is after',
-  inPast: 'Is in the past',
-  inFuture: 'Is in the future',
+const OPERATOR_KEYS: Readonly<Record<LoopOperator, MessageKey>> = {
+  is: 'props.loop.operator.is',
+  isNot: 'props.loop.operator.isNot',
+  contains: 'props.loop.operator.contains',
+  has: 'props.loop.operator.has',
+  isSet: 'props.loop.operator.isSet',
+  isEmpty: 'props.loop.operator.isEmpty',
+  isTrue: 'props.loop.operator.isTrue',
+  isFalse: 'props.loop.operator.isFalse',
+  greater: 'props.loop.operator.greater',
+  less: 'props.loop.operator.less',
+  atLeast: 'props.loop.operator.atLeast',
+  atMost: 'props.loop.operator.atMost',
+  before: 'props.loop.operator.before',
+  after: 'props.loop.operator.after',
+  inPast: 'props.loop.operator.inPast',
+  inFuture: 'props.loop.operator.inFuture',
 };
 
 const OPERATOR_SYMBOLS: Partial<Readonly<Record<LoopOperator, string>>> = {
@@ -55,29 +52,28 @@ const OPERATOR_SYMBOLS: Partial<Readonly<Record<LoopOperator, string>>> = {
   atMost: '≤',
 };
 
-export function operatorLabel(operator: LoopOperator): string {
-  return OPERATOR_LABELS[operator];
+export function operatorLabel(operator: LoopOperator, translate: Translator = ENGLISH_TRANSLATE): string {
+  return translate(OPERATOR_KEYS[operator]);
 }
 
-/** The ways to order a field's values, named for what they are. */
-export function orderLabels(order: LoopSortOrder): { readonly ascending: string; readonly descending: string } {
+export function orderLabels(order: LoopSortOrder, translate: Translator = ENGLISH_TRANSLATE): { readonly ascending: string; readonly descending: string } {
   switch (order) {
     case 'text':
-      return { ascending: 'A to Z', descending: 'Z to A' };
+      return { ascending: translate('props.loop.order.text.ascending'), descending: translate('props.loop.order.text.descending') };
     case 'number':
-      return { ascending: 'Smallest to largest', descending: 'Largest to smallest' };
+      return { ascending: translate('props.loop.order.number.ascending'), descending: translate('props.loop.order.number.descending') };
     case 'date':
-      return { ascending: 'Oldest to newest', descending: 'Newest to oldest' };
+      return { ascending: translate('props.loop.order.date.ascending'), descending: translate('props.loop.order.date.descending') };
     case 'boolean':
-      return { ascending: 'Is Off First', descending: 'Is On First' };
+      return { ascending: translate('props.loop.order.boolean.ascending'), descending: translate('props.loop.order.boolean.descending') };
     case 'natural':
-      return { ascending: 'A to Z, numbers in order', descending: 'Z to A, numbers in order' };
+      return { ascending: translate('props.loop.order.natural.ascending'), descending: translate('props.loop.order.natural.descending') };
     case 'length':
-      return { ascending: 'Shortest first', descending: 'Longest first' };
+      return { ascending: translate('props.loop.order.length.ascending'), descending: translate('props.loop.order.length.descending') };
     case 'count':
-      return { ascending: 'Fewest items first', descending: 'Most items first' };
+      return { ascending: translate('props.loop.order.count.ascending'), descending: translate('props.loop.order.count.descending') };
     case 'fileSize':
-      return { ascending: 'Smallest file first', descending: 'Largest file first' };
+      return { ascending: translate('props.loop.order.fileSize.ascending'), descending: translate('props.loop.order.fileSize.descending') };
     default: {
       const exhaustive: never = order;
       return exhaustive;
@@ -85,14 +81,23 @@ export function orderLabels(order: LoopSortOrder): { readonly ascending: string;
   }
 }
 
-/** The key the Source menu knows the current list by. */
 export type SourceKey = 'empty' | 'custom' | `astro:${string}` | `sanity:${string}` | `value:${string}`;
 
 export function sourceKey(source: LoopSource): SourceKey {
-  return source.kind === 'astro' ? `astro:${source.collection}` : `sanity:${source.collection}`;
+  switch (source.kind) {
+    case 'astro':
+      return `astro:${source.collection}`;
+    case 'sanity':
+      return `sanity:${source.collection}`;
+    case 'list':
+      return `value:${source.collection}`;
+    default: {
+      const exhaustive: never = source.kind;
+      return exhaustive;
+    }
+  }
 }
 
-/** What the Source menu shows as chosen for a reading. */
 export function readingKey(reading: LoopReading, data: string): SourceKey {
   switch (reading.kind) {
     case 'empty':
@@ -112,7 +117,6 @@ export function readingKey(reading: LoopReading, data: string): SourceKey {
   }
 }
 
-/** A Source menu key back as what it names. */
 export function parseSourceKey(
   key: string,
 ): { readonly kind: 'empty' } | { readonly kind: 'collection'; readonly source: LoopSource } | { readonly kind: 'value'; readonly data: string } | undefined {
@@ -135,41 +139,41 @@ export function fieldNamed(fields: readonly CatalogField[] | undefined, path: st
   return fields?.find((field) => field.path === path);
 }
 
-/** The field's title, or its name made readable when the schema is not loaded. */
 export function fieldTitle(fields: readonly CatalogField[] | undefined, path: string): string {
   return fieldNamed(fields, path)?.title ?? titled(path.split('.')[0] ?? path);
 }
 
-/** A closed row's two parts: the field, drawn quieter, and what is asked of it. */
 export interface RowParts {
   readonly lead: string;
   readonly rest: string;
 }
 
-/** "Category" + "= Get Involved", "Featured" + "is on", "Date" + "is before 1 Jan 2024". */
 export function conditionParts(
   condition: LoopCondition,
   fields: readonly CatalogField[] | undefined,
   choices: readonly { readonly title: string; readonly value: string }[],
+  translate: Translator = ENGLISH_TRANSLATE,
+  locale?: string,
 ): RowParts {
   if (condition.kind === 'custom') {
-    return { lead: 'Custom', rest: condition.code.replace(/\s+/g, ' ') };
+    return { lead: translate('props.loop.condition.custom'), rest: condition.code.replace(/\s+/g, ' ') };
   }
   const field = fieldTitle(fields, condition.field);
   const symbol = OPERATOR_SYMBOLS[condition.operator];
-  const verb = symbol ?? OPERATOR_LABELS[condition.operator].toLowerCase();
-  const value = 'value' in condition ? valueText(condition.value, fieldNamed(fields, condition.field), choices) : '';
+  const verb = symbol ?? translate(OPERATOR_KEYS[condition.operator]).toLowerCase();
+  const value = 'value' in condition ? valueText(condition.value, fieldNamed(fields, condition.field), choices, locale) : '';
   assert(field.length > 0, 'A condition names its field');
   return { lead: field, rest: value === '' ? verb : `${verb} ${value}` };
 }
 
-/** The parts as one line: "Category = Get Involved". */
 export function conditionSummary(
   condition: LoopCondition,
   fields: readonly CatalogField[] | undefined,
   choices: readonly { readonly title: string; readonly value: string }[],
+  translate: Translator = ENGLISH_TRANSLATE,
+  locale?: string,
 ): string {
-  const parts = conditionParts(condition, fields, choices);
+  const parts = conditionParts(condition, fields, choices, translate, locale);
   return condition.kind === 'custom' ? `${parts.lead}: ${parts.rest}` : `${parts.lead} ${parts.rest}`;
 }
 
@@ -177,12 +181,13 @@ function valueText(
   value: LoopLiteral | string | number,
   field: CatalogField | undefined,
   choices: readonly { readonly title: string; readonly value: string }[],
+  locale: string | undefined,
 ): string {
   if (typeof value === 'number') {
     return String(value);
   }
   if (typeof value === 'string') {
-    return isDateValue(value) ? dateText(value) : value;
+    return isDateValue(value) ? dateText(value, locale) : value;
   }
   switch (value.kind) {
     case 'number':
@@ -198,39 +203,33 @@ function valueText(
   }
 }
 
-function dateText(value: string): string {
+function dateText(value: string, locale: string | undefined): string {
   const date = new Date(`${value}T00:00:00Z`);
-  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return date.toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
-export function sortParts(sort: LoopSort, fields: readonly CatalogField[] | undefined): RowParts {
-  return { lead: fieldTitle(fields, sort.field), rest: orderLabels(sort.order)[sort.direction] };
+export function sortParts(sort: LoopSort, fields: readonly CatalogField[] | undefined, translate: Translator = ENGLISH_TRANSLATE): RowParts {
+  return { lead: fieldTitle(fields, sort.field), rest: orderLabels(sort.order, translate)[sort.direction] };
 }
 
-export function sortSummary(sort: LoopSort, fields: readonly CatalogField[] | undefined): string {
-  const parts = sortParts(sort, fields);
+export function sortSummary(sort: LoopSort, fields: readonly CatalogField[] | undefined, translate: Translator = ENGLISH_TRANSLATE): string {
+  const parts = sortParts(sort, fields, translate);
   return `${parts.lead} · ${parts.rest}`;
 }
 
-// ---------------------------------------------------------------------------
-// A filter while it is being made.
-// ---------------------------------------------------------------------------
 
-/** A filter as the editor holds it: any value typed so far, as text. */
 export interface ConditionDraft {
   readonly field: string;
   readonly operator: LoopOperator;
   readonly value: string;
 }
 
-/** A fresh filter on `field`, at its first operator. */
 export function draftFor(field: CatalogField): ConditionDraft {
   const operator = operatorsFor(field.kind)[0];
   assert(operator !== undefined, 'Every field kind offers an operator');
   return { field: field.path, operator, value: field.options[0]?.value ?? '' };
 }
 
-/** A condition as the editor shows it. */
 export function draftOf(condition: Extract<LoopCondition, { readonly kind: 'test' }>): ConditionDraft {
   if (!('value' in condition)) {
     return { field: condition.field, operator: condition.operator, value: '' };
@@ -246,18 +245,9 @@ export function draftOf(condition: Extract<LoopCondition, { readonly kind: 'test
   return { field: condition.field, operator: condition.operator, value: text };
 }
 
-/**
- * The draft as a condition, or undefined while it is not one yet: a number
- * that is not a number, a date that is not a date, a search for nothing. The
- * editor writes nothing until this returns a condition, so a half-typed value
- * never reaches the page.
- */
 export function conditionOf(draft: ConditionDraft, kind: LoopFieldKind): LoopCondition | undefined {
   const field = draft.field;
   const text = draft.value;
-  if (text.length > LOOP_QUERY_LIMITS.valueCharsMax) {
-    return undefined;
-  }
   switch (draft.operator) {
     case 'isSet':
     case 'isEmpty':
@@ -297,7 +287,6 @@ function literalOf(text: string, kind: LoopFieldKind): LoopLiteral | undefined {
     return number === undefined ? undefined : { kind: 'number', number };
   }
   if (kind === 'reference') {
-    // A choice whose value cannot be an id (`Get Involved`) is plain text.
     if (text === '') {
       return undefined;
     }
@@ -314,7 +303,6 @@ function numberOf(text: string): number | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
-/** A whole number typed into Show or Skip, held to the bounds a query allows. */
 export function wholeNumberOf(text: string, bounds: { readonly min: number; readonly max: number }): number | undefined {
   if (!/^\s*\d+\s*$/.test(text)) {
     return undefined;
@@ -324,14 +312,6 @@ export function wholeNumberOf(text: string, bounds: { readonly min: number; read
   return Number.isSafeInteger(number) ? Math.min(bounds.max, Math.max(bounds.min, number)) : undefined;
 }
 
-/**
- * The query a collection list's Items switch writes, or undefined when it is
- * already in that mode. Each mode is code: Selected is a list with nothing
- * picked yet (it still names its collection, and renders no items until some
- * are picked), so the switch is one undo step and Undo puts Dynamic back.
- * Either way the other mode's settings go, as a builder clears them; the
- * projection and the entry's name are how the code reads, and stay.
- */
 export function itemsModeQuery(query: LoopQuery, mode: 'dynamic' | 'selected'): LoopQuery | undefined {
   const base: LoopQuery = { ...emptyQuery(query.source), projection: query.projection, parameter: query.parameter };
   assert(base.selection === undefined, 'A dynamic list picks nothing');
@@ -341,44 +321,81 @@ export function itemsModeQuery(query: LoopQuery, mode: 'dynamic' | 'selected'): 
   return query.selection === undefined ? undefined : base;
 }
 
-/**
- * Why a custom filter cannot be written, or undefined when it can: one
- * JavaScript expression over the item for an Astro list, one GROQ condition
- * for a Sanity type. Checked before it is written, so the page never holds
- * code that does not parse.
- */
-export function customFilterProblem(code: string, source: LoopSourceKind): string | undefined {
-  const text = code.trim();
-  if (text === '') {
-    return 'Type a condition.';
+export function sectionPlaceholder(section: LoopSection, source: LoopSourceKind): string {
+  switch (section) {
+    case 'filter':
+      return source === 'sanity' ? 'featured == true' : source === 'list' ? '(item) => item.number > 1' : '({ data }) => data.featured';
+    case 'sort':
+      return source === 'sanity' ? 'order(name asc)' : source === 'list' ? '(a, b) => a.number - b.number' : '(a, b) => a.data.order - b.data.order';
+    case 'limit':
+      return source === 'sanity' ? '[0...6]' : '6';
+    default: {
+      const exhaustive: never = section;
+      return exhaustive;
+    }
   }
-  if (text.length > LOOP_QUERY_LIMITS.customCodeCharsMax) {
-    return 'This condition is too long.';
-  }
-  if (source === 'sanity') {
-    // Read as a clause of the query it joins, the way the writer places it.
-    const reading = readGroq(`*[_type == "item" && (${text})]`);
-    return reading === undefined ? 'This is not a GROQ condition.' : undefined;
-  }
-  return parseExpression(text) === undefined ? 'This is not one JavaScript expression.' : undefined;
 }
 
-/** Why a custom sort cannot be written: it must be a comparator, `(a, b) => …`. */
-export function customSortProblem(code: string): string | undefined {
+export function sectionFieldPaths(
+  section: LoopSection,
+  sections: Pick<LoopSections, 'query' | 'store' | 'itemPath'>,
+  fields: readonly CatalogField[] | undefined,
+): readonly string[] {
+  if (section === 'limit' || sections.store === 'groq') {
+    return (section === 'limit' ? [] : (fields ?? [])).map((field) => field.path);
+  }
+  const parameter = sections.query.parameter;
+  const item = parameter.kind === 'entry' ? [parameter.name, ...sections.itemPath] : ['data'];
+  const names = section === 'filter' ? [item.join('.')] : ['a', 'b'].map((name) => [name, ...sections.itemPath].join('.'));
+  return names.flatMap((name) => (fields ?? []).map((field) => `${name}.${field.path}`));
+}
+
+export function customFilterProblem(code: string, source: LoopSourceKind, translate: Translator = ENGLISH_TRANSLATE): string | undefined {
   const text = code.trim();
   if (text === '') {
-    return 'Type a comparator, such as (a, b) => a.data.order - b.data.order.';
+    return translate('props.loop.problem.filterEmpty');
   }
-  if (text.length > LOOP_QUERY_LIMITS.customCodeCharsMax) {
-    return 'This sort is too long.';
+  if (source === 'sanity') {
+    const reading = readGroq(`*[_type == "item" && (${text})]`);
+    return reading === undefined ? translate('props.loop.problem.filterNotGroq') : undefined;
+  }
+  return parseExpression(text) === undefined ? translate('props.loop.problem.notExpression') : undefined;
+}
+
+export function customSortProblem(code: string, translate: Translator = ENGLISH_TRANSLATE): string | undefined {
+  const text = code.trim();
+  if (text === '') {
+    return translate('props.loop.problem.sortEmpty');
   }
   const parsed = parseExpression(text);
   if (parsed === undefined) {
-    return 'This is not one JavaScript expression.';
+    return translate('props.loop.problem.notExpression');
   }
   const expression = parsed.expression;
   if (expression.kind !== 'function' || expression.parameters.length !== 2) {
-    return 'A sort compares two items: write (a, b) => …';
+    return translate('props.loop.problem.sortNotComparator');
   }
   return undefined;
+}
+
+
+export function filtersReset(query: LoopQuery): LoopQuery {
+  const next: LoopQuery = { ...query, conditions: [], match: 'all' };
+  assert(next.conditions.length === 0, 'A filters reset leaves no condition');
+  assert(next.sorts === query.sorts, 'A filters reset leaves the sort alone');
+  return next;
+}
+
+export function sortReset(query: LoopQuery): LoopQuery {
+  const next: LoopQuery = { ...query, sorts: [], random: false, customSort: undefined };
+  assert(next.customSort === undefined, 'A sort reset leaves no custom sort');
+  assert(next.conditions === query.conditions, 'A sort reset leaves the filters alone');
+  return next;
+}
+
+export function limitReset(query: LoopQuery): LoopQuery {
+  const next: LoopQuery = { ...query, limit: undefined, offset: 0 };
+  assert(next.offset === 0, 'A limit reset skips nothing');
+  assert(next.sorts === query.sorts, 'A limit reset leaves the sort alone');
+  return next;
 }

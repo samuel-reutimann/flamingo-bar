@@ -1,6 +1,3 @@
-// Shape actions, the next stages of the pipeline: selection in the code view,
-// fit mode and scale, snap guides, dragging a point, the preset list and its
-// typeahead, and the keyboard's handle, shape and key handling (ClipPath.tsx).
 
 import {
   type Point,
@@ -47,7 +44,6 @@ import { type EditorAfterBreakpointActions, codeEditActions } from './clipPathEd
 
 export type EditorAfterCodeEditActions = EditorAfterBreakpointActions & ReturnType<typeof codeEditActions>;
 
-// Selecting in the code, and applying a pasted SVG.
 export function codeSelectionActions(editor: EditorAfterCodeEditActions) {
   const { dragTargetRef, codeTokenHighlights, selectHandle, setHandleSelection } = editor;
   const { pastedShapeSvgCacheRef, currentShapeScaleOptions } = editor;
@@ -75,8 +71,6 @@ export function codeSelectionActions(editor: EditorAfterCodeEditActions) {
 
   const applyPastedSvgClipPath = (
     next: ClipShape,
-    // `cacheUpdate` replaces the pasted-SVG cache — with nothing, when its `cache` is
-    // absent — and leaving it out keeps the cache as it is.
     options: {
       cacheUpdate?: { cache: PastedShapeSvgCache | undefined };
       shapeFitMode?: ShapeFitMode;
@@ -108,7 +102,6 @@ export function codeSelectionActions(editor: EditorAfterCodeEditActions) {
 
 export type EditorAfterCodeSelectionActions = EditorAfterCodeEditActions & ReturnType<typeof codeSelectionActions>;
 
-// Reading a pasted SVG, and switching how a shape fits.
 export function shapeFitActions(editor: EditorAfterCodeSelectionActions) {
   const { cacheFromPastedShapeSvgSource, shapeFitModeRef, shapeRef } = editor;
   const { currentShapeScaleOptions, matchingPastedSvgCacheForShape, setShapeFitMode } = editor;
@@ -152,7 +145,6 @@ export function shapeFitActions(editor: EditorAfterCodeSelectionActions) {
 
 export type EditorAfterShapeFitActions = EditorAfterCodeSelectionActions & ReturnType<typeof shapeFitActions>;
 
-// The shape-scale variables, and moving through the presets.
 export function shapeScaleActions(editor: EditorAfterShapeFitActions) {
   const { shapeRef, currentShapeScaleOptions, shapeOffsetLeftVariableNameRef } = editor;
   const { shapeOffsetTopVariableNameRef, shapeScaleUseVariableRef } = editor;
@@ -163,8 +155,6 @@ export function shapeScaleActions(editor: EditorAfterShapeFitActions) {
   const setShapeScaleOptionsFromControl = (nextOptions: ShapeScaleOptions) => {
     const currentShape = shapeRef.current;
     const previousOptions = currentShapeScaleOptions();
-    // The contain encoding always uses variables now; sanitize for emit, but keep the raw typed
-    // strings in state so the inputs stay editable. Empty fields fall back to the defaults.
     const rawSize = nextOptions.variableName;
     const rawLeft = nextOptions.offsetLeftVariableName ?? shapeOffsetLeftVariableNameRef.current;
     const rawTop = nextOptions.offsetTopVariableName ?? shapeOffsetTopVariableNameRef.current;
@@ -214,7 +204,6 @@ export function shapeScaleActions(editor: EditorAfterShapeFitActions) {
 
 export type EditorAfterShapeScaleActions = EditorAfterShapeFitActions & ReturnType<typeof shapeScaleActions>;
 
-// The alignment guide a handle snaps to.
 export function guideActions(editor: EditorAfterShapeScaleActions) {
   const { circleRadiusAngleRef, canvasRef } = editor;
   const guidePointForHandle = (targetShape: ClipShape, handle: HandleTarget, circleAngle = circleRadiusAngleRef.current): Point | undefined => {
@@ -289,7 +278,6 @@ export function guideActions(editor: EditorAfterShapeScaleActions) {
 
 export type EditorAfterGuideActions = EditorAfterShapeScaleActions & ReturnType<typeof guideActions>;
 
-// Where a drag puts its handle, and the guides a keyboard move shows.
 export function dragPointActions(editor: EditorAfterGuideActions) {
   const { guidePointForHandle, circleRadiusAngleRef } = editor;
   const targetWithDragOrigin = (target: DragTarget, pointer: Point): DragTarget => {
@@ -331,7 +319,6 @@ export function dragPointActions(editor: EditorAfterGuideActions) {
 
 export type EditorAfterDragPointActions = EditorAfterGuideActions & ReturnType<typeof dragPointActions>;
 
-// Typing a preset's name to jump to it.
 export function presetTypeaheadActions(editor: EditorAfterDragPointActions) {
   const { presetTypeaheadTimerRef, presetTypeaheadRef, activePresetIndex } = editor;
   const { setActivePresetIndex } = editor;
@@ -366,7 +353,6 @@ export function presetTypeaheadActions(editor: EditorAfterDragPointActions) {
 
 export type EditorAfterPresetTypeaheadActions = EditorAfterDragPointActions & ReturnType<typeof presetTypeaheadActions>;
 
-// The preset button's keys.
 export function presetButtonActions(editor: EditorAfterPresetTypeaheadActions) {
   const { openPresetDropdown, handlePresetTypeahead, setIsPresetOpen, focusPresetList } = editor;
   const onPresetButtonKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -415,7 +401,6 @@ export function presetButtonActions(editor: EditorAfterPresetTypeaheadActions) {
 
 export type EditorAfterPresetButtonActions = EditorAfterPresetTypeaheadActions & ReturnType<typeof presetButtonActions>;
 
-// The preset list's keys.
 export function presetListActions(editor: EditorAfterPresetButtonActions) {
   const { moveActivePreset, activePresetIndex, setActivePresetIndex, choosePreset } = editor;
   const { closePresetDropdown, presetButtonRef, handlePresetTypeahead } = editor;
@@ -474,7 +459,6 @@ export function presetListActions(editor: EditorAfterPresetButtonActions) {
 
 export type EditorAfterPresetListActions = EditorAfterPresetButtonActions & ReturnType<typeof presetListActions>;
 
-// Moving a handle with the keyboard.
 export function handleKeyboardActions(editor: EditorAfterPresetListActions) {
   const { shapeRef, latestCssRef, syncInsetModifierMode, radiusUnlockKeyPressedRef } = editor;
   const { getPolygonSelectionIndexes, canvasRef, circleRadiusAngleRef } = editor;
@@ -536,7 +520,6 @@ export function handleKeyboardActions(editor: EditorAfterPresetListActions) {
 
 export type EditorAfterHandleKeyboardActions = EditorAfterPresetListActions & ReturnType<typeof handleKeyboardActions>;
 
-// Moving the whole shape with the keyboard.
 export function shapeKeyboardActions(editor: EditorAfterHandleKeyboardActions) {
   const { shapeRef, spaceKeyPressedRef, shapeFitModeRef, currentShapeScaleOptions } = editor;
   const { showSnapGuides, markLocalShapeChange, clearPastedShapeSvgCache, setShape } = editor;
@@ -584,7 +567,6 @@ export function shapeKeyboardActions(editor: EditorAfterHandleKeyboardActions) {
 
 export type EditorAfterShapeKeyboardActions = EditorAfterHandleKeyboardActions & ReturnType<typeof shapeKeyboardActions>;
 
-// The repeating keyboard move and the modifier refs it reads.
 export function keyboardLoopActions(editor: EditorAfterShapeKeyboardActions) {
   const { selectedHandleRef, isShapeTransformSelectedRef, isPresetOpenRef } = editor;
   const { stopKeyboardMoveLoop, pressedArrowKeysRef, moveHandleWithKeyboard } = editor;
@@ -639,7 +621,6 @@ export function keyboardLoopActions(editor: EditorAfterShapeKeyboardActions) {
 
 export type EditorAfterKeyboardLoopActions = EditorAfterShapeKeyboardActions & ReturnType<typeof keyboardLoopActions>;
 
-// Pressing and releasing move keys, and following a shape drag.
 export function keyboardKeyActions(editor: EditorAfterKeyboardLoopActions) {
   const { updateKeyboardModifierRefs, selectHandleForKeyboard, pressedArrowKeysRef } = editor;
   const { moveHandleWithKeyboard, keyboardModifiersRef, startKeyboardMoveLoop } = editor;

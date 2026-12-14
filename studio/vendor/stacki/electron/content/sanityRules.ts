@@ -1,14 +1,5 @@
-// A field's validation as its schema states it, read from the source of its
-// `validation: (rule) => rule.required().max(5)` without running it.
-//
-// The checks read are the ones Sanity's rule builder spells as plain calls:
-// required, min, max, length, email, uri (with its schemes and whether relative
-// links are allowed), unique, integer and positive. A chain ending in
-// `.warning()` warns instead of blocking publishing, as in the Studio. A
-// `.custom(…)` check is the Studio's own code and is not run here.
 
-import { assert } from '../../shared/core/assert';
-import { REMOTE_SCHEMA_LIMITS, type RemoteRule } from '../../shared/properties/cmsRemoteSchema';
+import { type RemoteRule } from '../../shared/properties/cmsRemoteSchema';
 
 const CALL = /\.(required|min|max|length|email|uri|unique|integer|positive)\(([^()]*)\)/g;
 
@@ -20,11 +11,10 @@ export function rulesOf(source: string | undefined): RemoteRule[] {
   const rules: RemoteRule[] = [];
   for (const match of source.matchAll(CALL)) {
     const rule = ruleOf(match[1] ?? '', match[2] ?? '', level);
-    if (rule !== undefined && rules.length < REMOTE_SCHEMA_LIMITS.rulesMax) {
+    if (rule !== undefined) {
       rules.push(rule);
     }
   }
-  assert(rules.length <= REMOTE_SCHEMA_LIMITS.rulesMax, 'A field states few rules');
   return rules;
 }
 
@@ -39,7 +29,6 @@ function ruleOf(name: string, args: string, level: RemoteRule['level']): RemoteR
     case 'min':
     case 'max':
     case 'length': {
-      // Only a literal limit is known; a limit computed by code is the Studio's.
       const limit = /^\s*(-?\d+(?:\.\d+)?)\s*$/.exec(args)?.[1];
       return limit === undefined ? undefined : { level, kind: name, limit: Number(limit) };
     }

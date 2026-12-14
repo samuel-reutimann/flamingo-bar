@@ -15,7 +15,10 @@ export type ComponentUsageResult =
 
 export interface ComponentPreviewMessage {
   readonly status: 'empty' | 'ready';
+  readonly reason?: string;
 }
+
+export const previewReasonCharsMax = 500;
 
 export function parseComponentPreviewMessage(input: unknown): ComponentPreviewMessage | undefined {
   if (typeof input !== 'object' || input === null) {
@@ -27,8 +30,30 @@ export function parseComponentPreviewMessage(input: unknown): ComponentPreviewMe
   if (!('status' in input)) {
     return undefined;
   }
-  if (input.status === 'empty' || input.status === 'ready') {
+  if (input.status === 'ready') {
     return { status: input.status };
+  }
+  if (input.status === 'empty') {
+    const reason = 'reason' in input && typeof input.reason === 'string' ? input.reason.trim().slice(0, previewReasonCharsMax) : '';
+    return reason === '' ? { status: 'empty' } : { status: 'empty', reason };
+  }
+  return undefined;
+}
+
+export type ComponentPreviewGesture = 'pointer' | 'click';
+
+export function parseComponentPreviewGesture(input: unknown): ComponentPreviewGesture | undefined {
+  if (typeof input !== 'object' || input === null) {
+    return undefined;
+  }
+  if (!('type' in input) || input.type !== 'avb:component-preview-gesture') {
+    return undefined;
+  }
+  if (!('gesture' in input)) {
+    return undefined;
+  }
+  if (input.gesture === 'pointer' || input.gesture === 'click') {
+    return input.gesture;
   }
   return undefined;
 }
@@ -88,14 +113,23 @@ export function prettyComponentName(name: string): string {
   return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 }
 
-export function componentPreviewURL(devURL: string, component: ScanComponent, trailingSlash: TrailingSlash): string {
-  // A basename cannot distinguish components in different folders or a layout
-  // from a component. Match the scan's folder convention without exposing an absolute path.
+export type PreviewLayout = 'popup' | 'page' | 'snapshot';
+
+export function componentPreviewURL(
+  devURL: string,
+  component: ScanComponent,
+  trailingSlash: TrailingSlash,
+  options: { readonly layout: PreviewLayout } = { layout: 'popup' },
+): string {
   const base = component.isLayout ? 'src' : 'src/components';
   const file =
-    component.origin?.kind === 'package' ? packagePreviewPath(component) : [base, component.folder, `${component.name}.astro`].filter(Boolean).join('/');
+    component.origin?.kind === 'package'
+      ? packagePreviewPath(component)
+      : (component.file ?? [base, component.folder, `${component.name}.astro`].filter(Boolean).join('/'));
   const query = new URLSearchParams({ c: component.name, p: file });
-  // Astro 5 returns a 404 when an injected page violates the project's slash policy.
+  if (options.layout === 'page' || options.layout === 'snapshot') {
+    query.set('layout', options.layout);
+  }
   const route = trailingSlash === 'always' ? '/__avb/preview/' : '/__avb/preview';
   return `${devURL.replace(/\/+$/, '')}${route}?${query}`;
 }

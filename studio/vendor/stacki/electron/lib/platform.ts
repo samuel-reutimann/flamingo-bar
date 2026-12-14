@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { PACKAGE_MANAGERS } from '../../shared/properties/packageManager';
 
 type Platform = NodeJS.Platform;
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -38,8 +39,6 @@ export function pathEnvironmentValue(environment: Environment, platform: Platfor
   return environment[pathEnvironmentKey(environment, platform)] ?? '';
 }
 
-// Writes in place: `process.env` is the record child processes inherit, so a
-// copy would change nothing they see.
 export function setPathEnvironment(environment: Record<string, string | undefined>, value: string, platform: Platform = process.platform): void {
   // eslint-disable-next-line no-param-reassign -- process.env is written in place, by design.
   environment[pathEnvironmentKey(environment, platform)] = value;
@@ -61,7 +60,13 @@ export function mergeToolPaths(current: string, candidates: readonly string[], p
 }
 
 export function commandNeedsShell(command: string, platform: Platform = process.platform): boolean {
-  return platform === 'win32' && /\.(?:cmd|bat)$/i.test(command);
+  if (platform !== 'win32') {
+    return false;
+  }
+  if (PACKAGE_MANAGERS.some((manager) => manager === command)) {
+    return true;
+  }
+  return /\.(?:cmd|bat)$/i.test(command);
 }
 
 export function staticToolPathGuesses(home: string, environment: Environment, platform: Platform = process.platform): readonly string[] {
@@ -87,6 +92,7 @@ export function staticToolPathGuesses(home: string, environment: Environment, pl
     api.join(local, 'Programs', 'Git', 'cmd'),
     api.join(local, 'Microsoft', 'WinGet', 'Links'),
     api.join(home, '.bun', 'bin'),
+    api.join(home, '.local', 'bin'),
     api.join(home, 'scoop', 'shims'),
     api.join(chocolatey, 'bin'),
   ].filter(Boolean);

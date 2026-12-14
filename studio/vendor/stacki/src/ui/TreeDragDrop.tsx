@@ -1,18 +1,19 @@
 import React, { forwardRef, useEffect, useRef } from 'react';
-import { ChevronDownIcon, ChevronRightIcon, DragIcon } from './Icons';
+import { ChevronDownIcon, ChevronRightIcon } from './Icons';
+import { DropLine } from './DropLine';
 
 export interface TreeDropBehavior {
   readonly active: boolean;
   readonly accepts: (event: React.DragEvent<HTMLDivElement>) => boolean;
   readonly enter: (event: React.DragEvent<HTMLDivElement>) => void;
   readonly drop: (event: React.DragEvent<HTMLDivElement>) => void;
+  readonly refuse?: (event: React.DragEvent<HTMLDivElement>) => void;
 }
 
-type RowProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onDragOver' | 'onDrop'> & {
+type RowProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onDragOver' | 'onDrop' | 'title'> & {
   readonly dropBehavior?: TreeDropBehavior;
 };
 
-// Both trees delegate native drag arbitration here so nested targets cannot handle one drop twice.
 export const TreeDragRow = forwardRef<HTMLDivElement, RowProps>(function TreeDragRow({ dropBehavior, className, style, ...props }, ref) {
   return (
     <div
@@ -48,29 +49,32 @@ export function TreeDropGap({
       className={`nav-gap ${layout === 'overlay' ? 'nav-gap-overlay' : ''}`}
       data-drop-parent={parent ?? ''}
       data-drop-index={index}
-      style={{ marginLeft: depth * 16, pointerEvents: interactive ? undefined : 'none' }}
+      style={{
+        marginInlineStart: `calc(${depth} * var(--navigator-indent, 16px))`,
+        ...(layout === 'overlay' ? { zIndex: 1 + depth } : {}),
+        pointerEvents: interactive ? undefined : 'none',
+      }}
       {...treeDropHandlers(behavior)}
     >
-      {behavior.active && <div className="drop-indicator" />}
+      {behavior.active && <DropLine />}
     </div>
   );
 }
 
 export function TreeDragHandle({ expansion }: { readonly expansion?: { readonly collapsed: boolean; readonly toggle: () => void } }) {
+  if (expansion === undefined) {
+    return <span className="drag-handle is-empty" aria-hidden="true" />;
+  }
   return (
     <span
       className="drag-handle"
-      style={expansion ? { cursor: 'pointer', opacity: 1 } : undefined}
-      onClick={
-        expansion
-          ? (event) => {
-              event.stopPropagation();
-              expansion.toggle();
-            }
-          : undefined
-      }
+      style={{ cursor: 'pointer', opacity: 1 }}
+      onClick={(event) => {
+        event.stopPropagation();
+        expansion.toggle();
+      }}
     >
-      {expansion ? expansion.collapsed ? <ChevronRightIcon size={10} /> : <ChevronDownIcon size={10} /> : <DragIcon size={11} />}
+      {expansion.collapsed ? <ChevronRightIcon size={12} /> : <ChevronDownIcon size={12} />}
     </span>
   );
 }
@@ -81,6 +85,10 @@ function treeDropHandlers(behavior: TreeDropBehavior | undefined) {
       event.preventDefault();
       event.stopPropagation();
       behavior[kind](event);
+    } else if (kind === 'enter' && behavior?.refuse !== undefined) {
+      // eslint-disable-next-line no-param-reassign -- The drag API is an assignment on DataTransfer.
+      event.dataTransfer.dropEffect = 'none';
+      behavior.refuse(event);
     }
   };
   return {
@@ -89,7 +97,6 @@ function treeDropHandlers(behavior: TreeDropBehavior | undefined) {
   };
 }
 
-// A drag may end outside either tree; one shared window lifecycle clears both indicators.
 export function useTreeDragCleanup(clear: () => void): void {
   const latest = useRef(clear);
   latest.current = clear;

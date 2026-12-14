@@ -1,9 +1,8 @@
-// Text edits retain their original source witness. Neither frame HTML nor offsets
-// supplied by project code can replace an Astro element or expression.
 import { textValueCanonical } from '../../../shared/page/htmlText';
 import { assert } from '../../../shared/core/assert';
-import { CANVAS_TARGET_LIMIT, CANVAS_TEXT_LIMIT, type CanvasTextTarget } from '../../../shared/properties/canvasText';
+import { CANVAS_TEXT_LIMIT, type CanvasTextTarget } from '../../../shared/properties/canvasText';
 import { canvasTextBinding } from './canvasTextBinding';
+import type { BoundTextBlockReason } from '../../editor/boundText';
 import type { CanvasFormatAction, CanvasFormatState } from './canvasTextSelection';
 
 export interface CanvasSourceNode {
@@ -13,6 +12,7 @@ export interface CanvasSourceNode {
   readonly value?: string;
   readonly start?: number;
   readonly end?: number;
+  readonly head?: string;
   readonly children?: readonly CanvasSourceNode[] | undefined;
 }
 export interface CanvasTextPlan {
@@ -33,7 +33,7 @@ export function canvasTextPlans(source: string, nodes: readonly CanvasSourceNode
     const plan = textPlan(source, node, parent, pathFor);
     return plan ? [plan] : [];
   });
-  return plans.length <= CANVAS_TARGET_LIMIT ? plans : [];
+  return plans;
 }
 
 export function canvasTextNodes(nodes: readonly CanvasSourceNode[]) {
@@ -43,9 +43,6 @@ export function canvasTextNodes(nodes: readonly CanvasSourceNode[]) {
     readonly parent: CanvasSourceNode | undefined;
   }[] = nodes.map((node) => ({ node, parent: undefined, scoped: false }));
   for (let index = 0; index < queue.length; index++) {
-    if (queue.length > 10_000) {
-      return [];
-    }
     const entry = queue[index];
     assert(entry !== undefined, 'Canvas text traversal has an entry');
     const scoped = entry.scoped || ['map', 'expr', 'branch'].includes(entry.node.kind);
@@ -77,7 +74,10 @@ function textPlan(source: string, node: CanvasSourceNode, parent: CanvasSourceNo
     return undefined;
   }
   const target = canvasTextTarget(node, parent, value, binding ? 'Shared variable · changes other uses too' : 'Edit text', pathFor);
-  return target ? { start, end, encoding: literal ? 'html' : 'string', target } : undefined;
+  if (!target) {
+    return undefined;
+  }
+  return { start, end, encoding: literal ? 'html' : 'string', target: literal ? { ...target, literal: true } : target };
 }
 
 export function canvasTextTarget(
@@ -98,7 +98,7 @@ export function canvasTextTarget(
   const siblings = (parent.children ?? [])
     .filter((child) => child.kind !== 'text' && child.kind !== 'expr' && child.kind !== 'comment')
     .map((child) => (child.id ? pathFor(child.id) : undefined));
-  if (siblings.length > 100 || siblings.some((path) => !path)) {
+  if (siblings.some((path) => !path)) {
     return undefined;
   }
   return {
@@ -111,7 +111,6 @@ export function canvasTextTarget(
     tag: parent.name ?? '',
     siblings: siblings.filter((path): path is string => path !== undefined),
     nested: ['span', 'a', 'strong', 'em', 'b', 'i', 'small', 'mark', 'sup', 'sub'].includes(parent.name ?? ''),
-    // A component instance's own content: marked while that instance is selected.
     ...(parent.kind === 'component' ? { from: 'slot', scope: parentPath } : {}),
   };
 }
@@ -126,30 +125,46 @@ export function applyCanvasText(source: string, plan: CanvasTextPlan, value: str
   return source.slice(0, plan.start) + replacement + source.slice(plan.end);
 }
 
+export function applyCanvasTexts(source: string, edits: readonly { readonly plan: CanvasTextPlan; readonly value: string }[]): string {
+  assert(edits.length > 0, 'A combined text edit has edits');
+  const ordered = [...edits].sort((left, right) => right.plan.start - left.plan.start);
+  ordered.slice(1).forEach((edit, index) => {
+    const later = ordered[index];
+    assert(later !== undefined, 'Each text has a later neighbour');
+    assert(edit.plan.end <= later.plan.start, 'Combined text edits do not overlap');
+  });
+  return ordered.reduce((next, edit) => applyCanvasText(next, edit.plan, edit.value), source);
+}
+
 function escapeCanvasText(value: string): string {
-  // Braces must remain literal text rather than introducing executable Astro expressions.
   return textValueCanonical(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('{', '&#123;').replaceAll('}', '&#125;');
 }
 
 export interface CanvasTextEdit {
   readonly target: CanvasTextTarget;
   readonly apply: (value: string) => Promise<void>;
-  /**
-   * For text a component prop sets: the instance and prop the props panel
-   * shows it in, and that prop's value once the typed words replace these.
-   */
+  readonly plan?: CanvasTextPlan;
   readonly prop?: {
     readonly nodeID: string;
     readonly name: string;
     readonly value: (typed: string) => string;
   };
-  /** The format bar for text that is not the page's own inline content. */
   readonly format?: CanvasEditFormat;
+  readonly bound?: CanvasBoundText;
 }
 
-/** The canvas format bar for one text: which buttons are lit, and one press. */
+export type CanvasBoundText =
+  | { readonly kind: 'source'; readonly expression: string; readonly file: string; readonly uses: number }
+  | {
+      readonly kind: 'blocked';
+      readonly expression: string;
+      readonly file: string;
+      readonly reason: BoundTextBlockReason;
+      readonly line?: number;
+      readonly name?: string;
+    };
+
 export interface CanvasEditFormat {
   readonly states: () => CanvasFormatState | undefined;
-  /** False when the press changes nothing or cannot be laid out. */
   readonly apply: (selection: { readonly start: number; readonly end: number; readonly value: string }, action: CanvasFormatAction) => boolean;
 }

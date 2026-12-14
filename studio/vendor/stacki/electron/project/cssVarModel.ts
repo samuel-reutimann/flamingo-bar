@@ -1,13 +1,14 @@
-// The model the variables editor shows: one group per set of rules, blocks per
-// comment section or prefix, rows and columns of cells (cssVars.ts).
 
 import { variableFiles as fs } from './variableWorkspace';
 import path from 'path';
-import { MAIN_LIMITS } from './variableWorkspace';
+import { runSliced, runSync, type SlicedWork } from '../lib/slicedWork';
 import { assert } from '../../shared/core/assert';
-import { toPosix, findStylesheets, type VarEntry, type Rule, readDeclarations } from './cssVarRead';
+import { described, type MessageRef } from '../../shared/properties/i18n/messageRef';
+import { toPosix, stylesheetsSliced, type VarEntry, type Rule, readDeclarations } from './cssVarRead';
 import { labelForRule, commonStem, namesOf, groupRules, findFamilies, prefixSections } from './cssVarGroups';
-import { resolveValue, colorOf, isUncomputableColor, kindOf } from './cssVarValues';
+import { shortLabel } from '../../shared/properties/variableGroups';
+import { resolveValue, colorOf, isUncomputableColor, kindOf, type ValueLookup } from './cssVarValues';
+import { astroSourcesSliced, isAstroFile, readAstroVariables, relativeTo, type VariableScope } from './cssVarRegions';
 
 export interface Column {
   readonly id: string;
@@ -31,7 +32,6 @@ export interface Cell {
 export interface Row {
   readonly label: string;
   readonly name?: string;
-  // Reassigned centrally in readVariables once cells are described.
   cells: (Cell | undefined)[];
 }
 
@@ -40,6 +40,7 @@ export interface Block {
   readonly title: string | undefined;
   readonly titleStart?: number;
   readonly titleEnd?: number;
+  readonly description?: string;
   readonly rows: Row[];
   readonly columns?: Column[];
 }
@@ -49,6 +50,7 @@ export interface Group {
   readonly label: string;
   readonly columns: Column[];
   readonly blocks: Block[];
+  readonly scope?: VariableScope;
 }
 
 export interface FileModel {
@@ -56,12 +58,11 @@ export interface FileModel {
   readonly name: string;
   readonly groups: Group[];
   readonly error?: string;
+  readonly errorRef?: MessageRef | undefined;
   readonly count?: number;
   declarations?: Rule[];
 }
 
-// A variable entry with the rule it came from attached, so a move can look the
-// declaration up by selector after the model has travelled to the renderer.
 export interface TaggedVar extends VarEntry {
   readonly selector: string;
 }
@@ -88,8 +89,6 @@ export function buildGroup(members: readonly Rule[], file: string): Group {
   if (members.length > 1) {
     return modesGroup(columns, byName, file);
   }
-  // One rule: comments are headings, and the names inside each heading may form
-  // tables of their own.
   const rule = members[0];
   if (!rule) {
     return { kind: 'single', label: '', columns, blocks: [] };
@@ -98,8 +97,6 @@ export function buildGroup(members: readonly Rule[], file: string): Group {
   return { kind: 'single', label: labelForRule(rule), columns, blocks };
 }
 
-// Several rules declaring the same names: the columns are the modes, so the names are the rows.
-// Sub-sections come from shared prefixes.
 export function modesGroup(columns: Column[], byName: readonly Map<string, TaggedVar>[], file: string): Group {
   const cellsFor = (name: string): (Cell | undefined)[] => byName.map((map, index) => cellFor(map, name, file, columns[index]?.id ?? ''));
   const names: string[] = [];
@@ -139,11 +136,11 @@ export function modesGroup(columns: Column[], byName: readonly Map<string, Tagge
   };
 }
 
-// The names under one comment heading of a rule, with the heading's span in the file.
 export interface CommentSection {
   title: string | undefined;
   titleStart?: number;
   titleEnd?: number;
+  description?: string;
   names: string[];
 }
 
@@ -152,10 +149,6 @@ export function commentSections(rule: Rule): CommentSection[] {
   let current: CommentSection = { title: undefined, names: [] };
   for (const entry of rule.entries) {
     if (entry.kind === 'comment') {
-      // A heading with nothing under it is kept. It used to be dropped, which
-      // was tidy right up until the panel grew a way to MAKE one: a new group
-      // starts empty, and a group you cannot see is one you cannot fill.
-      // (Untitled runs with no names are still nothing at all.)
       if (current.names.length || current.title !== undefined) {
         sections.push(current);
       }
@@ -163,6 +156,7 @@ export function commentSections(rule: Rule): CommentSection[] {
         title: entry.text,
         titleStart: entry.textStart,
         titleEnd: entry.textEnd,
+        ...(entry.description === undefined ? {} : { description: entry.description }),
         names: [],
       };
       continue;
@@ -175,7 +169,6 @@ export function commentSections(rule: Rule): CommentSection[] {
   return sections;
 }
 
-// One heading's blocks: a matrix per family its names form, then a list of whatever is left.
 export function sectionBlocks(section: CommentSection, rule: Rule, map: Map<string, TaggedVar> | undefined, file: string): Block[] {
   const blocks: Block[] = [];
   const { families, used } = findFamilies(section.names);
@@ -211,9 +204,8 @@ export function sectionBlocks(section: CommentSection, rule: Rule, map: Map<stri
         line: rule.line,
       })),
       rows: rows.filter((row) => row.cells.some(Boolean)),
-      // The inner sections of a one-rule file carry their comment's span so
-      // the heading can be renamed in place; a comment-less section has none.
       ...(section.titleStart !== undefined ? { titleStart: section.titleStart, titleEnd: section.titleEnd } : {}),
+      ...descriptionOf(section),
     });
   }
   const leftovers = section.names.filter((name) => !claimed.has(name) && !used.has(name));
@@ -227,9 +219,14 @@ export function sectionBlocks(section: CommentSection, rule: Rule, map: Map<stri
         cells: [cellFor(map, name, file, '0')],
       })),
       ...(families.length ? {} : { titleStart: section.titleStart, titleEnd: section.titleEnd }),
+      ...(families.length ? {} : descriptionOf(section)),
     });
   }
   return blocks;
+}
+
+function descriptionOf(section: CommentSection): { readonly description?: string } {
+  return section.description === undefined ? {} : { description: section.description };
 }
 
 export function cellFor(map: Map<string, TaggedVar> | undefined, name: string, file: string, column: string): Cell | undefined {
@@ -250,7 +247,6 @@ export function cellFor(map: Map<string, TaggedVar> | undefined, name: string, f
 }
 
 export interface DescribedCell extends Cell {
-  // Absent rather than undefined, so the cell a renderer parses back is the cell sent.
   readonly ref?: string;
   readonly resolved?: string;
   readonly color?: string;
@@ -258,9 +254,7 @@ export interface DescribedCell extends Cell {
   readonly kind: string;
 }
 
-// A cell's value said three ways: what the file holds, what it comes out as,
-// and what colour to draw beside it (if any).
-export function describeCell(cell: Cell | undefined, map: Map<string, string>): DescribedCell | undefined {
+export function describeCell(cell: Cell | undefined, map: ValueLookup): DescribedCell | undefined {
   if (!cell) {
     return undefined;
   }
@@ -272,8 +266,6 @@ export function describeCell(cell: Cell | undefined, map: Map<string, string>): 
   const color = colorOf(resolved);
   return {
     ...cell,
-    // A value that is nothing but another variable is shown as that variable's
-    // name — which is what the author wrote, and what they would search for.
     ...(ref === undefined ? {} : { ref }),
     ...(resolved === cell.value ? {} : { resolved }),
     ...(color === undefined ? {} : { color }),
@@ -282,27 +274,19 @@ export function describeCell(cell: Cell | undefined, map: Map<string, string>): 
   };
 }
 
-export const shortLabel = (name: string, prefix?: string): string => {
-  const body = name.replace(/^--/, '');
-  return prefix && body.startsWith(`${prefix}-`) ? body.slice(prefix.length + 1) : body;
-};
+export { shortLabel };
 
-/**
- * Every stylesheet in the project that declares custom properties, as groups of
- * tables. Files with none are left out — a variables panel is a place to find
- * variables, not a file browser.
- */
-export function readVariables(projectPath: string): {
+export interface VariablesModel {
   files: FileModel[];
   values: Record<string, string>;
-} {
+}
+
+export function* variablesSliced(projectPath: string): SlicedWork<VariablesModel> {
   const files: FileModel[] = [];
-  for (const abs of findStylesheets(projectPath)) {
+  for (const abs of yield* stylesheetsSliced(projectPath)) {
+    yield;
     let text: string;
     try {
-      if (fs.statSync(abs).size > MAIN_LIMITS.cssVariableFileBytesMax) {
-        continue;
-      }
       text = fs.readFileSync(abs, 'utf8');
     } catch {
       continue;
@@ -312,12 +296,8 @@ export function readVariables(projectPath: string): {
     try {
       rules = readDeclarations(text);
     } catch (error: unknown) {
-      files.push({
-        rel,
-        name: path.basename(abs),
-        error: `Could not parse — ${error instanceof Error ? error.message : String(error)}`,
-        groups: [],
-      });
+      const parseFailure = described('variables.error.parse', { detail: error instanceof Error ? error.message : String(error) });
+      files.push({ rel, name: path.basename(abs), error: parseFailure.message, errorRef: parseFailure.messageRef, groups: [] });
       continue;
     }
     if (!rules.length) {
@@ -332,14 +312,15 @@ export function readVariables(projectPath: string): {
       count: rules.reduce((sum, rule) => sum + namesOf(rule).length, 0),
     });
   }
-  // Values reference each other across files as freely as within one, so the
-  // map every value is resolved against is the project's, not the file's.
+  files.push(...(yield* readAstroFiles(projectPath)));
   const map = new Map<string, string>();
   for (const file of files) {
     for (const rule of file.declarations || []) {
       for (const entry of rule.entries) {
         if (entry.kind === 'var') {
-          map.set(entry.name, entry.value);
+          if (!isAstroFile(file.rel) || !map.has(entry.name)) {
+            map.set(entry.name, entry.value);
+          }
         }
       }
     }
@@ -355,23 +336,59 @@ export function readVariables(projectPath: string): {
         }
       }
     }
+    yield;
   }
   return { files, values };
 }
 
-// The map a cell resolves against: the base values, overlaid with what the
-// cell's own rule (its selector, under its at-rules) declares. One flat map let
-// the last theme in the project answer for every column, so a light row's
-// `var(--surface)` was drawn in the dark theme's colour (issue #69). The base is
-// what rules outside any at-rule declare first; a theme overrides it after.
+export function readVariables(projectPath: string): VariablesModel {
+  return runSync(variablesSliced(projectPath));
+}
+
+export function readVariablesSliced(projectPath: string): Promise<VariablesModel> {
+  return runSliced(variablesSliced(projectPath));
+}
+
+function* readAstroFiles(projectPath: string): SlicedWork<FileModel[]> {
+  const files: FileModel[] = [];
+  for (const abs of yield* astroSourcesSliced(projectPath)) {
+    yield;
+    let text: string;
+    try {
+      text = fs.readFileSync(abs, 'utf8');
+    } catch {
+      continue;
+    }
+    const rel = relativeTo(projectPath, abs);
+    const name = rel.replace(/^src\//, '');
+    const read = readAstroVariables(rel, text);
+    if (read.kind === 'error') {
+      const parseFailure = described('variables.error.parse', { detail: read.message });
+      files.push({ rel, name, error: parseFailure.message, errorRef: read.messageRef ?? parseFailure.messageRef, groups: [] });
+    } else if (read.kind === 'rules') {
+      const rules = read.sections.flatMap((section) => section.rules);
+      assert(rules.length > 0, 'readAstroFiles: a read with sections holds rules');
+      const groups = read.sections.flatMap((section) => groupRules(section.rules).map((members) => ({ ...buildGroup(members, rel), scope: section.scope })));
+      files.push({ rel, name, groups, declarations: rules, count: rules.reduce((sum, rule) => sum + namesOf(rule).length, 0) });
+    }
+  }
+  return files;
+}
+
 function variableScopes(files: readonly FileModel[]) {
   const base = new Map<string, string>();
   const fallback = new Map<string, string>();
   const scopes = new Map<string, Map<string, string>>();
   const scopeOfEntry = new Map<string, string>();
+  const fileBases = new Map<string, Map<string, string>>();
   for (const file of files) {
+    const astro = isAstroFile(file.rel);
+    const fileBase = new Map<string, string>();
+    if (astro) {
+      fileBases.set(file.rel, fileBase);
+    }
     for (const rule of file.declarations || []) {
-      const scope = `${rule.context.join('\n')}\n${rule.selector}`;
+      const scope = `${astro ? file.rel : ''}\n${rule.context.join('\n')}\n${rule.selector}`;
       const declared = scopes.get(scope) ?? new Map<string, string>();
       scopes.set(scope, declared);
       for (const entry of rule.entries) {
@@ -387,23 +404,42 @@ function variableScopes(files: readonly FileModel[]) {
           if (!base.has(entry.name)) {
             base.set(entry.name, entry.value);
           }
+          if (!fileBase.has(entry.name)) {
+            fileBase.set(entry.name, entry.value);
+          }
         }
       }
     }
   }
   assert(base.size <= fallback.size, 'Base values are a subset of every declared name');
-  const merged = new Map<string, Map<string, string>>();
-  const mapFor = (cell: Cell): Map<string, string> => {
+  const layered = new Map<string, ValueLookup>();
+  const mapFor = (cell: Cell): ValueLookup => {
     const scope = scopeOfEntry.get(`${cell.file}:${cell.valueStart}`);
     assert(scope !== undefined, 'Every described cell was read from a rule');
-    const known = merged.get(scope);
+    const known = layered.get(scope);
     if (known !== undefined) {
       return known;
     }
-    const map = new Map([...fallback, ...base, ...(scopes.get(scope) ?? [])]);
-    assert(map.has(cell.name), 'A cell resolves in a scope that declares it');
-    merged.set(scope, map);
-    return map;
+    const layers: readonly ValueLookup[] = [
+      scopes.get(scope) ?? new Map<string, string>(),
+      fileBases.get(cell.file) ?? new Map<string, string>(),
+      base,
+      fallback,
+    ];
+    const lookup: ValueLookup = {
+      get(name: string): string | undefined {
+        for (const layer of layers) {
+          const found = layer.get(name);
+          if (found !== undefined) {
+            return found;
+          }
+        }
+        return undefined;
+      },
+    };
+    assert(lookup.get(cell.name) !== undefined, 'A cell resolves in a scope that declares it');
+    layered.set(scope, lookup);
+    return lookup;
   };
   return { mapFor };
 }

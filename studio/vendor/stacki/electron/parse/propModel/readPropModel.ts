@@ -1,15 +1,3 @@
-// The one producer of a component's prop model (docs/plans/prop-controls.md
-// §2.2, Phase 1): the syntactic tier, on the TypeScript compiler's syntax tree
-// of the frontmatter plus the declarations its imports bring (`prelude`, read
-// by the caller, which has file access). Every panel derives from what this
-// returns, through shared/properties/propModelSchema.ts.
-//
-// What a prop is, in order of trust: its declared type (aliases, interfaces,
-// unions and `as const` lists followed), then how the code reads it (a
-// destructure default, a `?? literal` fallback, an `Astro.props.x` read), then
-// what its doc comment states. The result is parsed by parsePropModel before
-// it is returned, so a producer bug is a loud crash here, not a wrong control
-// in a panel.
 
 import ts from 'typescript';
 import { assert } from '../../../shared/core/assert';
@@ -28,6 +16,7 @@ import { readPropTags } from '../../../shared/properties/propTags';
 import { memberDocumentation, readPropsType, splitFallbacks } from './propDeclarations';
 import { numberRules, sharedDocumentation, statedDefault } from './propProse';
 import { nullishFallbacks, readProps, type EntryFallback } from './propReads';
+import { readLinkUses, withLinkUses } from './propLinkUses';
 import {
   TOP_WALK,
   boundedText,
@@ -44,7 +33,6 @@ import {
   type TypeScope,
 } from './propTypes';
 
-/** The prop model of a component's source; `prelude` holds the type declarations it imports. */
 export function readPropModel(source: string, prelude = ''): ComponentPropModel {
   const { frontmatter, template } = splitComponent(source);
   const frontmatterFile = ts.createSourceFile('component.ts', frontmatter, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -58,8 +46,6 @@ export function readPropModel(source: string, prelude = ''): ComponentPropModel 
     const draft = drafts.get(entry.name) ?? undeclaredDraft(entry.name);
     drafts.set(entry.name, withEntryFallback(draft, entry.fallback));
   }
-  // A component with no Props type at all may still read `Astro.props.label`;
-  // with one, the declared type is the whole list.
   if (type.declaration === 'none') {
     for (const name of reads.direct) {
       if (!drafts.has(name) && drafts.size < PROP_MODEL_LIMITS.propsMax) {
@@ -75,7 +61,8 @@ export function readPropModel(source: string, prelude = ''): ComponentPropModel 
     const usage: PropUsage = readNames.has(draft.name) ? 'read' : reads.escapes ? 'unknown' : 'unread';
     return finishedProp(fallback.draft, fallback.fallback, usage);
   });
-  const model = parsePropModel({ declaration: type.declaration, props, unions: type.unions });
+  const linked = withLinkUses(props, readLinkUses(frontmatterFile, template));
+  const model = parsePropModel({ declaration: type.declaration, props: linked, unions: type.unions });
   assert(model.props.length === props.length, 'readPropModel: the model keeps every prop it read');
   assert(
     model.props.every((prop) => prop.declared || prop.usage === 'read'),
@@ -84,7 +71,6 @@ export function readPropModel(source: string, prelude = ''): ComponentPropModel 
   return model;
 }
 
-// One prop while it is being read: what the type said, then what the code adds.
 interface Draft {
   readonly name: string;
   readonly declared: boolean;
@@ -111,7 +97,6 @@ function undeclaredDraft(name: string): Draft {
   };
 }
 
-// The component's source split at its frontmatter fences; no fences is all template.
 function splitComponent(source: string): { readonly frontmatter: string; readonly template: string } {
   const match = /^(?:﻿)?---[^\S\r\n]*\r?\n([\s\S]*?)\r?\n---/.exec(source) ?? undefined;
   if (match === undefined) {
@@ -122,9 +107,6 @@ function splitComponent(source: string): { readonly frontmatter: string; readonl
   return { frontmatter, template: source.slice(match[0].length) };
 }
 
-// ---------------------------------------------------------------------------
-// Declared props
-// ---------------------------------------------------------------------------
 
 interface Accumulated {
   readonly name: string;
@@ -136,9 +118,6 @@ interface Accumulated {
   readonly noted: string;
 }
 
-// Each member of every block, gathered by name across blocks, so a prop split
-// over a discriminated union is the union of what it can be — `"responsive"`
-// here and `"fixed"` there is one two-option choice, not two one-option ones.
 function declaredDrafts(blocks: readonly (readonly FiledSignature[])[], scope: TypeScope, shared: ReadonlyMap<string, string>): Map<string, Draft> {
   const gathered = new Map<string, Accumulated>();
   for (const signature of blocks.flat()) {
@@ -158,7 +137,7 @@ function declaredDrafts(blocks: readonly (readonly FiledSignature[])[], scope: T
       name: entry.name,
       declared: true,
       typeText: boundedText(entry.texts.join(' | ')),
-      control: documentedControl(controlOfParts(entry.parts, scope, TOP_WALK), entry.noted, documentation),
+      control: documentedControl(controlOfParts(entry.parts, scope, TOP_WALK), entry.noted),
       presence,
       nullable: entry.hasNull || (presence === 'required' && entry.hasUndefined),
       documentation,
@@ -170,14 +149,9 @@ function declaredDrafts(blocks: readonly (readonly FiledSignature[])[], scope: T
   return drafts;
 }
 
-// A member's type, as its parts. A member typed by a local alias reads as
-// what the alias says (`tone?: Tone` is Tone's options); one typed by a local
-// interface keeps the reference, which reads as the interface's group.
 function accumulateMember(entry: Accumulated, signature: FiledSignature, scope: TypeScope): Accumulated {
   const { member, file } = signature;
   const type = member.type;
-  // `src?: never` says where src belongs in a branch that forbids it; it
-  // makes the prop no more optional than the branches that do take it.
   const optional = entry.optional || (member.questionToken !== undefined && type?.kind !== ts.SyntaxKind.NeverKeyword);
   if (type === undefined) {
     return { ...entry, optional };
@@ -193,8 +167,6 @@ function accumulateMember(entry: Accumulated, signature: FiledSignature, scope: 
   const parts = [...entry.parts];
   const texts = [...entry.texts];
   for (const { part, text } of read) {
-    // `never` is how a union branch says "not in this shape": it describes the
-    // branch, not the prop, so it adds no type (but the prop keeps its place).
     if (!isNever(part) && !texts.includes(text)) {
       parts.push(part);
       texts.push(text);
@@ -217,10 +189,7 @@ function interfaceBody(declaration: ts.InterfaceDeclaration, file: ts.SourceFile
   return open === -1 ? text : text.slice(open);
 }
 
-// The settings a doc's tags and prose give a number or a switch. `noted` is
-// the member's own doc, which states its range; `documentation` is the doc the
-// field shows, which a union's branches may share.
-function documentedControl(control: PropControl, noted: string, documentation: string): PropControl {
+function documentedControl(control: PropControl, noted: string): PropControl {
   if (control.kind === 'number') {
     const rules = numberRules(noted);
     const tags = readPropTags(noted);
@@ -234,19 +203,10 @@ function documentedControl(control: PropControl, noted: string, documentation: s
       decimals: tags.decimals,
     };
   }
-  if (control.kind === 'switch') {
-    const tags = readPropTags(documentation);
-    return { kind: 'switch', onLabel: tags.onLabel, offLabel: tags.offLabel };
-  }
   return control;
 }
 
-// ---------------------------------------------------------------------------
-// What the code adds
-// ---------------------------------------------------------------------------
 
-// A prop whose type says nothing a control can use (none, or a name the
-// syntax cannot settle) takes its kind from its value, as written.
 function refinable(control: PropControl): boolean {
   return control.kind === 'code' && (control.reason === 'untyped' || control.reason === 'unrecognized');
 }
@@ -256,7 +216,7 @@ function literalControl(value: PropDefault): PropControl {
     return { kind: 'text' };
   }
   if (typeof value === 'boolean') {
-    return { kind: 'switch', onLabel: undefined, offLabel: undefined };
+    return { kind: 'switch' };
   }
   return { kind: 'number', min: undefined, max: undefined, minExclusive: false, maxExclusive: false, step: undefined, decimals: undefined };
 }
@@ -303,11 +263,6 @@ function boundedLiteral(value: PropDefault, source: 'destructure' | 'nullish' | 
   return { kind: 'literal', value, source };
 }
 
-// A prop's fallback isn't always a destructure default. Two more places state
-// it plainly: a renamed prop's `const alt = altProp ?? ""`, and the doc comment
-// ("Defaults to `webp`"). Only literal values are taken; a fallback that is a
-// behaviour ("it is inferred") is a hint, never a value, so nothing may treat
-// it as one.
 function statedFallback(
   draft: Draft,
   nullishes: ReadonlyMap<string, PropDefault>,
@@ -321,13 +276,11 @@ function statedFallback(
     }
     return { draft, fallback };
   }
-  // A prop whose branches each promise their own fallback has no one answer.
   if (split.has(draft.name)) {
     return { draft, fallback: { kind: 'none' } };
   }
   const said = statedDefault(draft.documentation);
   if (said.value !== undefined) {
-    // "Defaults to true." on a switch is the boolean, not the word.
     const value = draft.control.kind === 'switch' && (said.value === 'true' || said.value === 'false') ? said.value === 'true' : said.value;
     return { draft, fallback: boundedLiteral(value, 'doc') };
   }
@@ -338,8 +291,6 @@ function statedFallback(
     /\b(?:is|are)\s+(inferred|automatic|calculated)\b|\b(inferred|automatic)\s+from\b|\b([A-Z][\w ]{0,24}?picks[\w ]{0,20}?)\s+by default\b|\bdefaults?\s*(?:to|:)\s*([^.]+)/i,
   );
   if (phrase) {
-    // To the end of the sentence, not a fixed number of word characters —
-    // "the image service's own default" reads like a value cut short.
     const text = (phrase[1] || phrase[2] || phrase[3] || phrase[4] || '').replace(/`/g, '').replace(/\s+/g, ' ').trim();
     if (text && text.length <= HINT_CHARS_MAX) {
       return { draft, fallback: { kind: 'hint', hint: text } };
@@ -348,7 +299,6 @@ function statedFallback(
   return { draft, fallback: { kind: 'none' } };
 }
 
-// A behaviour hint is a short phrase; a longer one is prose that belongs in the tooltip.
 const HINT_CHARS_MAX = 48;
 
 function finishedProp(draft: Draft, fallback: PropFallback, usage: PropUsage): PropModel {

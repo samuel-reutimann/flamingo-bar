@@ -1,5 +1,3 @@
-// Dragging a handle: a polygon point, a circle or ellipse, an inset side or
-// radius, and the raw forms of each (ClipPath.tsx).
 
 import {
   type Point,
@@ -25,9 +23,6 @@ import { formatRawEditableClipPath, oppositeCorner, oppositeInsetSide, insetSide
 import { expandCssUnitValues } from './clipPathPreview';
 import { cssUnitPx, cssUnitValueToCanvasPercent, canvasPercentToCssUnitValue, rawInsetBox } from './clipPathCanvasUnits';
 
-// How a drag bends a shape: which sides and corners move together, whether the
-// radii stay round, whether an ellipse keeps its proportions, and the canvas the
-// raw CSS units are measured against.
 export type ShapeDragOptions = {
   insetSideMode?: InsetSideMode;
   insetRadiusMode?: InsetRadiusMode;
@@ -59,8 +54,6 @@ export function updateShapeForDrag(shape: ClipShape, target: DragTarget, x: numb
   return shape;
 }
 
-// A drag on a shape written in raw CSS units, converted through the canvas. Undefined
-// when the handle is not one this shape has.
 export function updateRawShapeForDrag(
   shape: RawClipPathShape,
   target: DragTarget,
@@ -90,10 +83,6 @@ export function updateRawShapeForDrag(
   return undefined;
 }
 
-// The shape with its raw editable replaced, and its CSS rewritten to match. A
-// geometry that writes the same CSS as before keeps the authored text: pressing
-// a handle without moving it must not rewrite `inset(1rem 1rem round 2rem)` as
-// `inset(1rem round 2rem)`, since that would count as an edit and be written.
 export function withRawEditable(shape: RawClipPathShape, nextEditable: RawEditableClipPath): ClipShape {
   assert(nextEditable.kind === (shape.editable?.kind ?? nextEditable.kind), 'withRawEditable: an edit keeps the shape kind');
   const value = formatRawEditableClipPath(nextEditable);
@@ -106,7 +95,6 @@ export function withRawEditable(shape: RawClipPathShape, nextEditable: RawEditab
   return { ...shape, editable: nextEditable, value };
 }
 
-// Moves the dragged raw polygon point, and the other selected points with it.
 export function dragRawPolygonPoint(
   shape: RawClipPathShape,
   editable: RawEditable<'polygon'>,
@@ -141,8 +129,6 @@ export function dragRawPolygonPoint(
   return withRawEditable(shape, nextEditable);
 }
 
-// A selected raw point moved by the drag: its coordinates that are plain units
-// follow, measured from where the point was when the drag began.
 export function offsetRawPoint(
   point: CssCoordinatePoint,
   beforeSelected: CssCoordinatePoint,
@@ -165,7 +151,6 @@ export function offsetRawPoint(
   };
 }
 
-// Moves a raw circle's centre, or sets its radius to the pointer's distance from it.
 export function dragRawCircle(
   shape: RawClipPathShape,
   editable: RawEditable<'circle'>,
@@ -199,8 +184,6 @@ export function dragRawCircle(
   });
 }
 
-// Moves a raw ellipse's centre, or sets one radius (scaling the other with it when
-// proportional).
 export function dragRawEllipse(
   shape: RawClipPathShape,
   editable: RawEditable<'ellipse'>,
@@ -251,7 +234,6 @@ export function dragRawEllipse(
   return undefined;
 }
 
-// Moves a raw inset edge — alone, with its opposite, or all four together.
 export function dragRawInsetSide(
   shape: RawClipPathShape,
   editable: RawEditable<'inset'>,
@@ -290,8 +272,6 @@ export function dragRawInsetSide(
   return withRawEditable(shape, nextEditable);
 }
 
-// Sets a raw inset corner radius from the pointer — alone, with the opposite corner,
-// or all four — round unless the radius is unlocked.
 export function dragRawInsetRadius(
   shape: RawClipPathShape,
   editable: RawEditable<'inset'>,
@@ -322,8 +302,6 @@ export function dragRawInsetRadius(
   return withRawEditable(shape, { ...editable, radii: next });
 }
 
-// The radii with the dragged corner — and, by mode, its opposite or every corner —
-// set to `radius`, each keeping its own unit.
 export function setRawInsetRadii(
   { horizontal, vertical }: { horizontal: CssUnitValue[]; vertical: CssUnitValue[] },
   {
@@ -361,8 +339,6 @@ export function setRawInsetRadii(
   return { horizontal: nextHorizontal, vertical: nextVertical };
 }
 
-// Moves the dragged polygon point; with several selected, all of them move by the
-// same offset from where the drag began.
 export function dragPolygonPoint(shape: PolygonShape, target: DragTarget & { kind: 'polygon-point' }, x: number, y: number): ClipShape {
   if (target.before.kind === 'polygon' && target.polygonPointIndexes?.length) {
     const beforePoint = target.before.points[target.index];
@@ -389,8 +365,6 @@ export function dragPolygonPoint(shape: PolygonShape, target: DragTarget & { kin
   };
 }
 
-// Moves a circle or ellipse's centre, or sets a radius from the pointer (an ellipse
-// scaling its other radius with it when proportional).
 export function dragRoundShape(shape: CircleShape | EllipseShape, target: DragTarget, x: number, y: number, options: ShapeDragOptions): ClipShape {
   if (shape.kind === 'circle') {
     if (target.kind === 'circle-center') {
@@ -424,7 +398,6 @@ export function dragRoundShape(shape: CircleShape | EllipseShape, target: DragTa
   return shape;
 }
 
-// Moves an inset edge, or sets a corner radius from the pointer.
 export function dragInset(shape: InsetShape, target: DragTarget, x: number, y: number, options: ShapeDragOptions): ClipShape {
   const insetSideByTarget: Partial<Record<DragTarget['kind'], InsetSide>> = {
     'inset-top': 'top',
@@ -460,8 +433,6 @@ export function dragInset(shape: InsetShape, target: DragTarget, x: number, y: n
   return shape;
 }
 
-// Sets an inset corner radius from the pointer — alone, with the opposite corner,
-// or all four — round unless the radius is unlocked.
 export function dragInsetRadius(shape: InsetShape, corner: CornerName, x: number, y: number, options: ShapeDragOptions): ClipShape {
   const { width, height, x1: rightEdge, y1: bottomEdge } = insetBox(shape);
   const localX = corner === 'topRight' || corner === 'bottomRight' ? Math.max(0, rightEdge - x) : Math.max(0, x - shape.left);

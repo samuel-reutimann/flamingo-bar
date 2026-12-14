@@ -1,8 +1,6 @@
-// The wire shapes the IPC results are built from: assets, CMS and content,
-// git, and the parser's page and node models as they cross the bridge
-// (ipcResults.ts).
 
 import type { Data } from '../core/boundary';
+import type { MessageRef } from '../core/i18n/messageReference';
 
 export type WireAssetEntry =
   | ({
@@ -23,6 +21,7 @@ export type WireAssetEntry =
       readonly isDir: false;
       readonly size: number;
       readonly abs: string;
+      readonly modifiedMs?: number;
     });
 
 export type WireCmsFile = {
@@ -71,7 +70,6 @@ export type WireEntry = {
   readonly hasBody?: boolean;
   readonly error?: string;
   readonly keyed?: boolean;
-  /** Its picture: the project file its collection's first image field names. */
   readonly imageFile?: string;
 };
 
@@ -92,10 +90,12 @@ export type WireMove =
   | {
       readonly kind: 'generated';
       readonly note: string;
+      readonly noteRef?: undefined | MessageRef;
     }
   | {
       readonly kind: 'unknown';
       readonly note: string;
+      readonly noteRef?: undefined | MessageRef;
     }
   | {
       readonly kind: 'file';
@@ -143,6 +143,7 @@ export type WireFileModel = {
   readonly name: string;
   readonly groups: ReadonlyArray<WireGroup>;
   readonly error?: string;
+  readonly errorRef?: MessageRef | undefined;
   readonly count?: number;
   readonly declarations?: ReadonlyArray<WireRule>;
 };
@@ -173,6 +174,7 @@ export type WireDeleteOutcome =
       readonly ok: false;
       readonly unmerged: true;
       readonly message: string;
+      readonly messageRef?: MessageRef | undefined;
     };
 
 export type WireGitInfo = {
@@ -186,7 +188,9 @@ export type WireGitInfo = {
   readonly head?: undefined | string;
   readonly userEmail?: undefined | string;
   readonly trunk?: undefined | string;
+  readonly defaultBranch?: undefined | string;
   readonly dirtyFiles?: ReadonlyArray<string>;
+  readonly changedLines?: undefined | number;
   readonly hasUpstream?: boolean;
 };
 
@@ -209,6 +213,8 @@ export type WireMergeOutcome =
       readonly into: undefined | string;
       readonly changed: boolean;
       readonly resolved?: number;
+      readonly parkedError?: string | undefined;
+      readonly parkedErrorRef?: MessageRef | undefined;
     }
   | {
       readonly ok: false;
@@ -299,17 +305,20 @@ export type WireSchemaField = {
   readonly options?: undefined | ReadonlyArray<string>;
   readonly numeric?: undefined | boolean;
   readonly doc?: undefined | string;
-  readonly shape?: ReadonlyArray<{
-    readonly name: string;
-    readonly type: string;
-  }>;
+  readonly shape?: ReadonlyArray<WirePropShapeField>;
   readonly shapeIsList?: boolean;
+  readonly itemKind?: 'text' | 'number' | 'switch' | 'choice';
+  readonly itemVariants?: ReadonlyArray<
+    | { readonly kind: 'text' }
+    | { readonly kind: 'object'; readonly shape: ReadonlyArray<WirePropShapeField>; readonly tag?: { readonly key: string; readonly value: string } }
+  >;
   readonly unions?: undefined | ReadonlyArray<WirePropUnion>;
   readonly min?: number;
   readonly max?: number;
   readonly step?: number;
   readonly minExclusive?: boolean;
   readonly maxExclusive?: boolean;
+  readonly forwardedFrom?: string;
 };
 
 export type WireStyleFile = {
@@ -332,6 +341,12 @@ export type WireGroup = {
   readonly label: string;
   readonly columns: ReadonlyArray<WireColumn>;
   readonly blocks: ReadonlyArray<WireBlock>;
+  readonly scope?: WireVariableScope;
+};
+
+export type WireVariableScope = {
+  readonly reach: 'page' | 'rendered' | 'scoped';
+  readonly written: 'global' | 'inline' | 'scoped';
 };
 
 export type WireRule = {
@@ -372,6 +387,7 @@ export type WireParserNode =
       readonly children: undefined | ReadonlyArray<WireParserNode>;
       readonly shorthand?: boolean;
       readonly tightClose?: boolean;
+      readonly openVoid?: boolean;
       readonly closeSource?: string;
       readonly dynamicTag?: boolean;
       readonly astroAsset?: boolean;
@@ -414,6 +430,7 @@ export type WireParserNode =
       readonly kind: 'comment';
       readonly value: string;
       readonly jsx?: boolean;
+      readonly script?: 'block' | 'line';
     } & {
       readonly name?: never;
       readonly children?: never;
@@ -461,6 +478,7 @@ export type WireParserNode =
       readonly headSource?: string;
       readonly body?: ReadonlyArray<string>;
       readonly bare?: boolean;
+      readonly tail?: string | undefined;
     } & {
       readonly name?: never;
       readonly value?: never;
@@ -477,10 +495,34 @@ export type WireParserNode =
       readonly test?: never;
     })
   | (WireNodeMetadata & {
+      readonly kind: 'function';
+      readonly parts: ReadonlyArray<string>;
+      readonly children: ReadonlyArray<WireParserNode>;
+    } & {
+      readonly name?: never;
+      readonly value?: never;
+      readonly shorthand?: never;
+      readonly tightClose?: never;
+      readonly closeSource?: never;
+      readonly dynamicTag?: never;
+      readonly astroAsset?: never;
+      readonly chunkFile?: never;
+      readonly chunkAggregate?: never;
+      readonly jsx?: never;
+      readonly inner?: never;
+      readonly head?: never;
+      readonly headSource?: never;
+      readonly body?: never;
+      readonly bare?: never;
+      readonly op?: never;
+      readonly test?: never;
+    })
+  | (WireNodeMetadata & {
       readonly kind: 'cond';
       readonly op: '?' | '&&';
       readonly test: string;
       readonly children: ReadonlyArray<WireParserNode>;
+      readonly guard?: { readonly open: string; readonly middle: string; readonly gap: string };
     } & {
       readonly name?: never;
       readonly value?: never;
@@ -558,6 +600,16 @@ export type WireFrontmatterLayout = {
   readonly slots: ReadonlyArray<WireImportSlot>;
 };
 
+export interface WirePropShapeField {
+  readonly name: string;
+  readonly type: string;
+  readonly format?: string;
+  readonly options?: ReadonlyArray<string>;
+  readonly shape?: ReadonlyArray<WirePropShapeField>;
+  readonly shapeIsList?: boolean;
+  readonly optional?: boolean;
+}
+
 export type WirePropUnion = {
   readonly names: ReadonlyArray<string>;
   readonly branches: ReadonlyArray<WireUnionBranch>;
@@ -576,6 +628,7 @@ export type WireBlock = {
   readonly title: undefined | string;
   readonly titleStart?: number;
   readonly titleEnd?: number;
+  readonly description?: string;
   readonly rows: ReadonlyArray<WireRow>;
   readonly columns?: ReadonlyArray<WireColumn>;
 };
@@ -666,6 +719,7 @@ export type WireCommentEntry = {
   readonly text: string;
   readonly textStart: number;
   readonly textEnd: number;
+  readonly description?: string;
 };
 
 export type WirePropValue = {

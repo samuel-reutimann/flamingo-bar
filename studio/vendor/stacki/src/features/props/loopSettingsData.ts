@@ -1,10 +1,9 @@
-// What the loop's list settings load and write outside the page: the project's
-// collections and their fields, a reference's choices, and a query traced into
-// another file, rewritten there (LoopSettings.tsx).
 
+import { PLATFORM_LIMITS } from '../../../shared/core/limits';
 import { useEffect, useMemo, useState } from 'react';
 import { groqQueryText, isItemId, type LoopQuery, type LoopSource } from '../../editor/loopQuery';
 import { assert } from '../../../shared/core/assert';
+import { described, type Described, type TypedMessageRef } from '../../../shared/properties/i18n/messageRef';
 import { toRecord } from '../../../shared/core/record';
 import { parseIpcPayload } from '../../../shared/ipc/ipcPayloads';
 import { cmsTransport } from '../../ipc/editorEnvironment';
@@ -15,14 +14,12 @@ import { type TracedCollection } from './LoopLineage';
 import { rewrittenGroqLiteral, type GroqLiteral } from '../../editor/loopTrace';
 import { readText, writeText } from '../../ipc/bridge';
 import type { ChoiceContext } from './LoopFilters';
-/** A traced GROQ query as list settings, when the trace found its literal and could read it. */
 export function editableTrace(traced: TracedCollection): { readonly query: LoopQuery; readonly literal: GroqLiteral; readonly file: string } | undefined {
   const groq = traced.groq;
   const literal = traced.literal;
   if (groq === undefined || literal === undefined || traced.source.kind !== 'sanity') {
     return undefined;
   }
-  // No projection stays none (`''`): one would change what each item holds.
   const query: LoopQuery = {
     source: traced.source,
     match: groq.match,
@@ -41,26 +38,21 @@ export async function writeTracedQuery(
   projectPath: string,
   literal: GroqLiteral,
   change: { readonly file: string; readonly query: LoopQuery },
-): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
+): Promise<{ readonly ok: true } | ({ readonly ok: false } & Described & { readonly messageRef: TypedMessageRef })> {
   try {
     const text = await readText(projectPath, change.file);
     const next = rewrittenGroqLiteral(text, literal, groqQueryText(change.query, []));
     if (next === undefined) {
-      return { ok: false, message: `${change.file} changed since it was read, so nothing was saved. Its settings are shown again as they are now.` };
+      return { ok: false, ...described('props.loop.save.changed', { file: change.file }) };
     }
     await writeText(projectPath, change.file, next);
     return { ok: true };
   } catch (error: unknown) {
-    return { ok: false, message: `Couldn’t save ${change.file}: ${error instanceof Error ? error.message : String(error)}` };
+    return { ok: false, ...described('props.loop.save.failed', { file: change.file, detail: error instanceof Error ? error.message : String(error) }) };
   }
 }
 
-// ---------------------------------------------------------------------------
-// Loading.
-// ---------------------------------------------------------------------------
 
-// One catalog per project, kept while the app runs and refreshed each time a
-// loop is opened: the menu opens on what was known, then catches up.
 const catalogs = new Map<string, LoopCatalog>();
 
 export function useLoopCatalog(projectPath: string | undefined): LoopCatalog | undefined {
@@ -94,8 +86,6 @@ export function useCatalogFields(
   const key = source === undefined ? '' : sourceKey(source);
   const [loaded, setLoaded] = useState<{ readonly key: string; readonly fields: readonly CatalogField[] } | undefined>(undefined);
   useEffect(() => {
-    // Read back from the key, so the effect depends on what names the source
-    // rather than on an object rebuilt every render.
     const parsed = parseSourceKey(key);
     if (!projectPath || !catalog || parsed?.kind !== 'collection') {
       return undefined;
@@ -140,23 +130,17 @@ export function useReferenceChoices(context: ChoiceContext, field: CatalogField 
   return useMemo(() => (loaded?.key === key ? loaded.choices : []), [loaded, key]);
 }
 
-/** An item a selected list can pick: the id the list's code matches, and its title. */
 export interface PickableItem {
   readonly id: string;
   readonly title: string;
-  /** Its first picture, when it has one: a project file, or a CMS's address for it. */
   readonly picture?: ItemPicture;
 }
 
 export type ItemPicture = { readonly kind: 'file'; readonly file: string } | { readonly kind: 'url'; readonly url: string };
 
-// A picture path is a project file a thumbnail can be read from: relative, inside, bounded.
-const PICTURE_PATH_CHARS_MAX = 1024;
+const PICTURE_PATH_CHARS_MAX = PLATFORM_LIMITS.stringUnitsMax;
 
-// A collection's items to pick from. Astro entries are read with their data,
-// so a builder export's lists, whose items are named by the CMS's `_id` where
-// they have one, get the id their code compares; a plain list gets the entry id.
-const PICKABLE_ITEMS_MAX = 500;
+const PICKABLE_ITEMS_MAX = PLATFORM_LIMITS.arrayLengthMax;
 
 export async function loadItems(
   projectPath: string,
@@ -189,11 +173,6 @@ export async function loadItems(
   return items;
 }
 
-/**
- * One document of a Sanity type, as field name to value, so the Source picker
- * can show what its documents hold and which of their fields are lists.
- * Undefined when there is no connection, no document, or it can't be read.
- */
 export async function loadSanitySample(projectPath: string, catalog: LoopCatalog, type: string): Promise<Readonly<Record<string, unknown>> | undefined> {
   const connectionId = catalog.sanity.kind === 'connected' ? catalog.sanity.connectionId : undefined;
   if (connectionId === undefined) {
@@ -205,11 +184,9 @@ export async function loadSanitySample(projectPath: string, catalog: LoopCatalog
   if (read === undefined || !read.ok) {
     return undefined;
   }
-  // A document's fields come from the CMS: shown up to the catalog's bound.
   return Object.fromEntries(read.value.fields.slice(0, LOOP_CATALOG_LIMITS.fieldsMax).map((field) => [field.name, field.value]));
 }
 
-// One `content:entries` entry: its id (or its data's `_id`) and its title.
 function pickableEntry(input: unknown, ids: 'entry' | 'export'): PickableItem | undefined {
   const entry = toRecord(input);
   const id = entry?.['id'];
@@ -223,7 +200,6 @@ function pickableEntry(input: unknown, ids: 'entry' | 'export'): PickableItem | 
   return { id: chosen, title: typeof title === 'string' && title !== '' ? title : chosen, ...(picture === undefined ? {} : { picture }) };
 }
 
-// The entry's picture as main found it (content:entries), when it is a usable project path.
 function pictureFile(input: unknown): ItemPicture | undefined {
   if (typeof input !== 'string' || input === '' || input.length > PICTURE_PATH_CHARS_MAX) {
     return undefined;
@@ -234,11 +210,6 @@ function pictureFile(input: unknown): ItemPicture | undefined {
   return { kind: 'file', file: input };
 }
 
-/**
- * One item of a collection, as its fields, so the Field pickers can show what
- * each field holds: a Sanity document read through the CMS connection, or an
- * Astro entry's `data`. Undefined until it is read, or when there is none.
- */
 export function useCollectionSample(projectPath: string | undefined, catalog: LoopCatalog | undefined, source: LoopSource): unknown {
   const key = sourceKey(source);
   const [loaded, setLoaded] = useState<{ readonly key: string; readonly sample: unknown } | undefined>(undefined);
@@ -268,6 +239,5 @@ async function collectionSample(projectPath: string, catalog: LoopCatalog, sourc
   const answer: unknown = await cmsTransport.contentEntries(payload).catch(() => undefined);
   const entries = toRecord(answer)?.['entries'];
   const first: unknown = Array.isArray(entries) ? entries[0] : undefined;
-  // An entry keeps its fields under `data`, the paths a field names.
   return toRecord(first)?.['data'];
 }

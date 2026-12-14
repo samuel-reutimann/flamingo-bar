@@ -6,8 +6,6 @@ interface ErrorToastProps {
   readonly recovery?: readonly ToastRecovery[];
 }
 
-// Error states report once per message transition, without adding content to their panel.
-// Recovery callbacks read the latest render so a toast cannot retry obsolete form values.
 export function ErrorToast({ message, recovery = [] }: ErrorToastProps) {
   const current = useRef(recovery);
   current.current = recovery;
@@ -21,7 +19,6 @@ export function ErrorToast({ message, recovery = [] }: ErrorToastProps) {
           run: () => current.current[index]?.run(),
         })),
       );
-      // Resolved/unmounted states must not leave an obsolete recovery command behind.
       return () => {
         if (id && recoveryKey) {
           dismissErrorToast(id);

@@ -1,24 +1,58 @@
 import Popup from './Popup';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { KeyboardEvent, MutableRefObject, ReactNode, RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { CSSProperties, KeyboardEvent, MutableRefObject, ReactNode, RefCallback, RefObject } from 'react';
 import { endDragNotes, hoverNote } from './sound';
 import { useSoundHere } from './soundScope';
 import { ChevronDownIcon, CheckIcon } from './Icons';
+import { SkeletonRows } from './Skeleton';
 import { assert } from '../../shared/core/assert';
+import { useGrowingSlice, type GrowingSlice } from './growingSlice';
 import { LIMITS } from '../../shared/core/limits';
+import { useTranslate } from '../lib/i18n/useTranslate';
+import { foldForSearch, searchMatches } from './dropdownSearch';
+
+export { foldForSearch, searchMatches } from './dropdownSearch';
 
 export const POPUP_GAP = 4;
 const POPUP_EDGE = 8;
 const POPUP_MIN = 120;
 const POPUP_PADDING_HEIGHT = 8;
 const OPTION_HEIGHT = 26;
+const STACKED_OPTION_HEIGHT = 52;
+const STACKED_MENU_WIDTH_MAX = 280;
 const SEARCH_HEIGHT = 36;
-// A searchable menu is never narrower than this (styles.css `.dd-searchable`),
-// so its position is worked out at this width, inside the window.
 const SEARCHABLE_WIDTH_MIN = 300;
-// The tallest a list grows before it scrolls: about a dozen options, so a long
-// list (time zones, locales) is a list to scroll, not a wall down the window.
 const MENU_HEIGHT_MAX = 320;
+export interface Span {
+  readonly left: number;
+  readonly right: number;
+}
+
+export function stackedMenuSpan(trigger: Span, bound: Span, widthPxMin: number, direction: 'ltr' | 'rtl'): { readonly left: number; readonly width: number } {
+  assert(trigger.right >= trigger.left, 'stackedMenuSpan: the trigger has a width');
+  assert(bound.right - bound.left > POPUP_EDGE * 2, 'stackedMenuSpan: the bound has room inside its edges');
+  const inner: Span = { left: bound.left + POPUP_EDGE, right: bound.right - POPUP_EDGE };
+  const width = Math.min(Math.max(trigger.right - trigger.left, widthPxMin), STACKED_MENU_WIDTH_MAX, inner.right - inner.left);
+  const fromStart = direction === 'rtl' ? trigger.right - width : trigger.left;
+  const fromEnd = direction === 'rtl' ? trigger.left : trigger.right - width;
+  let left = fromStart;
+  if (left + width > inner.right || left < inner.left) {
+    left = fromEnd;
+  }
+  left = Math.max(inner.left, Math.min(left, inner.right - width));
+  assert(left >= inner.left, 'stackedMenuSpan: the menu starts inside the bound');
+  assert(left + width <= inner.right + 0.5, 'stackedMenuSpan: the menu ends inside the bound');
+  return { left, width };
+}
+
+function menuBound(trigger: HTMLElement): Span {
+  const panel = trigger.closest('.panel')?.getBoundingClientRect();
+  if (panel === undefined) {
+    return { left: 0, right: window.innerWidth };
+  }
+  return { left: Math.max(0, panel.left), right: Math.min(window.innerWidth, panel.right) };
+}
+
 export function popupBox(rectangle: Pick<DOMRect, 'top' | 'bottom'>, wanted: number, windowHeight: number) {
   const below = windowHeight - rectangle.bottom - POPUP_GAP - POPUP_EDGE;
   const above = rectangle.top - POPUP_GAP - POPUP_EDGE;
@@ -30,16 +64,23 @@ export function popupBox(rectangle: Pick<DOMRect, 'top' | 'bottom'>, wanted: num
     maxHeight: wanted > room ? room : undefined,
   };
 }
+export type DropdownOptionTone = 'collection';
 export interface DropdownOption<T = string> {
   readonly value: T;
   readonly label: string;
+  readonly triggerLabel?: string;
   readonly hint?: string;
   readonly group?: string;
-  /** A mark beside the group's heading (a CMS's logo); taken from the group's first option. */
   readonly groupIcon?: ReactNode;
   readonly description?: string;
+  readonly title?: string;
   readonly icon?: ReactNode;
+  readonly rowView?: ReactNode;
+  readonly tone?: DropdownOptionTone;
   readonly dim?: boolean;
+  readonly disabled?: boolean;
+  readonly keywords?: string;
+  readonly pinned?: boolean;
 }
 export interface DropdownProps<T = string> {
   readonly disabled?: boolean;
@@ -48,18 +89,53 @@ export interface DropdownProps<T = string> {
   readonly options: readonly DropdownOption<T>[];
   readonly onChange: (value: T) => void;
   readonly className?: string;
+  readonly invalid?: boolean;
   readonly menuClassName?: string;
-  /** The menu's least width; it is never narrower than its trigger either way. */
   readonly menuWidthMin?: number;
+  readonly menuAlign?: 'start' | 'end';
+  readonly optionLayout?: 'line' | 'stacked';
   readonly placeholder?: string;
   readonly livePreview?: boolean;
   readonly onPrepare?: () => void;
+  readonly onOpen?: () => void;
   readonly onPreview?: (value: T) => void;
   readonly onCancelPreview?: () => void;
   readonly onCommitPreview?: () => void;
+  readonly onHighlight?: (value: T | undefined) => void;
   readonly searchable?: boolean;
   readonly searchPlaceholder?: string;
+  readonly loading?: boolean;
+  readonly createRow?: DropdownCreateRow<T>;
 }
+
+export interface DropdownCreateRow<T> {
+  readonly label: string;
+  readonly icon?: ReactNode;
+  readonly placeholder: string;
+  readonly validate: (text: string) => string | undefined;
+  readonly onCreate: (text: string) => T;
+}
+
+const DROPDOWN_BATCH_ROWS = 200;
+
+export function useMenuEnd(
+  { rootRef, sentinelRef }: Pick<GrowingSlice, 'rootRef' | 'sentinelRef'>,
+  { searchable }: { readonly searchable: boolean },
+): RefCallback<HTMLElement> {
+  return useCallback<RefCallback<HTMLElement>>(
+    (element) => {
+      const list = element?.parentElement ?? undefined;
+      const scroller = searchable ? list : (list?.closest<HTMLElement>('.dd-popup') ?? undefined);
+      if (scroller !== undefined) {
+        rootRef(scroller);
+      }
+      sentinelRef(element);
+    },
+    [rootRef, sentinelRef, searchable],
+  );
+}
+
+export const DROPDOWN_CREATE_CHARS_MAX = 200;
 interface Selection<T> {
   readonly open: boolean;
   readonly highlight: number;
@@ -74,7 +150,6 @@ interface Selection<T> {
   readonly listRef: RefObject<HTMLDivElement>;
   readonly searchRef: RefObject<HTMLInputElement>;
   readonly committed: MutableRefObject<T>;
-  // Boxed, so previewing an option whose value is itself undefined still counts.
   readonly previewed: MutableRefObject<{ readonly value: T } | undefined>;
 }
 interface Actions<T> {
@@ -82,21 +157,28 @@ interface Actions<T> {
   readonly close: () => void;
   readonly preview: (index: number) => void;
   readonly hover: (index: number) => void;
+  readonly leave: () => void;
   readonly pick: (option: DropdownOption<T>) => void;
 }
 type Controller<T> = Selection<T> & Actions<T>;
 type PopupPosition = ReturnType<typeof popupBox> & {
   readonly left: number;
   readonly width: number;
+  readonly widthFixed: boolean;
+  readonly rightMax: number;
 };
 
-// Hover previews remain distinct from committed choices: closing reverts, while
-// selecting an already-previewed row avoids writing the same value twice.
 export default function Dropdown<T>(props: DropdownProps<T>) {
   const state = useDropdownSelection(props);
   const actions = useDropdownActions(props, state);
   const control = { ...state, ...actions };
-  const position = useDropdownPosition(state, { searchable: props.searchable ?? false, widthPxMin: props.menuWidthMin ?? 0 });
+  const position = useDropdownPosition(state, {
+    optionHeightPx: props.optionLayout === 'stacked' ? STACKED_OPTION_HEIGHT : OPTION_HEIGHT,
+    searchable: props.searchable ?? false,
+    stacked: props.optionLayout === 'stacked',
+    widthPxMin: props.menuWidthMin ?? 0,
+    align: props.menuAlign ?? 'start',
+  });
   useDropdownSound(state);
   useDropdownFocus(state, { searchable: props.searchable ?? false });
   useEffect(() => {
@@ -112,8 +194,10 @@ export default function Dropdown<T>(props: DropdownProps<T>) {
         disabled={props.disabled}
         aria-label={props.ariaLabel}
         aria-expanded={state.open}
+        aria-invalid={props.invalid === true ? true : undefined}
         ref={state.triggerRef}
         className={`dd-trigger ${props.className || ''}`}
+        data-tooltip={state.selected?.title}
         onMouseEnter={props.onPrepare}
         onFocus={props.onPrepare}
         onClick={() => (state.open ? actions.close() : actions.openPopup())}
@@ -121,7 +205,7 @@ export default function Dropdown<T>(props: DropdownProps<T>) {
       >
         {state.selected?.icon && <span className="dd-icon">{state.selected.icon}</span>}
         <span className={`dd-label ${state.selected && !state.selected.dim ? '' : 'dim'}`}>
-          {state.selected ? state.selected.label : props.placeholder || ''}
+          {state.selected ? (state.selected.triggerLabel ?? state.selected.label) : props.placeholder || ''}
         </span>
         <span className="dd-chevron">
           <ChevronDownIcon size={11} />
@@ -143,11 +227,9 @@ function useDropdownSelection<T>(props: DropdownProps<T>): Selection<T> {
   const searchRef = useRef<HTMLInputElement>(null);
   const committed = useRef(props.value);
   const previewed = useRef<{ readonly value: T } | undefined>(undefined);
-  const queryText = query.trim().toLowerCase();
-  const visible =
-    props.searchable && queryText
-      ? props.options.filter((option) => `${option.label} ${option.hint || ''} ${option.group || ''}`.toLowerCase().includes(queryText))
-      : props.options;
+  const queryText = foldForSearch(query.trim());
+  const matches = props.searchable && queryText ? searchMatches(props.options, queryText) : props.options;
+  const visible = matches;
   return {
     open,
     setOpen,
@@ -166,11 +248,11 @@ function useDropdownSelection<T>(props: DropdownProps<T>): Selection<T> {
   };
 }
 
-// One frame lets an immediate press commit before hover preview rerenders its row.
-// Waiting longer makes the canvas feel stale as the pointer crosses options.
 function useDropdownActions<T>(props: DropdownProps<T>, state: Selection<T>): Actions<T> {
   const { setOpen, setHighlight, committed, previewed, visible } = state;
-  const { value, options, onChange, onPreview, onPrepare, onCancelPreview, livePreview = true } = props;
+  const { value, options, onChange, onPreview, onPrepare, onOpen, onCancelPreview } = props;
+  const announceHighlight = useHighlightAnnouncer(props.onHighlight, { open: state.open });
+  const livePreview = props.livePreview ?? onPreview !== undefined;
   const hoverFrame = useRef<number | undefined>(undefined);
   const cancelHover = useCallback((): void => {
     if (hoverFrame.current !== undefined) {
@@ -179,7 +261,21 @@ function useDropdownActions<T>(props: DropdownProps<T>, state: Selection<T>): Ac
     }
   }, []);
   useEffect(() => () => cancelHover(), [cancelHover]);
+  const cancelPreview = useRef(onCancelPreview);
+  cancelPreview.current = onCancelPreview;
+  useEffect(
+    () => () => {
+      if (previewed.current !== undefined) {
+        previewed.current = undefined;
+        cancelPreview.current?.();
+      }
+    },
+    [previewed],
+  );
   const previewOption = (option: DropdownOption<T>): void => {
+    if (option.disabled === true) {
+      return;
+    }
     if (!livePreview) {
       return;
     }
@@ -204,6 +300,7 @@ function useDropdownActions<T>(props: DropdownProps<T>, state: Selection<T>): Ac
     openPopup: () => {
       cancelHover();
       onPrepare?.();
+      onOpen?.();
       initializeDropdown(state, value);
       setHighlight(options.findIndex((option) => option.value === value));
       setOpen(true);
@@ -212,6 +309,7 @@ function useDropdownActions<T>(props: DropdownProps<T>, state: Selection<T>): Ac
       cancelHover();
       setHighlight(index);
       const option = visible[index];
+      announceHighlight(option);
       if (option) {
         previewOption(option);
       }
@@ -220,15 +318,54 @@ function useDropdownActions<T>(props: DropdownProps<T>, state: Selection<T>): Ac
       cancelHover();
       setHighlight(index);
       const option = visible[index];
+      announceHighlight(option);
       if (option && livePreview) {
         hoverFrame.current = window.requestAnimationFrame(() => previewOption(option));
       }
     },
+    leave: () => {
+      announceHighlight(undefined);
+      if (onCancelPreview === undefined) {
+        return;
+      }
+      cancelHover();
+      if (previewed.current !== undefined) {
+        previewed.current = undefined;
+        onCancelPreview();
+      }
+    },
     pick: (option) => {
+      if (option.disabled === true) {
+        return;
+      }
       cancelHover();
       commitDropdownOption(props, state, option);
     },
   };
+}
+
+function useHighlightAnnouncer<T>(
+  onHighlight: ((value: T | undefined) => void) | undefined,
+  { open }: { readonly open: boolean },
+): (option: DropdownOption<T> | undefined) => void {
+  const told = useRef<T | undefined>(undefined);
+  const listener = useRef(onHighlight);
+  listener.current = onHighlight;
+  const announce = useCallback((option: DropdownOption<T> | undefined): void => {
+    const value = option === undefined || option.disabled === true ? undefined : option.value;
+    if (Object.is(told.current, value)) {
+      return;
+    }
+    told.current = value;
+    listener.current?.(value);
+  }, []);
+  useEffect(() => {
+    if (!open) {
+      announce(undefined);
+    }
+  }, [open, announce]);
+  useEffect(() => () => announce(undefined), [announce]);
+  return announce;
 }
 
 function initializeDropdown<T>(state: Selection<T>, value: T): void {
@@ -259,29 +396,44 @@ function commitDropdownOption<T>(props: DropdownProps<T>, state: Selection<T>, o
   triggerRef.current?.focus();
 }
 
-function useDropdownPosition<T>(state: Selection<T>, options: { readonly searchable: boolean; readonly widthPxMin: number }) {
+function useDropdownPosition<T>(
+  state: Selection<T>,
+  options: {
+    readonly optionHeightPx: number;
+    readonly searchable: boolean;
+    readonly stacked: boolean;
+    readonly widthPxMin: number;
+    readonly align: 'start' | 'end';
+  },
+) {
   const [position, setPosition] = useState<PopupPosition | undefined>(undefined);
   const { open, triggerRef, visible } = state;
-  const { searchable, widthPxMin } = options;
+  const { optionHeightPx, searchable, stacked, widthPxMin, align } = options;
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) {
       return;
     }
     const rectangle = triggerRef.current.getBoundingClientRect();
-    // The popup constrains its scrolling list. Measuring the constrained popup
-    // makes a long list alternate between capped and uncapped heights until
-    // React aborts the render loop, so derive its intrinsic height from the
-    // dimensions this component owns instead.
-    const wanted = (visible.length + dropdownGroupCount(visible)) * OPTION_HEIGHT + POPUP_PADDING_HEIGHT + (searchable ? SEARCH_HEIGHT : 0);
+    const wanted = visible.length * optionHeightPx + dropdownGroupCount(visible) * OPTION_HEIGHT + POPUP_PADDING_HEIGHT + (searchable ? SEARCH_HEIGHT : 0);
     const shown = Math.min(wanted, MENU_HEIGHT_MAX);
     const box = popupBox(rectangle, shown, window.innerHeight);
-    // A menu wider than its trigger (a compact "Match all") grows to its
-    // minimum and slides left as far as it must to stay inside the window.
     const least = searchable ? Math.max(widthPxMin, SEARCHABLE_WIDTH_MIN) : widthPxMin;
-    const width = Math.min(Math.max(rectangle.width, least), window.innerWidth - POPUP_EDGE * 2);
+    const direction = document.documentElement.dir === 'rtl' ? 'rtl' : 'ltr';
+    let span: { readonly left: number; readonly width: number };
+    const bound = menuBound(triggerRef.current);
+    if (stacked) {
+      span = stackedMenuSpan(rectangle, bound, least, direction);
+    } else {
+      const inner = { left: bound.left + POPUP_EDGE, right: bound.right - POPUP_EDGE };
+      const width = Math.min(Math.max(rectangle.width, least), inner.right - inner.left);
+      const fromRight = (direction === 'rtl') === (align === 'start');
+      const startLeft = fromRight ? rectangle.right - width : rectangle.left;
+      span = { left: Math.max(inner.left, Math.min(startLeft, inner.right - width)), width };
+    }
     const next = {
-      left: Math.max(POPUP_EDGE, Math.min(rectangle.left, window.innerWidth - POPUP_EDGE - width)),
-      width,
+      ...span,
+      widthFixed: stacked || align === 'end',
+      rightMax: bound.right - POPUP_EDGE,
       ...box,
       maxHeight: wanted > shown ? Math.min(box.maxHeight ?? shown, shown) : box.maxHeight,
     };
@@ -291,11 +443,12 @@ function useDropdownPosition<T>(state: Selection<T>, options: { readonly searcha
       previous.width === next.width &&
       previous.top === next.top &&
       previous.bottom === next.bottom &&
-      previous.maxHeight === next.maxHeight
+      previous.maxHeight === next.maxHeight &&
+      previous.rightMax === next.rightMax
         ? previous
         : next,
     );
-  }, [open, triggerRef, visible, searchable, widthPxMin]);
+  }, [open, triggerRef, visible, optionHeightPx, searchable, stacked, widthPxMin, align]);
   return position;
 }
 
@@ -398,7 +551,24 @@ interface PopupProps<T> {
   readonly position: PopupPosition;
   readonly onKey: (event: KeyboardEvent<HTMLElement>) => void;
 }
+function menuStyle(position: PopupPosition): CSSProperties {
+  const { widthFixed, rightMax, ...box } = position;
+  if (widthFixed) {
+    return { ...box, width: box.width };
+  }
+  const room = Math.max(box.width, rightMax - box.left);
+  assert(room >= box.width, 'menuStyle: the menu has at least its least width');
+  return { ...box, width: 'max-content', minWidth: box.width, maxWidth: room };
+}
+
 function DropdownPopup<T>({ control, props, position, onKey }: PopupProps<T>) {
+  const translate = useTranslate();
+  const iconSample = control.visible.find((option) => option.icon)?.icon;
+  const slice = useGrowingSlice(control.query, control.visible.length, DROPDOWN_BATCH_ROWS);
+  const drawn = Math.max(slice.shown, control.highlight + 1);
+  const { reveal } = slice;
+  useEffect(() => reveal(control.highlight + 1), [reveal, control.highlight]);
+  const endRef = useMenuEnd(slice, { searchable: props.searchable === true });
   return (
     <Popup
       mode="popover"
@@ -406,15 +576,15 @@ function DropdownPopup<T>({ control, props, position, onKey }: PopupProps<T>) {
       anchor={control.triggerRef.current ?? undefined}
       onClose={control.close}
       ref={control.popupRef}
-      className={`dd-popup ${props.searchable ? 'dd-searchable' : ''} ${props.menuClassName || ''}`}
-      style={position}
+      className={`dd-popup ${props.searchable ? 'dd-searchable' : ''} ${props.optionLayout === 'stacked' ? 'dd-stacked' : ''} ${props.menuClassName || ''}`}
+      style={menuStyle(position)}
     >
       {props.searchable && (
         <input
           ref={control.searchRef}
           className="dd-search"
           value={control.query}
-          placeholder={props.searchPlaceholder ?? 'Search…'}
+          placeholder={props.searchPlaceholder ?? translate('ui.search')}
           spellCheck={false}
           onChange={(event) => {
             control.setQuery(event.target.value);
@@ -423,29 +593,128 @@ function DropdownPopup<T>({ control, props, position, onKey }: PopupProps<T>) {
           onKeyDown={onKey}
         />
       )}
-      <div className="dd-list" ref={control.listRef}>
-        {control.visible.map((option, index) => (
+      <div className="dd-list" role="listbox" ref={control.listRef} onMouseLeave={control.leave}>
+        {control.visible.slice(0, drawn).map((option, index) => (
           <Fragment key={`${String(option.value)}-${index}`}>
             {option.group && option.group !== control.visible[index - 1]?.group && (
-              <div className="dd-group-label">
+              <div className={`dd-group-label ${option.tone === 'collection' ? 'collection' : ''}`}>
                 {option.groupIcon && <span className="dd-group-icon">{option.groupIcon}</span>}
                 {option.group}
               </div>
             )}
-            <DropdownRow option={option} index={index} control={control} />
+            <DropdownRow option={option} index={index} control={control} iconSample={iconSample} />
           </Fragment>
         ))}
-        {!control.visible.length && <div className="dd-empty">Nothing matches</div>}
+        {drawn < control.visible.length && <div ref={endRef} aria-hidden="true" />}
+        {props.loading === true && (
+          <div className="dd-loading">
+            <SkeletonRows count={2} />
+          </div>
+        )}
+        {}
+        {props.loading !== true && !control.visible.some((option) => option.pinned !== true) && (
+          <div className="dd-empty">{translate('ui.dropdown.noMatch')}</div>
+        )}
+        {props.createRow !== undefined && <DropdownCreate row={props.createRow} control={control} onChange={props.onChange} />}
       </div>
     </Popup>
   );
 }
-function DropdownRow<T>({ option, index, control }: { readonly option: DropdownOption<T>; readonly index: number; readonly control: Controller<T> }) {
+type CreateMode = { readonly kind: 'row' } | { readonly kind: 'editing'; readonly text: string; readonly tried: boolean };
+
+function DropdownCreate<T>({
+  row,
+  control,
+  onChange,
+}: {
+  readonly row: DropdownCreateRow<T>;
+  readonly control: Controller<T>;
+  readonly onChange: (value: T) => void;
+}) {
+  const [mode, setMode] = useState<CreateMode>({ kind: 'row' });
+  const errorId = useId();
+  if (mode.kind === 'row') {
+    return (
+      <div
+        className="dd-option dd-create"
+        role="option"
+        aria-selected={false}
+        onMouseEnter={() => control.setHighlight(-1)}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => setMode({ kind: 'editing', text: '', tried: false })}
+      >
+        {row.icon && <span className="dd-icon">{row.icon}</span>}
+        <span className="dd-option-label">{row.label}</span>
+      </div>
+    );
+  }
+  const problem = row.validate(mode.text);
+  const shown = mode.text.length > 0 || mode.tried ? problem : undefined;
+  return (
+    <div className="dd-create-edit" role="group">
+      <div className="dd-create-field">
+        {row.icon && <span className="dd-icon">{row.icon}</span>}
+        <input
+          autoFocus
+          value={mode.text}
+          maxLength={DROPDOWN_CREATE_CHARS_MAX}
+          placeholder={row.placeholder}
+          aria-label={row.placeholder}
+          aria-invalid={shown !== undefined}
+          aria-describedby={shown === undefined ? undefined : errorId}
+          spellCheck={false}
+          onChange={(event) => setMode({ kind: 'editing', text: event.currentTarget.value, tried: mode.tried })}
+          onBlur={() => setMode({ kind: 'row' })}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setMode({ kind: 'row' });
+              return;
+            }
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              if (problem !== undefined) {
+                setMode({ kind: 'editing', text: mode.text, tried: true });
+                return;
+              }
+              const value = row.onCreate(mode.text);
+              setMode({ kind: 'row' });
+              control.close();
+              onChange(value);
+            }
+          }}
+        />
+      </div>
+      {shown !== undefined && (
+        <div className="dd-create-error" id={errorId} role="alert">
+          {shown}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DropdownRow<T>({
+  option,
+  index,
+  control,
+  iconSample,
+}: {
+  readonly option: DropdownOption<T>;
+  readonly index: number;
+  readonly control: Controller<T>;
+  readonly iconSample: ReactNode;
+}) {
   const highlight = index === control.highlight ? 'highlight' : '';
   const selected = option.value === control.committed.current && control.open ? 'selected' : '';
   return (
     <div
-      className={`dd-option ${highlight} ${selected} ${option.dim ? 'dim' : ''}`}
+      className={`dd-option ${highlight} ${selected} ${option.dim ? 'dim' : ''} ${option.disabled === true ? 'disabled' : ''} ${option.tone === 'collection' ? 'collection' : ''} ${option.description ? 'described' : ''}`}
+      role="option"
+      aria-selected={option.value === control.committed.current}
+      aria-disabled={option.disabled === true ? true : undefined}
+      data-tooltip={option.title}
       onMouseEnter={() => control.hover(index)}
       onPointerDown={(event) => {
         if (event.pointerType === 'mouse' && event.button === 0) {
@@ -456,9 +725,23 @@ function DropdownRow<T>({ option, index, control }: { readonly option: DropdownO
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => control.pick(option)}
     >
-      {/* The check sits at the end, so icons and images line up down the left edge. */}
-      {option.icon && <span className="dd-icon">{option.icon}</span>}
-      <span className="dd-option-label">{option.label}</span>
+      {}
+      {option.rowView !== undefined ? (
+        <span className="dd-option-label dd-row-view">{option.rowView}</span>
+      ) : (
+        <>
+          {option.icon ? (
+            <span className="dd-icon">{option.icon}</span>
+          ) : (
+            iconSample && (
+              <span className="dd-icon dd-icon-spacer" aria-hidden="true">
+                {iconSample}
+              </span>
+            )
+          )}
+          <span className="dd-option-label">{option.label}</span>
+        </>
+      )}
       {option.description && <span className="dd-description">{option.description}</span>}
       {option.hint && <span className="dd-hint">{option.hint}</span>}
       <span className="dd-check">{option.value === control.committed.current ? <CheckIcon size={11} /> : undefined}</span>

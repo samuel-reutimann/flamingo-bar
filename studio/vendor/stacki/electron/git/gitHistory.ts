@@ -1,63 +1,20 @@
-// Reading history.
-//
-// Everything else this app does to git changes something. This is the half
-// that only looks: the log, what a commit touched, what is changed right now,
-// and which worktrees exist. Nothing here writes.
-//
-// It is a separate module from gitBranches.js for the same reason that one
-// exists — so it can be tested against real repositories (test/electron/git/gitHistory.test.js)
-// rather than only through the app — and it takes the `git` runner as its
-// first argument for the same reason: lib/nodeTools.ts runs git through a PATH it has
-// had to repair for the packaged app, and the tests run it plainly.
-//
-// The traps here are all in git's output rather than in its behaviour, and
-// each one is the kind that produces a plausible wrong answer rather than an
-// error:
-//
-//   - `--name-status` on a MERGE commit prints NOTHING. Not an error,
-//     not a diff — an empty list, because a diff against several parents is
-//     ambiguous and git declines to pick. A history panel reading it straight
-//     would draw every merge as a commit that changed no files.
-//   - A repository with no commits yet makes `git log` exit 128. That is a new
-//     project, not a failure, and it has to read as an empty history.
-//   - A rename is one path in the working tree and two in a commit, so the
-//     record for it has a field the others do not.
-//
-// Paths come back in git's own terms. Turning `src/pages/index.astro` into
-// "Home" needs the project's routing, which lives in project/ — so that
-// translation happens at the IPC edge, and this module stays about git.
 
+import { lstat, open } from 'node:fs/promises';
+import path from 'node:path';
+import { assert } from '../../shared/core/assert';
+import type { FileGitState } from '../../shared/ipc/fileExplorer';
+import { ReferencedError } from '../../shared/properties/i18n/referencedError';
+import { MAIN_LIMITS } from '../lib/mainLimits';
 import { gitErrorDetail } from './git';
+import { projectPrefix } from './gitState';
 import type { Git } from './git';
 
-// Field and record separators: git will happily put anything in a subject
-// line, including newlines and tabs, so the format is delimited by bytes a
-// commit message cannot contain.
-const US = '\x1f'; // between fields
-const RS = '\x1e'; // before each commit
-// The separator leads the record rather than trailing it, so that the file
-// list `--name-status` prints after a commit belongs to the record it follows.
+const US = '\x1f';
+const RS = '\x1e';
 const LOG_FORMAT = RS + ['%H', '%h', '%an', '%ae', '%aI', '%s', '%P', '%D'].join(US);
 
-// One flag set for merge commits, ordinary commits and the root commit alike:
-//
-//   --diff-merges=first-parent  a merge is shown as the diff against the branch
-//                      it was merged INTO, which is the change it made to where
-//                      you are standing. Without it, merges come back empty.
-//   -M                 detect renames, so a moved page reads as a move rather
-//                      than as one file deleted and an unrelated one added.
-//
-// NOT `-m --first-parent`, which gives the same diffs and looks equivalent.
-// On `git log`, `--first-parent` also changes which commits are LISTED: it
-// stops following the second parent of a merge, so every commit made on a
-// branch disappears from the history the moment that branch is merged. The
-// timeline would quietly lose the work it exists to show, with the merge still
-// sitting there as if nothing had come with it.
-//
-// `--diff-merges` only ever affects the diff, which is all that was wanted.
 const DIFF_FLAGS = ['--diff-merges=first-parent', '-M'];
 
-/** True when the failure is "this repository has no commits yet". */
 const isEmptyRepo = (error: unknown): boolean => /does not have any commits yet|bad default revision|unknown revision/i.test(gitErrorDetail(error));
 
 export interface FileChange {
@@ -72,19 +29,13 @@ export interface CommitInfo {
   readonly shortHash: string | undefined;
   readonly author: string | undefined;
   readonly email: string | undefined;
-  readonly when: string | undefined; // ISO 8601 with offset; the panel decides how to say it
+  readonly when: string | undefined;
   readonly subject: string | undefined;
   readonly parents: readonly string[];
   readonly refs: readonly string[];
   readonly isMerge: boolean;
 }
 
-/**
- * Commits in child-before-parent order, across branches unless a ref is selected.
- *
- * `limit`/`skip` page it — the panel scrolls rather than loading a history
- * that can be tens of thousands of commits long.
- */
 async function log(
   git: Git,
   {
@@ -101,18 +52,17 @@ async function log(
     readonly withFiles?: boolean;
   },
 ): Promise<{ commits: CommitInfo[]; atEnd: boolean }> {
-  // Topological order keeps every parent below its children even when clocks
-  // disagree. Exclude stashes because their synthetic commits are not history.
-  const args = ['log', '--topo-order', '--decorate=short', `--format=${LOG_FORMAT}`, `-n${limit}`, `--skip=${skip}`];
-  // One call for the whole page, files included. The alternative — a `git
-  // show` per commit to find out what it touched — is fifty processes to draw
-  // one screen, and the panel needs the files to say "you changed Home"
-  // rather than just the subject line.
+  if (ref !== undefined && (ref.startsWith('-') || ref.includes('\0'))) {
+    throw new ReferencedError('git.error.refInvalid');
+  }
+  const pageSize = Math.min(Math.max(Math.trunc(limit), 1), MAIN_LIMITS.logPageMax);
+  const pageSkip = Math.max(Math.trunc(skip), 0);
+  const args = ['-c', 'core.quotepath=off', 'log', '--topo-order', '--decorate=short', `--format=${LOG_FORMAT}`, `-n${pageSize}`, `--skip=${pageSkip}`];
   if (withFiles) {
-    args.push('--name-status', ...DIFF_FLAGS);
+    args.push('--name-status', '--relative', ...DIFF_FLAGS);
   }
   if (ref) {
-    args.push(ref);
+    args.push(ref, '--');
   } else {
     args.push('--exclude=refs/stash', '--all');
   }
@@ -120,8 +70,6 @@ async function log(
   try {
     ({ stdout } = await git(projectPath, args));
   } catch (error: unknown) {
-    // A project that has just been initialised has a branch and no commits.
-    // That is an empty history, not a broken one.
     if (isEmptyRepo(error)) {
       return { commits: [], atEnd: true };
     }
@@ -131,8 +79,6 @@ async function log(
     .split(RS)
     .filter((rec) => rec.trim())
     .map((rec) => {
-      // The first line is the format; anything after it is the file list this
-      // commit touched, when one was asked for.
       const nl = rec.indexOf('\n');
       const head = nl === -1 ? rec : rec.slice(0, nl);
       const rest = nl === -1 ? '' : rec.slice(nl + 1);
@@ -147,15 +93,11 @@ async function log(
         when,
         subject,
         parents: parentList,
-        // "HEAD -> main, origin/main, tag: v1" — what to badge the row with.
         refs: refs ? refs.split(', ').filter(Boolean) : [],
         isMerge: parentList.length > 1,
       };
     });
-  // `atEnd` is inferred from a short page, which costs nothing and is right
-  // except when the history length is an exact multiple of the page size (one
-  // extra empty fetch).
-  return { commits, atEnd: commits.length < limit };
+  return { commits, atEnd: commits.length < pageSize };
 }
 
 function parseNameStatus(stdout: string): FileChange[] {
@@ -169,8 +111,6 @@ function parseNameStatus(stdout: string): FileChange[] {
     if (code === undefined) {
       continue;
     }
-    // A rename or copy is "R100\told\tnew" — a similarity score on the code
-    // and two paths. Everything else is one code and one path.
     const from = parts[1];
     const to = parts[2];
     if (/^[RC]/.test(code) && parts.length >= 3 && from !== undefined && to !== undefined) {
@@ -184,55 +124,81 @@ function parseNameStatus(stdout: string): FileChange[] {
 
 export interface StatusFile {
   readonly path: string;
-  readonly from: string | undefined; // always present; undefined unless a staged rename
+  readonly from: string | undefined;
   readonly status: string;
   readonly staged: boolean;
   readonly untracked: boolean;
+  readonly state: FileGitState;
 }
 
-/**
- * Everything changed right now, for the file picker — the whole list, with
- * what happened to each file. `git:info` keeps its own capped summary for the
- * chip; this is the one that has to be complete, because a file missing from
- * it is a file that silently cannot be committed.
- */
-async function status(git: Git, { projectPath }: { readonly projectPath: string }): Promise<StatusFile[]> {
-  const { stdout } = await git(projectPath, ['status', '--porcelain']);
+export function parseStatusRecords(stdout: string, prefix: string): StatusFile[] {
+  assert(prefix === '' || prefix.endsWith('/'), 'parseStatusRecords: a folder prefix ends with a slash');
   const files: StatusFile[] = [];
-  for (const line of stdout.split('\n')) {
-    if (!line.trim()) {
-      continue;
-    }
-    // Porcelain v1 is "XY path": two status columns, a space, then the path.
-    // Not trimmed before slicing — the first column is a space for changes
-    // that are only in the working tree, and trimming loses that distinction.
-    const code = line.slice(0, 2);
-    let entryPath = line.slice(3);
-    let from: string | undefined;
-    // "R  old -> new" — staged renames carry both names.
-    const arrow = entryPath.lastIndexOf(' -> ');
-    if (arrow !== -1) {
-      from = unquote(entryPath.slice(0, arrow));
-      entryPath = entryPath.slice(arrow + 4);
-    }
+  const relative = (entryPath: string): string => (prefix !== '' && entryPath.startsWith(prefix) ? entryPath.slice(prefix.length) : entryPath);
+  for (const { code, path: rootPath, from } of statusRecords(stdout)) {
     files.push({
-      path: unquote(entryPath),
-      from,
-      // The letter to show. `??` is git's "untracked", which to anyone who did
-      // not choose that spelling is simply a new file.
+      path: relative(rootPath),
+      from: from === undefined ? undefined : relative(from),
       status: code === '??' ? 'A' : code.trim().charAt(0) || 'M',
       staged: code.charAt(0) !== ' ' && code !== '??',
       untracked: code === '??',
+      state: fileGitStateOf(code),
     });
   }
   return files;
 }
 
-// Git quotes paths containing non-ASCII or control characters. Only the outer
-// quotes are undone here — a path that needed the full C-style unescaping is
-// rare enough that showing it slightly wrong beats getting the common case
-// wrong by hand-rolling an unescaper.
-const unquote = (text: string): string => (text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text);
+const CONFLICT_CODES: ReadonlySet<string> = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+
+export function fileGitStateOf(code: string): FileGitState {
+  assert(code.length === 2, 'fileGitStateOf: a porcelain code has two columns');
+  if (CONFLICT_CODES.has(code)) {
+    return 'conflicted';
+  }
+  if (code === '??') {
+    return 'untracked';
+  }
+  const letter = code.charAt(1) === ' ' ? code.charAt(0) : code.charAt(1);
+  switch (letter) {
+    case 'M':
+    case 'T':
+      return 'modified';
+    case 'D':
+      return 'deleted';
+    case 'R':
+      return 'renamed';
+    case 'A':
+    case 'C':
+      return 'added';
+    default:
+      throw new Error(`fileGitStateOf: git reported an unknown status "${code}"`);
+  }
+}
+
+export interface StatusRecord {
+  readonly code: string;
+  readonly path: string;
+  readonly from: string | undefined;
+}
+
+export function* statusRecords(stdout: string): Generator<StatusRecord, void, undefined> {
+  const records = stdout.split('\0');
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record === undefined || record.length < 4) {
+      continue;
+    }
+    const code = record.slice(0, 2);
+    const renamed = code.includes('R') || code.includes('C');
+    yield { code, path: record.slice(3), from: renamed ? records[++index] : undefined };
+  }
+}
+
+async function status(git: Git, { projectPath }: { readonly projectPath: string }): Promise<StatusFile[]> {
+  const prefix = await projectPrefix(git, projectPath);
+  const { stdout } = await git(projectPath, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.']);
+  return parseStatusRecords(stdout, prefix);
+}
 
 export interface ProjectFile {
   readonly path: string;
@@ -240,35 +206,13 @@ export interface ProjectFile {
   readonly staged: boolean;
 }
 
-/**
- * Every file in the project, with what has happened to each.
- *
- * `git ls-files --cached --others --exclude-standard` is the right list and a
- * walk of the directory is not: it is what git tracks plus what it would track
- * if asked, and nothing that is ignored. So node_modules, dist and .stacki are
- * absent for free, without this code having to know what any of them are, and
- * a project with its own unusual .gitignore is respected rather than
- * second-guessed.
- *
- * Status comes from the same porcelain the file picker reads, so a file cannot
- * appear as changed in one place and clean in another.
- */
 async function allFiles(git: Git, { projectPath }: { readonly projectPath: string }): Promise<ProjectFile[]> {
-  const { stdout } = await git(projectPath, ['ls-files', '--cached', '--others', '--exclude-standard']);
+  const { stdout } = await git(projectPath, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
   const changed = new Map((await status(git, { projectPath })).map((entry) => [entry.path, entry]));
-  const paths = [
-    ...new Set(
-      stdout
-        .split('\n')
-        .map((line) => unquote(line.trim()))
-        .filter(Boolean),
-    ),
-  ];
-  // A deleted file is gone from the working tree, so ls-files still lists it
-  // from the index — but a file deleted and staged is not listed at all, and
-  // it is exactly the one somebody may want to find and put back.
+  const paths = [...new Set(stdout.split('\0').filter(Boolean))];
+  const listed = new Set(paths);
   for (const [changedPath] of changed) {
-    if (!paths.includes(changedPath)) {
+    if (!listed.has(changedPath)) {
       paths.push(changedPath);
     }
   }
@@ -290,11 +234,8 @@ export interface WorktreeInfo {
   readonly bare: boolean;
 }
 
-/** Every worktree of this repository, the main one first. */
 async function worktrees(git: Git, { projectPath }: { readonly projectPath: string }): Promise<WorktreeInfo[]> {
   const { stdout } = await git(projectPath, ['worktree', 'list', '--porcelain']);
-  // Blank-line-separated records of "key value" lines. `detached` and `bare`
-  // are bare keys with no value.
   return stdout
     .split('\n\n')
     .map((rec) => rec.trim())
@@ -334,15 +275,6 @@ async function worktrees(git: Git, { projectPath }: { readonly projectPath: stri
     .filter((worktree): worktree is WorktreeInfo => worktree.path !== undefined);
 }
 
-// --- Saying what a file is -------------------------------------------------
-//
-// "src/pages/index.astro" is not an answer to "what changed". The person
-// reading this panel made a home page, and that is the word for it. Every path
-// git reports goes through here on its way to the panel.
-//
-// Pure, and on the repo-relative path alone: an Astro project's shape is a
-// convention (src/pages, src/components, src/layouts) rather than something
-// this has to go to disk to learn, which is what keeps it testable.
 
 const TITLE = (seg: string): string => seg.replace(/-/g, ' ').replace(/^./, (letter) => letter.toUpperCase());
 
@@ -354,13 +286,6 @@ export interface FileDescription {
   readonly label: string;
 }
 
-/**
- * `{ path, kind, label }` for one repo-relative path.
- *
- * `kind` is for the icon, `label` is what the row says. A path this knows
- * nothing about keeps its own name rather than being forced into a category —
- * a wrong label is worse than a plain one.
- */
 function describeFile(relPath: unknown): FileDescription {
   const posixPath = String(relPath || '').replace(/\\/g, '/');
   const base = posixPath.split('/').pop() || posixPath;
@@ -372,7 +297,6 @@ function describeFile(relPath: unknown): FileDescription {
     if (route === 'index') {
       return { path: posixPath, kind: 'page', label: 'Home' };
     }
-    // "about/index" is the same page as "about" — the folder is the route.
     if (route.endsWith('/index')) {
       route = route.slice(0, -'/index'.length);
     }
@@ -402,27 +326,106 @@ function describeFile(relPath: unknown): FileDescription {
   if (/\.(png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf)$/i.test(posixPath)) {
     return { path: posixPath, kind: 'asset', label: base };
   }
-  // Config and lockfiles are the ones a designer should not be asked to read.
   if (/^(package(-lock)?\.json|astro\.config\.[a-z]+|tsconfig\.json|\.gitignore)$/i.test(posixPath)) {
     return { path: posixPath, kind: 'config', label: base };
   }
-  // Script and prose get named rather than falling into the catch-all. Both
-  // are things people change on purpose and go looking for by type — a
-  // stylesheet is offered as a stylesheet, and a script should be too.
   if (/\.(m|c)?[jt]sx?$/i.test(posixPath)) {
     return { path: posixPath, kind: 'script', label: base };
   }
   if (/\.mdx?$/i.test(posixPath)) {
     return { path: posixPath, kind: 'doc', label: base };
   }
-  // Anything genuinely unrecognised keeps its own path. Guessing a category
-  // for it would be worse than saying where it is.
   return { path: posixPath, kind: 'file', label: posixPath };
 }
 
-/** Every file in a list, described. Renames keep where they came from. */
 const describeFiles = <T extends { readonly path: string; readonly from?: string | undefined }>(
   files: readonly T[] | undefined,
 ): (T & FileDescription & { readonly from: string | undefined })[] => (files ?? []).map((file) => ({ ...file, ...describeFile(file.path), from: file.from }));
+
+
+export function parseNumstat(stdout: string): number {
+  let lines = 0;
+  for (const record of stdout.split('\0')) {
+    if (record === '') {
+      continue;
+    }
+    const match = /^(\d+|-)\t(\d+|-)\t./.exec(record);
+    const added = match?.[1];
+    const deleted = match?.[2];
+    if (added === undefined || deleted === undefined) {
+      throw new Error('Git returned an unreadable line count.');
+    }
+    if (added !== '-' && deleted !== '-') {
+      lines += Math.min(Number(added), MAIN_LIMITS.changedLinesMax) + Math.min(Number(deleted), MAIN_LIMITS.changedLinesMax);
+    }
+    if (lines >= MAIN_LIMITS.changedLinesMax) {
+      return MAIN_LIMITS.changedLinesMax;
+    }
+  }
+  assert(lines >= 0, 'parseNumstat: a count of lines is not negative');
+  return lines;
+}
+
+export function countTextLines(bytes: Uint8Array): number {
+  if (bytes.length === 0) {
+    return 0;
+  }
+  let lines = 0;
+  for (const byte of bytes) {
+    if (byte === 0) {
+      return 0;
+    }
+    if (byte === 10) {
+      lines += 1;
+    }
+  }
+  return bytes[bytes.length - 1] === 10 ? lines : lines + 1;
+}
+
+export async function readChangedLines(git: Git, projectPath: string, { born }: { readonly born: boolean }): Promise<number | undefined> {
+  try {
+    const flags = ['--numstat', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', '--', '.'];
+    const tracked = (await git(projectPath, born ? ['diff', 'HEAD', ...flags] : ['diff', '--cached', ...flags])).stdout;
+    const trackedLines = parseNumstat(tracked);
+    if (trackedLines >= MAIN_LIMITS.changedLinesMax) {
+      return MAIN_LIMITS.changedLinesMax;
+    }
+    const others = (await git(projectPath, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])).stdout;
+    const total =
+      trackedLines +
+      (await countNewFileLines(
+        projectPath,
+        others.split('\0').filter((file) => file !== ''),
+      ));
+    return Math.min(total, MAIN_LIMITS.changedLinesMax);
+  } catch {
+    return undefined;
+  }
+}
+
+async function countNewFileLines(projectPath: string, files: readonly string[]): Promise<number> {
+  let lines = 0;
+  let bytesLeft: number = MAIN_LIMITS.changedLinesBytesMax;
+  for (const file of files.slice(0, MAIN_LIMITS.changedLinesNewFilesMax)) {
+    if (bytesLeft <= 0) {
+      break;
+    }
+    const absolute = path.join(projectPath, file);
+    if (!(await lstat(absolute)).isFile()) {
+      continue;
+    }
+    const handle = await open(absolute, 'r');
+    try {
+      const buffer = new Uint8Array(Math.min(MAIN_LIMITS.changedLinesFileBytesMax, bytesLeft));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      bytesLeft -= bytesRead;
+      lines += countTextLines(buffer.subarray(0, bytesRead));
+    } finally {
+      await handle.close();
+    }
+  }
+  assert(bytesLeft >= 0, 'countNewFileLines: no more bytes were read than allowed');
+  return lines;
+}
 
 export { allFiles, log, status, worktrees, parseNameStatus, describeFile, describeFiles };

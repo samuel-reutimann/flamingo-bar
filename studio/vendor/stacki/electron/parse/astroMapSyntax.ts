@@ -1,12 +1,3 @@
-// JavaScript owns callback syntax. Keep its statements verbatim and expose only
-// JSX roots, so early returns and nested scopes never need to be rewritten.
-//
-// Astro is not JSX: a callback may return sibling elements with no wrapper,
-// `(<Img /> <img />)`, and the serializer writes exactly that for a loop with
-// several children. TypeScript reads such a run as elements chained by a
-// zero-width comma and reports "JSX expressions must have one parent element".
-// Every reader here accepts that run as markup; refusing it turned a loop the
-// editor itself had written into an opaque code block.
 import ts from 'typescript';
 import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
@@ -16,6 +7,8 @@ export interface MapSyntax {
   readonly head: string;
   readonly parts: readonly string[];
   readonly markup: readonly { readonly start: number; readonly end: number }[];
+  readonly bodyStart: number;
+  readonly conditions: readonly CallbackCondition[];
 }
 
 export function readMapSyntax(source: string): MapSyntax | undefined {
@@ -61,27 +54,30 @@ export function readMapSyntax(source: string): MapSyntax | undefined {
   if (bodyStart + 1 > LIMITS.attrCharsMax) {
     return undefined;
   }
+  return {
+    form: method === 'map' ? mapForm(callback, markup.length) : 'general',
+    head: source.slice(0, bodyStart) + '(',
+    parts: callbackParts(source, bodyStart, markup),
+    markup,
+    bodyStart,
+    conditions: ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ? callbackConditions(callback, syntax) : [],
+  };
+}
+
+export function callbackParts(source: string, bodyStart: number, holes: readonly { readonly start: number; readonly end: number }[]): readonly string[] {
   const parts: string[] = [];
   let position = bodyStart;
-  for (const span of markup) {
+  for (const span of holes) {
     assert(span.start >= position, 'Callback markup roots are ordered and disjoint');
     parts.push(source.slice(position, span.start));
     position = span.end;
   }
   parts.push(source.slice(position) + '}');
-  return {
-    // Compact readers own map syntax only. Preserve flatMap's callback scopes
-    // verbatim, including nested map calls that must not become the outer head.
-    form: method === 'map' ? mapForm(callback, markup.length) : 'general',
-    head: source.slice(0, bodyStart) + '(',
-    parts,
-    markup,
-  };
+  assert(parts.length === holes.length + 1, 'Callback code surrounds each hole');
+  return parts;
 }
 
-function mapSourceFile(source: string): ts.SourceFile | undefined {
-  // Parser recursion is a resource failure caused by external source. Only
-  // that library call is caught; our own assertions must remain loud.
+export function mapSourceFile(source: string): ts.SourceFile | undefined {
   try {
     return ts.createSourceFile('callback.tsx', `(${source})`, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   } catch (error: unknown) {
@@ -132,11 +128,7 @@ function conditionalMarkupCount(expression: ts.Expression, depth: number): numbe
   return 0;
 }
 
-function mapDiagnosticsAccepted(syntax: ts.SourceFile, markup: MapSyntax['markup'], runs: MapSyntax['markup']): boolean {
-  // Astro allows HTML comments, raw scripts and sibling roots inside JSX.
-  // TypeScript only owns the surrounding JavaScript; parseTemplate validates
-  // every markup hole, so a diagnostic inside one root or one sibling run is
-  // Astro syntax TypeScript does not know.
+export function mapDiagnosticsAccepted(syntax: ts.SourceFile, markup: MapSyntax['markup'], runs: MapSyntax['markup']): boolean {
   const holes = [...markup, ...runs];
   const diagnostics: unknown = Reflect.get(syntax, 'parseDiagnostics');
   if (!Array.isArray(diagnostics) || diagnostics.length > LIMITS.treeNodesMax) {
@@ -155,7 +147,7 @@ function mapDiagnosticsAccepted(syntax: ts.SourceFile, markup: MapSyntax['markup
   });
 }
 
-function unwrapExpression(expression: ts.Expression): ts.Expression {
+export function unwrapExpression(expression: ts.Expression): ts.Expression {
   let current = expression;
   for (let depth = 0; depth <= LIMITS.treeDepthMax; depth++) {
     if (!ts.isParenthesizedExpression(current)) {
@@ -192,8 +184,6 @@ function mapMarkup(body: ts.Node, syntax: ts.SourceFile): MapSyntax['markup'] | 
     if (isJsxRoot(node)) {
       roots.push({ start: node.getStart(syntax) - 1, end: node.end - 1 });
     } else if (ts.isExpression(node) && siblingRun(node) !== undefined) {
-      // Each sibling is its own root; the whitespace between them becomes a
-      // code part, so a general callback writes back exactly as it was read.
       for (const sibling of required(siblingRun(node))) {
         roots.push({ start: sibling.getStart(syntax) - 1, end: sibling.end - 1 });
       }
@@ -214,9 +204,9 @@ function mapMarkup(body: ts.Node, syntax: ts.SourceFile): MapSyntax['markup'] | 
   return roots.sort((left, right) => left.start - right.start);
 }
 
-type JsxRoot = ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment;
+export type JsxRoot = ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment;
 
-function isJsxRoot(node: ts.Node): node is JsxRoot {
+export function isJsxRoot(node: ts.Node): node is JsxRoot {
   return ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node);
 }
 
@@ -227,11 +217,7 @@ function isMarkup(expression: ts.Expression): boolean {
   return siblingRun(expression) !== undefined;
 }
 
-// The elements of `<a /> <b /> <c />` as TypeScript recovers it: a right-leaning
-// chain of comma expressions whose comma token has zero width, because no comma
-// was written. A written comma, `(<a />, <b />)`, is a JavaScript sequence and
-// is not a run.
-function siblingRun(expression: ts.Expression): readonly JsxRoot[] | undefined {
+export function siblingRun(expression: ts.Expression): readonly JsxRoot[] | undefined {
   const siblings: JsxRoot[] = [];
   let current: ts.Expression = expression;
   for (let index = 0; index < LIMITS.treeNodesMax; index++) {
@@ -289,4 +275,103 @@ function siblingRunSpans(body: ts.Node, syntax: ts.SourceFile): MapSyntax['marku
 function required<T>(value: T | undefined): T {
   assert(value !== undefined, 'A sibling run index is in bounds');
   return value;
+}
+
+type SourceSpan = { readonly start: number; readonly end: number };
+
+export type CallbackCondition =
+  | { readonly kind: 'expression'; readonly span: SourceSpan }
+  | { readonly kind: 'guard'; readonly span: SourceSpan; readonly test: SourceSpan; readonly early: SourceSpan; readonly final: SourceSpan };
+
+function callbackConditions(callback: ts.ArrowFunction | ts.FunctionExpression, syntax: ts.SourceFile): readonly CallbackCondition[] {
+  const body = callback.body;
+  if (!ts.isBlock(body)) {
+    return [];
+  }
+  const guard = guardCondition(body, syntax);
+  const conditions: CallbackCondition[] = guard === undefined ? [] : [guard];
+  const pending: ts.Node[] = [body];
+  for (let index = 0; index < pending.length; index++) {
+    const node = pending[index];
+    assert(node !== undefined, 'callbackConditions: the traversal index is in bounds');
+    if (ts.isReturnStatement(node)) {
+      const returned = node.expression === undefined ? undefined : unwrapExpression(node.expression);
+      if (returned !== undefined && isConditionalExpression(returned) && holdsJsx(returned)) {
+        const span = { start: returned.getStart(syntax) - 1, end: returned.end - 1 };
+        if (guard === undefined || span.end <= guard.span.start || span.start >= guard.span.end) {
+          conditions.push({ kind: 'expression', span });
+        }
+      }
+      continue;
+    }
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) {
+      continue;
+    }
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return conditions.sort((left, right) => left.span.start - right.span.start);
+}
+
+function guardCondition(body: ts.Block, syntax: ts.SourceFile): CallbackCondition | undefined {
+  const statements = body.statements;
+  const last = statements[statements.length - 1];
+  const before = statements[statements.length - 2];
+  if (last === undefined || before === undefined) {
+    return undefined;
+  }
+  if (!ts.isReturnStatement(last) || last.expression === undefined || !holdsJsx(last.expression)) {
+    return undefined;
+  }
+  if (!ts.isIfStatement(before) || before.elseStatement !== undefined) {
+    return undefined;
+  }
+  const early = earlyReturn(before.thenStatement);
+  if (early === undefined) {
+    return undefined;
+  }
+  const finalValue = unwrapExpression(last.expression);
+  const earlyValue = unwrapExpression(early);
+  const span = { start: before.getStart(syntax) - 1, end: finalValue.end - 1 };
+  const test = { start: before.expression.getStart(syntax) - 1, end: before.expression.end - 1 };
+  const earlySpan = { start: earlyValue.getStart(syntax) - 1, end: earlyValue.end - 1 };
+  const finalSpan = { start: finalValue.getStart(syntax) - 1, end: finalValue.end - 1 };
+  assert(span.start < test.start, 'guardCondition: the test follows the if');
+  assert(test.end <= earlySpan.start, 'guardCondition: the early value follows the test');
+  assert(earlySpan.end <= finalSpan.start, 'guardCondition: the final value follows the early one');
+  return { kind: 'guard', span, test, early: earlySpan, final: finalSpan };
+}
+
+function earlyReturn(statement: ts.Statement): ts.Expression | undefined {
+  if (ts.isReturnStatement(statement)) {
+    return statement.expression;
+  }
+  if (ts.isBlock(statement) && statement.statements.length === 1) {
+    const only = statement.statements[0];
+    return only !== undefined && ts.isReturnStatement(only) ? only.expression : undefined;
+  }
+  return undefined;
+}
+
+function isConditionalExpression(expression: ts.Expression): boolean {
+  if (ts.isConditionalExpression(expression)) {
+    return true;
+  }
+  return ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+}
+
+function holdsJsx(root: ts.Node): boolean {
+  const pending: ts.Node[] = [root];
+  for (let index = 0; index < pending.length; index++) {
+    const node = pending[index];
+    assert(node !== undefined, 'holdsJsx: the traversal index is in bounds');
+    if (isJsxRoot(node)) {
+      return true;
+    }
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
 }

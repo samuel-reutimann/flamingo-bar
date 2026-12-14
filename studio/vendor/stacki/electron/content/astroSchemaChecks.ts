@@ -1,16 +1,8 @@
-// A field's zod chain, read as settings and written back from them: its checks
-// (fieldChecks.ts), an option field's values, its default, help text and
-// whether it is required. Writing changes only the methods for the settings
-// that changed (writeChain), so a chain written by hand — a transform, a
-// refine, a message beside a maximum, a constant for a minimum — keeps every
-// part the form does not change exactly as written. An image's width and
-// height range is the refine Astro's docs show
-// (`image().refine((image) => image.width >= 800)`), written and read in one
-// form; any other refine is kept as written.
 
 import ts from 'typescript';
 
 import { assert } from '../../shared/core/assert';
+import { codeLiteral } from '../../shared/core/codeLiteral';
 import type { FieldSettings, SettingsFieldKind } from '../../shared/properties/collectionSettings';
 import { FIELD_CHECKS, type FieldCheckKey, type FieldChecks, type FieldDefault, type NumberSign } from '../../shared/properties/fieldChecks';
 
@@ -29,14 +21,12 @@ export interface Chain {
 
 export type ChainSettings = FieldSettings;
 
-/** Methods after which the schema is no longer its base type: checks go in before them. */
 const STRUCTURAL = new Set(['transform', 'refine', 'superRefine', 'pipe', 'or', 'and', 'catch', 'array', 'brand', 'readonly', 'promise']);
 const OPTIONALITY = new Set(['optional', 'nullish', 'default']);
 const WRAPPERS = new Set(['describe', 'nullable', ...OPTIONALITY]);
 const SIGNS: readonly NumberSign[] = ['positive', 'negative', 'nonnegative', 'nonpositive'];
 const CHECK_KEYS = Object.keys(FIELD_CHECKS).filter((key): key is FieldCheckKey => Object.hasOwn(FIELD_CHECKS, key));
 
-/** A chain's settings: what its methods state, whatever else it holds. */
 export function readChain(chain: Chain): ChainSettings {
   const checks: Record<string, unknown> = {};
   const dated = chain.kind === 'date';
@@ -57,7 +47,6 @@ export function readChain(chain: Chain): ChainSettings {
   return settings;
 }
 
-// What one method says, as checks; a method the settings do not own says nothing.
 function stepChecks(step: ChainStep, options: { readonly dated: boolean }): Record<string, unknown> {
   const first = step.args[0];
   const number = numberOf(first);
@@ -97,15 +86,6 @@ function stepChecks(step: ChainStep, options: { readonly dated: boolean }): Reco
   }
 }
 
-/**
- * The chain with only what `settings` change from what it states rewritten. A
- * changed check replaces its own method and keeps that method's other
- * arguments (a message, a pattern's flags); a new one goes in among the
- * checks, before any transform or refine; a cleared one is removed. Every
- * other step — a transform, a refine, a method the settings do not own, an
- * argument they cannot read — stays as written and where it was, so a schema
- * written by hand comes back as it was apart from what the form changed.
- */
 export function writeChain(chain: Chain, settings: FieldSettings): string {
   const before = readChain(chain);
   const count = chain.steps.length;
@@ -113,7 +93,6 @@ export function writeChain(chain: Chain, settings: FieldSettings): string {
   const inserted: string[][] = Array.from({ length: count + 1 }, () => []);
   const at = { checks: checkPoint(chain.steps), wrappers: wrapperPoint(chain.steps) };
   assert(at.checks <= at.wrappers, 'Checks go in before the trailing optionality');
-  // The first step stating a setting takes its new text; the others stating it go.
   const edit = (indexes: readonly number[], text: string | undefined, position: number) => {
     const first = indexes[0];
     if (first === undefined) {
@@ -134,7 +113,6 @@ export function writeChain(chain: Chain, settings: FieldSettings): string {
     const existing = indexes[0] === undefined ? undefined : chain.steps[indexes[0]];
     edit(indexes, checkText(key, settings.checks, existing), position);
   };
-  // New methods go in the order a chain is read: checks, help text, `.nullable()`.
   for (const key of changed.filter((each) => each !== 'nullable')) {
     editCheck(key, at.checks);
   }
@@ -159,7 +137,6 @@ export function writeChain(chain: Chain, settings: FieldSettings): string {
   return text;
 }
 
-// An option field's base lists its values; any other base stays as written.
 function baseText(chain: Chain, before: readonly string[] | undefined, after: readonly string[] | undefined): string {
   if (chain.kind !== 'option' || after === undefined) {
     return chain.base;
@@ -168,7 +145,6 @@ function baseText(chain: Chain, before: readonly string[] | undefined, after: re
   return same ? chain.base : `z.enum([${after.map((option) => JSON.stringify(option)).join(', ')}])`;
 }
 
-// The steps to rewrite for the field's optionality, and the one method that says it.
 function optionalityEdit(steps: readonly ChainStep[], settings: FieldSettings): { readonly indexes: readonly number[]; readonly text: string | undefined } {
   const optionality = stepsNamed(steps, [...OPTIONALITY]);
   if (settings.defaultValue !== undefined) {
@@ -177,7 +153,6 @@ function optionalityEdit(steps: readonly ChainStep[], settings: FieldSettings): 
   if (settings.required) {
     return { indexes: optionality, text: undefined };
   }
-  // An `.optional()` or `.nullish()` already says it; only a default is taken away.
   const optional = stepsNamed(steps, ['optional', 'nullish']).length > 0;
   return {
     indexes: stepsNamed(steps, ['default']),
@@ -185,18 +160,15 @@ function optionalityEdit(steps: readonly ChainStep[], settings: FieldSettings): 
   };
 }
 
-// The checks whose value the settings change, in the order the settings list them.
 function changedChecks(before: FieldChecks, after: FieldChecks): FieldCheckKey[] {
   const image = new Set<FieldCheckKey>(IMAGE_BOUNDS.map(([key]) => key));
   return CHECK_KEYS.filter((key) => !image.has(key) && stated(before[key]) !== stated(after[key]));
 }
 
-// A flag turned off is the same as one never set.
 function stated(value: FieldChecks[FieldCheckKey]): FieldChecks[FieldCheckKey] {
   return value === false ? undefined : value;
 }
 
-// The method that states `key`, keeping what the method it replaces said beside the value.
 function checkText(key: FieldCheckKey, checks: FieldChecks, existing: ChainStep | undefined): string | undefined {
   const value = stated(checks[key]);
   if (value === undefined) {
@@ -226,7 +198,6 @@ function checkText(key: FieldCheckKey, checks: FieldChecks, existing: ChainStep 
   }
 }
 
-/** The method each check is written as when no step states it yet. */
 const CHECK_METHOD: Readonly<Record<FieldCheckKey, string>> = {
   min: 'min',
   max: 'max',
@@ -251,7 +222,6 @@ const CHECK_METHOD: Readonly<Record<FieldCheckKey, string>> = {
   nullable: 'nullable',
 };
 
-// The check a step states, whether or not its value can be read.
 function stepKey(step: ChainStep, options: { readonly dated: boolean }): FieldCheckKey | undefined {
   switch (step.name) {
     case 'min':
@@ -284,7 +254,6 @@ function stepKey(step: ChainStep, options: { readonly dated: boolean }): FieldCh
   }
 }
 
-// A pattern's flags as written (`/x/i` → `i`), kept when only the pattern changes.
 function flagsOf(step: ChainStep | undefined): string {
   const first = step?.args[0];
   if (first === undefined || !ts.isRegularExpressionLiteral(first)) {
@@ -297,9 +266,6 @@ function stepsNamed(steps: readonly ChainStep[], names: readonly string[]): numb
   return steps.flatMap((step, index) => (names.includes(step.name) ? [index] : []));
 }
 
-// Where a new check goes: before the first step that changes what the schema
-// is (a transform, a refine, a union), and before the optionality just ahead
-// of it, so it still checks the base type's own value.
 function checkPoint(steps: readonly ChainStep[]): number {
   const structural = steps.findIndex((step) => STRUCTURAL.has(step.name) && !isSizeRefine(step));
   let point = structural === -1 ? steps.length : structural;
@@ -313,7 +279,6 @@ function checkPoint(steps: readonly ChainStep[]): number {
   return point;
 }
 
-// Where new help text and `.nullable()` go: before the optionality that ends the chain.
 function wrapperPoint(steps: readonly ChainStep[]): number {
   let point = steps.length;
   for (let guard = 0; guard < steps.length && point > 0; guard += 1) {
@@ -333,20 +298,22 @@ const IMAGE_BOUNDS: readonly (readonly [FieldCheckKey, 'width' | 'height', '>=' 
   ['maxHeight', 'height', '<='],
 ];
 
-// An image's size range as one refine, in the form `imageChecks` reads back.
 function imageRefine(checks: FieldChecks): string[] {
   const conditions = IMAGE_BOUNDS.flatMap(([key, side, operator]) => {
     const value = checks[key];
-    return typeof value === 'number' ? [`image.${side} ${operator} ${value}`] : [];
+    if (typeof value === 'number') {
+      assert(Number.isFinite(value), 'imageRefine: a size bound is a finite number');
+      return [`image.${side} ${operator} ${codeLiteral(value)}`];
+    }
+    return [];
   });
   if (conditions.length === 0) {
     return [];
   }
-  const message = JSON.stringify('The image is outside the allowed size.');
+  const message = codeLiteral('The image is outside the allowed size.');
   return [`.refine((image) => ${conditions.join(' && ')}, { message: ${message} })`];
 }
 
-// The size refine this module writes and reads; any other refine is the author's own.
 function isSizeRefine(step: ChainStep): boolean {
   return isImageRefine(step) && imageChecks(step) !== undefined;
 }
@@ -356,8 +323,6 @@ function isImageRefine(step: ChainStep): boolean {
   return step.name === 'refine' && first !== undefined && ts.isArrowFunction(first) && /\bimage\.(width|height)\b/.test(first.getText());
 }
 
-// `(image) => image.width >= 800 && image.height <= 2000` as size checks, or
-// undefined when the refine says anything else.
 function imageChecks(step: ChainStep): Record<string, number> | undefined {
   const arrow = step.args[0];
   if (arrow === undefined || !ts.isArrowFunction(arrow) || ts.isBlock(arrow.body)) {
@@ -423,7 +388,6 @@ function numberOf(node: ts.Expression | undefined): number | undefined {
   return undefined;
 }
 
-// `new Date("2024-01-01")` as its day.
 function dateOf(node: ts.Expression | undefined): string | undefined {
   if (node === undefined || !ts.isNewExpression(node) || node.expression.getText() !== 'Date') {
     return undefined;
@@ -442,13 +406,11 @@ function literalOf(node: ts.Expression | undefined): FieldDefault | undefined {
   return stringOf(node) ?? numberOf(node);
 }
 
-// `/^[a-z]+$/i` → its source, `^[a-z]+$`; flags are not kept by the settings.
 function patternOf(literal: string): string | undefined {
   const end = literal.lastIndexOf('/');
   return end > 0 ? literal.slice(1, end) : undefined;
 }
 
-// Values known to match their keys' kinds (stepChecks, imageChecks); undefined ones dropped.
 function fromRecord(checks: Record<string, unknown>): FieldChecks {
   return Object.fromEntries(Object.entries(checks).filter(([, value]) => value !== undefined));
 }

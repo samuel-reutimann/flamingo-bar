@@ -1,10 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ASTRO_FILES_MAX, diffAstroFiles, type AstroFileChange } from '../../shared/properties/astroFileChanges';
+import { diffAstroFiles, type AstroFileChange } from '../../shared/properties/astroFileChanges';
 import type { Result } from '../../shared/core/result';
 
-// A settled inventory distinguishes creation/deletion from an editor's atomic replacement.
-// Initial contents establish a silent baseline; unreadable scans never imply mass deletion.
 export function createAstroFileMonitor(root: string, report: (changes: readonly AstroFileChange[]) => void) {
   const initial = readAstroFiles(root);
   let previous = initial.ok ? initial.value : undefined;
@@ -15,7 +13,6 @@ export function createAstroFileMonitor(root: string, report: (changes: readonly 
       if (closed || timer !== undefined) {
         return;
       }
-      // One pending scan bounds work even when an agent continuously writes files.
       timer = setTimeout(() => {
         timer = undefined;
         const result = readAstroFiles(root);
@@ -38,12 +35,9 @@ export function createAstroFileMonitor(root: string, report: (changes: readonly 
 }
 
 function readAstroFiles(root: string): Result<ReadonlySet<string>, string> {
-  // Filesystem failures are expected at this boundary.
-  // The diff's assertions run outside this catch.
   try {
     const directories = ['src'];
     const files = new Set<string>();
-    let entriesCount = 0;
     for (let index = 0; index < directories.length; index++) {
       const directory = directories[index];
       if (directory === undefined) {
@@ -51,10 +45,6 @@ function readAstroFiles(root: string): Result<ReadonlySet<string>, string> {
       }
       const absolute = path.join(root, directory);
       const entries = readAstroDirectory(absolute);
-      entriesCount += entries.length;
-      if (entriesCount > ASTRO_FILES_MAX) {
-        return { ok: false, error: 'Project file notification scan exceeds limit' };
-      }
       for (const entry of entries) {
         if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.isSymbolicLink()) {
           continue;

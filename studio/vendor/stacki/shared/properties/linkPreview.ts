@@ -1,9 +1,3 @@
-// A video link in a CMS field, previewed as a card: its thumbnail, title,
-// description, author and where it is hosted. Only links to the video hosts
-// named here are previewed, for two reasons: each publishes an oEmbed endpoint
-// that describes a video without scraping, and fetching only from known hosts
-// keeps the app from being pointed at arbitrary or local addresses by content
-// it did not write. The fetch is electron/content/linkPreview.ts.
 
 import { assert } from '../core/assert';
 import { toRecord } from '../core/record';
@@ -13,16 +7,12 @@ export const LINK_PREVIEW_LIMITS = {
   titleCharsMax: 300,
   descriptionCharsMax: 2000,
   authorCharsMax: 200,
-  /** The thumbnail travels as a data URL: 1.5 MB of image, base64-encoded. */
   thumbnailCharsMax: 2_100_000,
 } as const satisfies Record<string, number>;
 
 export interface VideoHost {
-  /** Shown as the card's "Source". */
   readonly name: string;
-  /** The host's oEmbed endpoint; the link is added as `url`. */
   readonly oembed: string;
-  /** Host names it serves videos from; a listed name also matches its subdomains. */
   readonly domains: readonly string[];
 }
 
@@ -54,7 +44,6 @@ export const VIDEO_HOSTS: readonly VideoHost[] = [
   },
 ];
 
-/** A link to a known video host, by its parsed address. */
 export interface VideoLink {
   readonly url: string;
   readonly host: VideoHost;
@@ -66,11 +55,9 @@ export interface LinkPreview {
   readonly source: string;
   readonly description?: string;
   readonly author?: string;
-  /** A `data:image/…` URL, so no page has to load images from the video host. */
   readonly thumbnail?: string;
 }
 
-/** The video host a field's text links to, or undefined for any other text. */
 export function videoLinkOf(text: string): VideoLink | undefined {
   const trimmed = text.trim();
   if (trimmed.length === 0) {
@@ -90,14 +77,12 @@ export function videoLinkOf(text: string): VideoLink | undefined {
   return host === undefined ? undefined : { url: url.href, host };
 }
 
-/** The known video host serving a host name, matching subdomains (www., m., player.). */
 export function videoHostOf(hostname: string): VideoHost | undefined {
   const name = hostname.toLowerCase();
   assert(VIDEO_HOSTS.length > 0, 'Some video hosts are known');
   return VIDEO_HOSTS.find((host) => host.domains.some((domain) => name === domain || name.endsWith('.' + domain)));
 }
 
-/** The link a request names: a video host link, or an error at this boundary. */
 export function parseVideoLinkURL(input: unknown): string {
   if (typeof input !== 'string') {
     throw new Error('Video link: expected text');

@@ -29,7 +29,6 @@ export function conflictHighlights(draft: ConflictDraft, clashes: readonly Clash
   });
 }
 
-// Highlight only the changed target tokens; large changes retain a whole-region tint.
 export function changedTextRanges(source: string, target: string) {
   const changes = conflictTextChanges(source, target);
   return changes === undefined ? [{ from: 0, to: target.length }] : changes.map((change) => ({ from: change.targetFrom, to: change.targetTo }));

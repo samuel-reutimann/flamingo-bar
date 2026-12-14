@@ -1,7 +1,3 @@
-// Writing the shape out, the last stages of the pipeline: the throttled
-// writer and its flush to the embed or the designer, timers, starting a point
-// edit, marquee, transform or drag, and the geometry the canvas draws
-// (ClipPath.tsx).
 
 import { useEffect, useRef } from 'react';
 import type { MutableRefObject } from 'react';
@@ -43,21 +39,14 @@ import { writeClipPathToStyle, canWriteClipPathValue, getStyleNamePath } from '.
 import { styleOptionsForBreakpoint, resolveWritableClipPathStyleForElement, resolveOrCreateStyleForClassPath } from './clipPathStyleWrite';
 import { type EditorAfterWindowKeyListeners } from './clipPathSelectionRead';
 
-// Writing the clip-path.
 export function useClipPathWrite(editor: EditorAfterWindowKeyListeners) {
   const { styleRef, onApplyRef, css, localWritePendingRef, lastWrittenRef, writeTimerRef } = editor;
-  // The flush runs after this render is gone; it reads the editor through this ref.
   const writerRef = useRef(editor);
   writerRef.current = editor;
   useEffect(() => {
     const style = styleRef.current;
     const webflowApi = readWebflowApi();
     const canResolveSelectedStyle = webflowApi !== undefined;
-    // Embedded mode (onApply): the parent panel owns the write target, so the tool's own
-    // ability to reach a Webflow style handle says nothing about whether the value can be
-    // written. Without this the gate below returned early every time outside the
-    // Designer — the flush that calls onApply was never reached, so editing a shape did
-    // nothing at all.
     if (!onApplyRef.current && !canWriteClipPathValue(style, css) && !canResolveSelectedStyle) {
       localWritePendingRef.current = false;
       return;
@@ -73,19 +62,14 @@ export function useClipPathWrite(editor: EditorAfterWindowKeyListeners) {
   }, [css, styleRef, onApplyRef, localWritePendingRef, lastWrittenRef, writeTimerRef]);
 }
 
-// What a clip-path write reads and records.
 export type ClipPathWriter = EditorAfterWindowKeyListeners;
 
-// Writes the latest CSS once the throttle has passed.
 export function scheduleClipPathFlush(writerRef: MutableRefObject<ClipPathWriter>, webflowApi: WebflowApi | undefined): void {
   writerRef.current.writeTimerRef.current = window.setTimeout(() => {
-    // Nothing to handle here: the flush catches its own failures, and a failed
-    // write is retried by the next change.
     void flushClipPathWrite(writerRef, webflowApi);
   }, WRITE_THROTTLE_MS);
 }
 
-// Writes the latest CSS, then schedules another write if it changed meanwhile.
 export async function flushClipPathWrite(writerRef: MutableRefObject<ClipPathWriter>, webflowApi: WebflowApi | undefined): Promise<void> {
   const writer = writerRef.current;
   const valueToWrite = writer.latestCssRef.current;
@@ -102,9 +86,6 @@ export async function flushClipPathWrite(writerRef: MutableRefObject<ClipPathWri
   }
 }
 
-// Embedded mode: the parent style panel owns the write target (the user's selected
-// selector + breakpoint), so hand it the raw value and skip all of the tool's own
-// class/style resolution.
 export function applyClipPathToEmbed(writer: ClipPathWriter, valueToWrite: string): 'continue' {
   const { lastWrittenRef, localWritePendingRef } = writer;
   try {
@@ -114,7 +95,6 @@ export function applyClipPathToEmbed(writer: ClipPathWriter, valueToWrite: strin
       writer.onApplyRef.current?.(valueToWrite);
     }
   } catch {
-    /* parent write failed — next change retries */
   }
   lastWrittenRef.current = valueToWrite;
   writer.setClipPathStyleOrigin(isNoneClipPathValue(valueToWrite) ? 'none' : 'current');
@@ -123,9 +103,6 @@ export function applyClipPathToEmbed(writer: ClipPathWriter, valueToWrite: strin
   return 'continue';
 }
 
-// Writes to the element's clip-path style in the Designer, resolving (or creating)
-// the style first when the one in hand can't take the value. 'stop' when there is
-// nothing that can.
 export async function writeClipPathToWebflow(writer: ClipPathWriter, webflowApi: WebflowApi | undefined, valueToWrite: string): Promise<'continue' | 'stop'> {
   const { localWritePendingRef, pastedShapeSvgCacheRef, lastWrittenRef } = writer;
   try {
@@ -150,14 +127,10 @@ export async function writeClipPathToWebflow(writer: ClipPathWriter, webflowApi:
     localWritePendingRef.current = writer.latestCssRef.current !== valueToWrite;
   } catch {
     localWritePendingRef.current = false;
-    /* swallow — next change will retry */
   }
   return 'continue';
 }
 
-// The style a write lands on: the one in hand when it can take the value; else, in
-// class-selection mode, the exact selected class/combo (created if it doesn't exist
-// — never the element's own combo); else the element's writable clip-path style.
 export async function resolveClipPathWriteTarget(
   writer: ClipPathWriter,
   webflowApi: WebflowApi | undefined,
@@ -185,8 +158,6 @@ export async function resolveClipPathWriteTarget(
   return targetStyle;
 }
 
-// After a write: the label's origin (none, or set at this breakpoint) and the class
-// it was written to.
 export async function recordClipPathWrite(writer: ClipPathWriter, targetStyle: StyleHandle | undefined, valueToWrite: string): Promise<void> {
   const nextOrigin = isNoneClipPathValue(valueToWrite) && !styleOptionsForBreakpoint(writer.activeBreakpointRef.current) ? 'none' : 'current';
   writer.setClipPathStyleOrigin(nextOrigin);
@@ -198,14 +169,11 @@ export async function recordClipPathWrite(writer: ClipPathWriter, targetStyle: S
   }
 }
 
-// Clearing the timers on unmount, the preset option ids, and handle classes.
 export function useTimerCleanup(editor: EditorAfterWindowKeyListeners) {
   const { writeTimerRef, presetTypeaheadTimerRef, codeTransitionTimerRef } = editor;
   const { stopKeyboardMoveLoop, activePreset, shape, activePresetIndex } = editor;
   const { codeHandleColorClasses, polygonPointColors, selectedHandle } = editor;
   const { selectedCodeHandles, activeInsetModifierMode } = editor;
-  // The cleanup runs once, on unmount; it stops the loop through the latest render's
-  // handler.
   const stopKeyboardMoveLoopRef = useRef(stopKeyboardMoveLoop);
   stopKeyboardMoveLoopRef.current = stopKeyboardMoveLoop;
   useEffect(() => {
@@ -267,7 +235,6 @@ export function useTimerCleanup(editor: EditorAfterWindowKeyListeners) {
 
 export type EditorAfterTimerCleanup = EditorAfterWindowKeyListeners & ReturnType<typeof useTimerCleanup>;
 
-// Adding and removing polygon points.
 export function pointEditActions(editor: EditorAfterTimerCleanup) {
   const { canvasRef, shape, markLocalShapeChange, insertPolygonPointColor, setShape } = editor;
   const { shapeRef, commit, setActivePreset, polygonPointColorsRef, setHandleSelection } = editor;
@@ -323,7 +290,6 @@ export function pointEditActions(editor: EditorAfterTimerCleanup) {
 
 export type EditorAfterPointEditActions = EditorAfterTimerCleanup & ReturnType<typeof pointEditActions>;
 
-// Starting a marquee selection.
 export function marqueeStartActions(editor: EditorAfterPointEditActions) {
   const { dragTargetRef, polygonSelectionDragRef, shapeRef, canvasPointFromClient } = editor;
   const { cancelPendingSelectionRead, closePresetDropdown, stopCodeTransition } = editor;
@@ -371,7 +337,6 @@ export function marqueeStartActions(editor: EditorAfterPointEditActions) {
       event.currentTarget.setPointerCapture(event.pointerId);
       event.currentTarget.addEventListener('lostpointercapture', () => finishPolygonSelectionDrag(false), { once: true });
     } catch {
-      /* setPointerCapture can fail if the host has already cancelled the pointer */
     }
   };
   return { beginPolygonSelectionDrag };
@@ -379,7 +344,6 @@ export function marqueeStartActions(editor: EditorAfterPointEditActions) {
 
 export type EditorAfterMarqueeStartActions = EditorAfterPointEditActions & ReturnType<typeof marqueeStartActions>;
 
-// Starting a shape move or resize.
 export function transformStartActions(editor: EditorAfterMarqueeStartActions) {
   const { dragTargetRef, polygonSelectionDragRef, shapeTransformDragRef, shapeRef } = editor;
   const { shapeFitModeRef, canvasPointFromClient, cancelPendingSelectionRead } = editor;
@@ -437,7 +401,6 @@ export function transformStartActions(editor: EditorAfterMarqueeStartActions) {
       event.currentTarget.setPointerCapture(event.pointerId);
       event.currentTarget.addEventListener('lostpointercapture', () => finishShapeTransformDrag(false), { once: true });
     } catch {
-      /* setPointerCapture can fail if the host has already cancelled the pointer */
     }
   };
   return { beginShapeTransformDrag };
@@ -445,7 +408,6 @@ export function transformStartActions(editor: EditorAfterMarqueeStartActions) {
 
 export type EditorAfterTransformStartActions = EditorAfterMarqueeStartActions & ReturnType<typeof transformStartActions>;
 
-// Starting a handle drag.
 export function dragStartActions(editor: EditorAfterTransformStartActions) {
   const { canvasPointFromClient, cancelPendingSelectionRead, duplicatePolygonPoint } = editor;
   const { setHandleSelection, selectHandleFromPointer, polygonDisplayProjectionsRef } = editor;
@@ -504,7 +466,6 @@ export function dragStartActions(editor: EditorAfterTransformStartActions) {
         once: true,
       });
     } catch {
-      /* setPointerCapture can fail if the host has already cancelled the pointer */
     }
   };
   return { beginDrag };
@@ -512,7 +473,6 @@ export function dragStartActions(editor: EditorAfterTransformStartActions) {
 
 export type EditorAfterDragStartActions = EditorAfterTransformStartActions & ReturnType<typeof dragStartActions>;
 
-// The handles' keys, and where the inset handles sit.
 export function handleGeometry(editor: EditorAfterDragStartActions) {
   const { handledKeyboardEventsRef, selectHandleForKeyboard, spaceKeyPressedRef } = editor;
   const { pressKeyboardMoveKey, updateKeyboardModifierRefs, releaseKeyboardMoveKey } = editor;
@@ -588,7 +548,6 @@ export function handleGeometry(editor: EditorAfterDragStartActions) {
 
 export type EditorAfterHandleGeometry = EditorAfterDragStartActions & ReturnType<typeof handleGeometry>;
 
-// Where the circle handle and the shape bounds sit, and the source label.
 export function renderGeometry(editor: EditorAfterHandleGeometry) {
   const { shape, circleRadiusAngle, handleBounds, canvasSize, clipPathStyleOrigin } = editor;
   const { selectedClassNames } = editor;
@@ -638,6 +597,5 @@ export function renderGeometry(editor: EditorAfterHandleGeometry) {
 
 export type EditorAfterRenderGeometry = EditorAfterHandleGeometry & ReturnType<typeof renderGeometry>;
 
-// The editor as the view components read it.
 export type ClipPathEditor = EditorAfterRenderGeometry;
 export type EditorProps = { editor: ClipPathEditor };

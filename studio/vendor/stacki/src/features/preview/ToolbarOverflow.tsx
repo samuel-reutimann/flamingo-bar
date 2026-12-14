@@ -1,5 +1,5 @@
-import { ToolbarTooltip } from './ToolbarTooltip';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 import { MoreIcon } from '../../ui/Icons';
 import Popup from '../../ui/Popup';
 import { toolbarOverflow } from './toolbarFit';
@@ -9,19 +9,27 @@ export interface ToolbarItem {
   readonly id: string;
   readonly priority: number;
   readonly content: ReactNode;
-  readonly menu: (finish: (action: () => void) => void) => ReactNode;
+  readonly afterPress: 'close' | 'stay';
 }
 
-export function ToolbarOverflow({ items, children }: { readonly items: readonly ToolbarItem[]; readonly children: ReactNode }) {
+export function ToolbarOverflow({
+  items,
+  childrenWidthPxMin,
+  children,
+}: {
+  readonly items: readonly ToolbarItem[];
+  readonly childrenWidthPxMin: number;
+  readonly children: ReactNode;
+}) {
+  const translate = useTranslate();
   const toolbar = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const hidden = useToolbarOverflow(toolbar, more, items);
+  const hidden = useToolbarOverflow(toolbar, more, items, childrenWidthPxMin);
   useCloseEmptyOverflow(hidden.length, setOpen);
   return (
     <div className="preview-toolbar" ref={toolbar}>
       {children}
-      <ToolbarTooltip container={toolbar} />
       {items.map((item) => (
         <div
           key={item.id}
@@ -36,8 +44,8 @@ export function ToolbarOverflow({ items, children }: { readonly items: readonly 
         ref={more}
         className={`preview-toolbar-more ${hidden.length ? '' : 'is-overflow'}`}
         aria-hidden={!hidden.length || undefined}
-        aria-label="More preview actions"
-        data-tooltip="More preview actions"
+        aria-label={translate('preview.toolbar.more')}
+        data-tooltip={translate('preview.toolbar.more')}
         aria-haspopup="dialog"
         aria-expanded={open && hidden.length > 0}
         onClick={() => setOpen(!open)}
@@ -52,20 +60,24 @@ export function ToolbarOverflow({ items, children }: { readonly items: readonly 
           onClose={() => setOpen(false)}
           className="preview-toolbar-menu"
           role="dialog"
-          label="More preview actions"
+          label={translate('preview.toolbar.more')}
           style={menuPosition(more.current)}
         >
           {({ finish }) =>
             items
               .filter((item) => hidden.includes(item.id))
               .map((item) => (
-                <div key={item.id} className="preview-toolbar-menu-item">
-                  {item.menu((action) =>
-                    finish(() => {
-                      setOpen(false);
-                      action();
-                    }),
-                  )}
+                <div
+                  key={item.id}
+                  data-toolbar-item={item.id}
+                  className="preview-toolbar-item"
+                  onClick={(event) => {
+                    if (item.afterPress === 'close' && pressedButton(event.target)) {
+                      finish(() => setOpen(false));
+                    }
+                  }}
+                >
+                  {item.content}
                 </div>
               ))
           }
@@ -75,7 +87,12 @@ export function ToolbarOverflow({ items, children }: { readonly items: readonly 
   );
 }
 
-function useToolbarOverflow(toolbar: RefObject<HTMLDivElement>, more: RefObject<HTMLButtonElement>, items: readonly ToolbarItem[]): readonly string[] {
+function useToolbarOverflow(
+  toolbar: RefObject<HTMLDivElement>,
+  more: RefObject<HTMLButtonElement>,
+  items: readonly ToolbarItem[],
+  childrenWidthPxMin: number,
+): readonly string[] {
   const [hidden, setHidden] = useState<readonly string[]>([]);
   useLayoutEffect(() => {
     const element = toolbar.current;
@@ -86,7 +103,8 @@ function useToolbarOverflow(toolbar: RefObject<HTMLDivElement>, more: RefObject<
     const controls = Array.from(element.querySelectorAll<HTMLElement>('[data-toolbar-item]'));
     const measure = () => {
       const style = window.getComputedStyle(element);
-      const available = element.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0) - (parseFloat(style.columnGap) || 0);
+      const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const available = Math.max(0, element.clientWidth - padding - (parseFloat(style.columnGap) || 0) - childrenWidthPxMin);
       const measurements = items.map((item, index) => ({
         id: item.id,
         priority: item.priority,
@@ -101,18 +119,25 @@ function useToolbarOverflow(toolbar: RefObject<HTMLDivElement>, more: RefObject<
     observer.observe(button);
     controls.forEach((control) => observer.observe(control));
     return () => observer.disconnect();
-  }, [toolbar, more, items]);
+  }, [toolbar, more, items, childrenWidthPxMin]);
   return hidden;
+}
+
+function pressedButton(target: EventTarget): boolean {
+  if (target instanceof Element) {
+    const button = target.closest('button');
+    return button !== null && !button.disabled;
+  }
+  return false;
 }
 
 function menuPosition(anchor: HTMLElement) {
   const rect = anchor.getBoundingClientRect();
-  const width = Math.min(280, window.innerWidth - 16);
   return {
     position: 'fixed' as const,
     top: rect.bottom + 6,
-    left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
-    width,
+    right: Math.max(8, window.innerWidth - rect.right),
+    maxWidth: Math.max(80, window.innerWidth - 16),
     maxHeight: Math.max(80, window.innerHeight - rect.bottom - 14),
   };
 }

@@ -1,43 +1,19 @@
-// Maps a span of the bytes an intent was authored against into the bytes on
-// disk now (plan §4): `(lastKnownBytes, currentBytes, span) → resolved |
-// ambiguous | gone`. The mapper never guesses. A diff prints one minimum edit
-// script, but where content repeats several scripts tie — delete the first of
-// two identical cards, or the second? — and picking one is exactly "the third
-// matching node". So the outcome is defined over all of them at once:
-//
-//   resolved   every minimum edit script keeps every byte of the span, in one
-//              piece, at the same place in the current bytes;
-//   gone       no minimum edit script keeps the span whole: it was edited or
-//              deleted;
-//   ambiguous  some script keeps it and another does not, or they disagree
-//              on where.
-//
-// How, without enumerating scripts: every script crosses each source byte
-// exactly once, either matching it to one target byte or deleting it, and a
-// crossing is on some minimum script exactly when the distance before it plus
-// its cost plus the distance after it equals the total (diff.ts). If the only
-// crossing of the span's first byte is a match at j, and the only crossing of
-// its last byte is the match at j + length − 1, and the bytes between agree,
-// then every minimum script runs through both and takes the free diagonal in
-// between: any detour costs at least two. Two columns decide the whole span.
-// The brute-force reference checks every column of a full table instead, and
-// the tests assert the two agree (plan §10).
 import { assert } from '../core/assert';
-import { diffBytes, type ByteDiff, type DiffBudget } from './diff';
+import { diffBytes, type ByteDiff, type CoarseDiff, type DiffBudget, type DiffOutcome } from './diff';
 import { toByteSpan, type ByteSpan, type ByteString } from '../core/span';
 
-export type SpanMapping =
-  { readonly tag: 'resolved'; readonly span: ByteSpan } | { readonly tag: 'ambiguous' } | { readonly tag: 'gone' } | { readonly tag: 'too-costly' };
+export type SpanMapping = { readonly tag: 'resolved'; readonly span: ByteSpan } | { readonly tag: 'ambiguous' } | { readonly tag: 'gone' };
 
-/** Diff, then map. For several spans through one pair of files, diff once with
- * `diffBytes` and call `mapSpanThroughDiff` per span. */
 export function mapSpan(source: ByteString, target: ByteString, span: ByteSpan, budget: DiffBudget): SpanMapping {
-  const outcome = diffBytes(source, target, budget);
+  return mapSpanThroughOutcome(diffBytes(source, target, budget), span);
+}
+
+export function mapSpanThroughOutcome(outcome: DiffOutcome, span: ByteSpan): SpanMapping {
   switch (outcome.tag) {
     case 'computed':
       return mapSpanThroughDiff(outcome.diff, span);
-    case 'too-costly':
-      return { tag: 'too-costly' };
+    case 'coarse':
+      return mapSpanThroughCoarse(outcome.diff, span);
     default: {
       const exhaustive: never = outcome;
       return exhaustive;
@@ -45,27 +21,48 @@ export function mapSpan(source: ByteString, target: ByteString, span: ByteSpan, 
   }
 }
 
-/** Map a non-empty span. Zero-width insertion points are not mapped here: an
- * insertion between two runs has no byte of its own to anchor, and step 6
- * (insert-node) brings its own rule for them. */
+export function mapSpanThroughCoarse(diff: CoarseDiff, span: ByteSpan): SpanMapping {
+  assert(span.start < span.end, 'Only non-empty spans are mapped');
+  assert(span.end <= diff.source.length, 'The mapped span lies inside the authored bytes');
+  let low = 0;
+  let high = diff.blocks.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const block = diff.blocks[middle];
+    assert(block !== undefined, 'The search stays inside the blocks');
+    if (block.sourceStart <= span.start) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  const block = low > 0 ? diff.blocks[low - 1] : undefined;
+  if (block === undefined) {
+    return { tag: 'gone' };
+  }
+  if (span.end > block.sourceStart + block.length) {
+    return { tag: 'gone' };
+  }
+  const target = block.targetStart + (span.start - block.sourceStart);
+  const mapped = toByteSpan(target, target + (span.end - span.start));
+  assert(mapped.end <= diff.target.length, 'A resolved span lies inside the current bytes');
+  return { tag: 'resolved', span: mapped };
+}
+
 export function mapSpanThroughDiff(diff: ByteDiff, span: ByteSpan): SpanMapping {
   assert(span.start < span.end, 'Only non-empty spans are mapped');
   assert(span.end <= diff.source.length, 'The mapped span lies inside the authored bytes');
   if (diff.distance === 0) {
-    // Identical bytes: the one minimum script is the main diagonal.
     assert(diff.source.length === diff.target.length, 'Identical bytes have one length');
     return { tag: 'resolved', span };
   }
-  const workLeft = diff.budget.workMax - diff.workSpent;
+  const workLeft = diff.workLimit - diff.workSpent;
   const length = span.end - span.start;
   const first = crossings(diff, span.start);
   const target = soleMatch(first);
   if (target !== undefined) {
     const last = soleMatch(crossings(diff, span.end - 1));
     if (last === target + length - 1) {
-      if (length > workLeft) {
-        return { tag: 'too-costly' };
-      }
       if (runsAgree(diff, span.start, target, length)) {
         const mapped = toByteSpan(target, target + length);
         assert(mapped.end <= diff.target.length, 'A resolved span lies inside the current bytes');
@@ -76,18 +73,12 @@ export function mapSpanThroughDiff(diff: ByteDiff, span: ByteSpan): SpanMapping 
   return keptBySomeScript(diff, span, first, workLeft);
 }
 
-// --- Internal ----------------------------------------------------------------
 
-/** How minimum scripts cross one source byte: the target bytes it may match,
- * ascending, and whether some script deletes it instead. */
 interface Crossings {
   readonly matches: readonly number[];
   readonly deleted: boolean;
 }
 
-// A script with distance D stays within D diagonals of the start, so only
-// targets in [x − D, x + D] can be crossed at column x: 2D + 1 candidates,
-// each a few O(log D) lookups — bounded by LIMITS.diffDistanceMax.
 function crossings(diff: ByteDiff, x: number): Crossings {
   assert(x < diff.source.length, 'A crossed column is a source byte');
   const total = diff.distance;
@@ -99,9 +90,8 @@ function crossings(diff: ByteDiff, x: number): Crossings {
   for (let y = yMin; y <= yMax; y++) {
     const before = diff.distanceBefore(x, y);
     if (before === undefined) {
-      continue; // No minimum script reaches (x, y).
+      continue;
     }
-    // Delete source[x]: the horizontal edge (x, y) → (x + 1, y) costs one.
     const afterDeletion = diff.distanceAfter(x + 1, y);
     if (afterDeletion !== undefined) {
       if (before + 1 + afterDeletion === total) {
@@ -117,7 +107,6 @@ function crossings(diff: ByteDiff, x: number): Crossings {
   return { matches, deleted };
 }
 
-// Match source[x] with target[y]: the diagonal edge costs nothing.
 function matchCrossesAt(diff: ByteDiff, x: number, y: number, before: number): boolean {
   if (y < diff.target.length) {
     if (diff.source[x] === diff.target[y]) {
@@ -152,10 +141,6 @@ function runsAgree(diff: ByteDiff, source: number, target: number, length: numbe
   return true;
 }
 
-// Not resolved: `gone` when no minimum script keeps the span whole, else
-// `ambiguous`. A script keeps it at j exactly when it matches the first byte at
-// j and the bytes agree from there: the free diagonal is then optimal to the
-// end of the span, because the distance after never grows along a match.
 function keptBySomeScript(diff: ByteDiff, span: ByteSpan, first: Crossings, workLeft: number): SpanMapping {
   const length = span.end - span.start;
   assert(length > 0, 'A mapped span is non-empty');
@@ -165,7 +150,7 @@ function keptBySomeScript(diff: ByteDiff, span: ByteSpan, first: Crossings, work
     if (target + length <= diff.target.length) {
       work += length;
       if (work > workLeft) {
-        return { tag: 'too-costly' };
+        return { tag: 'ambiguous' };
       }
       if (runsAgree(diff, span.start, target, length)) {
         return { tag: 'ambiguous' };

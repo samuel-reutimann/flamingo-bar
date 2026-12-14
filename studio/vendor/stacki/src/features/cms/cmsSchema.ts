@@ -1,6 +1,8 @@
 import { assert } from '../../../shared/core/assert';
 import { BOUNDARY_LIMITS, data as parseData } from '../../../shared/core/boundary';
 import { toArray, toRecord } from '../../../shared/core/record';
+import { ENGLISH_TRANSLATE } from '../../../shared/properties/i18n/englishTranslator';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
 export interface CmsFile {
   readonly rel: string;
   readonly name: string;
@@ -26,18 +28,9 @@ export interface CmsField {
 }
 type ObjectEdit = (object: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>;
 
-// Turns the JSON files under src/ into something a CMS can show: a collection
-// of items, each with typed fields. Nothing here is configured — the shape is
-// inferred from the data that's already in the file, so a designer can edit
-// content without knowing it's JSON.
 
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}|$)/;
-/**
- * A CSS colour written out: a hex value, or a colour function such as
- * `rgba(0, 0, 0, 0.5)` or `hsl(210 50% 40%)`. Names like `red` are left out, as
- * a word is as likely to be plain text. Stacki's colour picker reads them all.
- */
 const HEX_COLOR = '#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})';
 const COLOR_FUNCTION = '(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\([^()]*\\)';
 export const CSS_COLOR = new RegExp(`^(?:${HEX_COLOR}|${COLOR_FUNCTION})$`, 'i');
@@ -45,19 +38,10 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => toRecord(value) !== undefined;
 
-/**
- * A value the CMS carries as source rather than data: `{ __expr: "new
- * Date().getFullYear() - FOUNDED" }`. Anything in a data file or a page's
- * frontmatter that isn't a literal arrives this way, so it can still be seen
- * and edited — as code — instead of being invisible. Written back verbatim.
- * The same marker is produced and consumed in electron/content/jsCollections.ts.
- */
 export const EXPR_KEY = '__expr';
 export const isExpr = (value: unknown): value is Record<string, unknown> & { readonly __expr: string } =>
   isPlainObject(value) && typeof value[EXPR_KEY] === 'string';
 
-// Field types, most specific first. When items disagree about a field (one has
-// a short string, another a paragraph) the earlier type wins.
 export const CMS_FIELD_TYPES = [
   'code',
   'objects',
@@ -78,9 +62,6 @@ export const CMS_FIELD_TYPES = [
 export type FieldType = (typeof CMS_FIELD_TYPES)[number];
 
 export function inferType(value: unknown): FieldType {
-  // A name bound to a picture is a picture. The file says which one — the CMS
-  // is handed that beside the name — so the field can show it and swap it,
-  // rather than showing the word `dailyDevotionals` in a code box.
   if (isExpr(value)) {
     return typeof value['__asset'] === 'string' && IMAGE_RE.test(value['__asset']) ? 'image' : 'code';
   }
@@ -119,8 +100,6 @@ export function inferType(value: unknown): FieldType {
   if (text.startsWith('tel:')) {
     return 'phone';
   }
-  // Only absolute URLs — a relative path is as likely to be a slug or a
-  // filename as a link, and a URL input would fight the user over it.
   if (/^https?:\/\//.test(text)) {
     return 'link';
   }
@@ -130,8 +109,6 @@ export function inferType(value: unknown): FieldType {
   return 'text';
 }
 
-// Human label for a file or key: "site-settings.json" → "Site settings",
-// "featuredImage" → "Featured image".
 export function labelize(raw: unknown): string {
   const base = String(raw).replace(/\.json$/i, '');
   const words = base
@@ -145,13 +122,6 @@ export function labelize(raw: unknown): string {
   return words.charAt(0).toUpperCase() + words.slice(1).toLowerCase();
 }
 
-// How a file maps onto a collection:
-//   [ {...}, {...} ]              → a list of items
-//   { "posts": [ {...} ] }        → the same, remembering the wrapper key
-//   { "title": "...", ... }       → one item (a settings file)
-// Files whose object has several arrays stay a single item, so each array
-// shows up as its own repeater field rather than guessing which one is "the"
-// collection.
 export function collectionOf(file: CmsFile): Collection {
   const base = {
     rel: file.rel,
@@ -174,16 +144,13 @@ export function collectionOf(file: CmsFile): Collection {
     const rootKey = arrayKeys[0];
     const rows = rootKey === undefined ? undefined : toArray(data[rootKey]);
     if (arrayKeys.length === 1 && rootKey !== undefined && rows?.every(isPlainObject)) {
-      // `raw` keeps the wrapper's other keys so writing back doesn't drop them.
       return { ...base, rootKey, raw: data, items: rows, single: false };
     }
     return { ...base, rootKey: undefined, items: [data], single: true };
   }
-  // A bare string/number at the top level: one item holding that value.
   return { ...base, rootKey: undefined, items: [data], single: true };
 }
 
-// Puts edited items back in the shape the file had.
 export function reassemble(collection: Collection, items: readonly unknown[]): unknown {
   if (collection.single) {
     return items[0] ?? {};
@@ -194,8 +161,6 @@ export function reassemble(collection: Collection, items: readonly unknown[]): u
   return items;
 }
 
-// The fields of a collection: the union of every item's keys, in the order
-// they first appear, with a type inferred from the values present.
 export function fieldsOf(items: readonly unknown[]): readonly CmsField[] {
   assert(items.length <= BOUNDARY_LIMITS.itemsMax, 'CMS item count exceeds limit');
   const order = [];
@@ -225,9 +190,6 @@ export function fieldsOf(items: readonly unknown[]): readonly CmsField[] {
   });
 }
 
-// The CMS edits content, while expression markers retain project code for
-// round-tripping. Keep those values in the data model but leave them out of
-// content forms; imported image references are still content.
 export function contentFieldsOf(items: readonly unknown[]): readonly CmsField[] {
   return fieldsOf(items).filter(
     (field) =>
@@ -272,12 +234,10 @@ function contentValue(value: unknown, depth: number): boolean {
 
 const TITLE_KEYS = ['name', 'title', 'label', 'heading', 'headline', 'question', 'slug', 'id', 'key'];
 
-// What to call an item in the list. Falls back to the first short string.
-export function titleOf(item: unknown, index: number): string {
+export function titleOf(item: unknown, index: number, translate: Translator = ENGLISH_TRANSLATE): string {
   if (!isPlainObject(item)) {
-    // A list of plain values labels itself; blank ones still need a handle.
     const own = String(item ?? '').trim();
-    return own || `Item ${index + 1}`;
+    return own || translate('cms.item.numbered', { number: index + 1 });
   }
   for (const key of TITLE_KEYS) {
     const value = item[key];
@@ -290,11 +250,9 @@ export function titleOf(item: unknown, index: number): string {
       return value.trim();
     }
   }
-  return `Item ${index + 1}`;
+  return translate('cms.item.numbered', { number: index + 1 });
 }
 
-// A blank value of the same shape, so "New item" arrives with the collection's
-// fields already in place instead of an empty object.
 export function blankLike(value: unknown, depth = 0): unknown {
   assert(depth <= BOUNDARY_LIMITS.depthMax, 'CMS value exceeds depth limit');
   const type = inferType(value);
@@ -323,8 +281,6 @@ export function blankLike(value: unknown, depth = 0): unknown {
 export function blankItem(items: readonly unknown[]): unknown {
   const template = items.find(isPlainObject);
   if (!template) {
-    // A collection of plain values (["Halcyon", "Verdant"]) gets another
-    // value of the same kind, not an empty object.
     const sample = items.find((i) => i !== null && i !== undefined);
     return sample === undefined ? {} : blankLike(sample);
   }
@@ -336,8 +292,6 @@ export function blankItem(items: readonly unknown[]): unknown {
   return out;
 }
 
-// A typed-in field name becomes a JS-friendly key, so the code that reads the
-// file gets `client.jobTitle` rather than `client["Job title"]`.
 export function keyFor(name: unknown): string {
   const words = String(name)
     .replace(/[^A-Za-z0-9]+/g, ' ')
@@ -369,8 +323,6 @@ export function emptyValueFor(type: string): unknown {
   return '';
 }
 
-// Copies an item, giving slug-ish fields a distinct value so duplicates don't
-// collide on routes that use them.
 export function duplicateItem(item: unknown): unknown {
   const decoded: unknown = JSON.parse(JSON.stringify(item));
   const copy: unknown = parseData(decoded);
@@ -392,13 +344,7 @@ export function duplicateItem(item: unknown): unknown {
 
 export { isPlainObject };
 
-// ---------------------------------------------------------------------------
-// Schema edits — the collection's shape, changed across every item at once.
-// A `path` addresses a level: [] is the item itself, ['team'] the objects
-// inside each item's `team` array (or its `team` group).
-// ---------------------------------------------------------------------------
 
-// Every object living at `path`, for reading the fields defined there.
 export function objectsAt(items: readonly unknown[], path: readonly string[]): readonly Record<string, unknown>[] {
   assert(path.length <= BOUNDARY_LIMITS.depthMax, 'CMS path exceeds depth limit');
   let current = items.filter(isPlainObject);
@@ -424,7 +370,6 @@ export const fieldsAt = (items: readonly unknown[], path: readonly string[]) => 
 export const contentFieldsAt = (items: readonly unknown[], path: readonly string[]) => contentFieldsOf(objectsAt(items, path));
 
 function transformAt(value: unknown, path: readonly string[], depth: number, edit: ObjectEdit): unknown {
-  // Each level consumes one key of a path its callers bound to depthMax.
   assert(depth <= BOUNDARY_LIMITS.depthMax, 'CMS transform exceeds depth limit');
   if (!path.length) {
     return isPlainObject(value) ? edit(value) : value;
@@ -450,7 +395,6 @@ export function applyToItems(items: readonly unknown[], path: readonly string[],
   return items.map((item) => transformAt(item, path, 0, edit));
 }
 
-// Renaming rebuilds the object so the field keeps its position in the file.
 export const renameKey =
   (from: string, to: string): ObjectEdit =>
   (object) => {
@@ -480,8 +424,6 @@ export const putKey =
   (object) =>
     key in object ? object : { ...object, [key]: emptyValueFor(type) };
 
-// The first field defined inside a repeater that holds no entries yet gives it
-// one entry to hold that field; with none, the field would have nowhere to live.
 export const seedEntry =
   (key: string, field: string, type: string): ObjectEdit =>
   (object) =>

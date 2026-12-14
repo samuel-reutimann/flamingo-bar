@@ -1,8 +1,3 @@
-// A list of images as a grid of thumbnails, the way a CMS shows a multi-image
-// field: drag a tile onto another to move it there, hover a tile to replace or
-// remove it, and the last tile adds one. Tiles move in two dimensions, so this
-// uses the platform's drag and drop rather than the row reorder, which reads
-// only vertical position. A replaced image keeps its list key.
 import { useState, type ReactNode } from 'react';
 import { assert } from '../../../shared/core/assert';
 import { remoteObject, type RemoteValue } from '../../../shared/properties/cmsRemoteSchema';
@@ -80,7 +75,6 @@ export function RemoteImageGrid(props: {
   );
 }
 
-// A tile that can be dragged, and dropped onto to take its place.
 function TileSlot(props: {
   readonly dragging: boolean;
   readonly children: ReactNode;
@@ -110,7 +104,6 @@ function itemKey(item: RemoteValue): string | undefined {
   return typeof key === 'string' ? key : undefined;
 }
 
-// The list with the item at `from` moved to sit where `to` was.
 export function movedTo(items: readonly RemoteValue[], from: number, to: number): readonly RemoteValue[] {
   assert(from >= 0, 'A move starts inside the list');
   assert(from < items.length, 'A move starts inside the list');

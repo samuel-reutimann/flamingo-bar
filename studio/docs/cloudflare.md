@@ -9,7 +9,7 @@ source distribution does not create resources or claim that an account is config
 ### Cost controls
 
 - Website dependencies are installed into the deployment image and reused when the repository lockfile matches. Changed lockfiles use a cached install fallback. Ordinary cold starts restore drafts and start Astro without reinstalling packages.
-- One shared standard-2 Container (1 vCPU, 6 GiB RAM, 12 GB disk); three-minute sleep timeout after connections close.
+- One shared standard-2 Container (1 vCPU, 6 GiB RAM, 12 GB disk); ten-minute sleep timeout after connections close (a return within ten minutes finds it warm; see [startup timing](../../docs/studio-startup-timing.md)).
 - The editor pauses when its tab is hidden, or after five minutes without interaction,
   once saves and requests finish. Pausing removes preview iframes and closes collaboration
   connections before background tabs can freeze their timers. Resume reconnects the draft
@@ -29,6 +29,13 @@ The Cloudflare configuration explicitly disables Observability by default to avo
 logging charges. Existing installations preserve their configuration during Studio updates; set
 `"observability": { "enabled": false }` in their `studio/cloudflare/wrangler.jsonc` and redeploy
 to apply the same default. This does not change the account's Observability subscription.
+
+An idle container sleeps only when the Worker learns that a browser left before its answer came
+back (a closed tab or a reload while the editor loads). The template turns that on with the
+`enable_request_signal` compatibility flag. An installation made before Studio 1.4.30 keeps its own
+`studio/cloudflare/wrangler.jsonc`: add `"enable_request_signal"` to its `compatibility_flags`
+(or use a `compatibility_date` of 2026-11-17 or later) and redeploy, or the container can stay
+awake, and billed, around the clock.
 
 ### Interactive editing capacity
 
@@ -55,6 +62,7 @@ serving the published website. Preview uses an isolated hostname.
 
 For a Container deployment, configure the build root as `studio`, build command
 `npm run build`, and deploy command `npx wrangler deploy --config cloudflare/wrangler.jsonc`.
+A `wrangler deploy` you run by hand or in your own pipeline is outside Stacki's control and sends Wrangler's metrics unless you set `WRANGLER_SEND_METRICS=false` or run `wrangler telemetry disable` once.
 Website deployment remains controlled by the website's own configuration. Accepting a
 Studio update creates a review branch; merge and redeploy the CMS to activate it.
 
@@ -80,11 +88,35 @@ Edit `cloudflare/wrangler.jsonc`:
 - For temporary open testing, set `EDITOR_ACCESS` to `github`. Anyone who completes GitHub sign-in can edit and publish the shared site without a repository invitation. Signed sessions are still required for the editor, API, preview, and collaboration connections. The supplied template defaults to `repository` mode.
 - To end open testing, change `EDITOR_ACCESS` back to `repository` and redeploy the CMS Worker. Existing tester sessions are checked against repository permissions on their next request; open collaboration connections are checked on their next authorization renewal (normally within five minutes). Testing access is never stored in a session or permission cache.
 - For a manually managed studio allowlist instead, omit `EDITOR_ACCESS` and set `EDITOR_GITHUB_IDS` to comma-separated numeric GitHub IDs.
+- To sign people in with something other than GitHub (Google, email codes, SSO, passkeys), add your own provider in `cloudflare/auth-provider.ts`; it survives Studio updates. GitHub stays the default and nothing changes without that file. This interface is **experimental and may change in minor versions**; see [authentication providers](auth-providers.md). With another provider, `EDITOR_ACCESS` can also be `authenticated` (any person the provider verifies); `github` and `repository` apply to GitHub sign-in only.
 - Choose a private R2 bucket name and create it. This bucket stores shared draft state and draft assets; it is not the default published-content database.
 - Route `example.com/studio*` to this Worker while retaining the existing website's normal routing. Route the preview hostname to this Worker for all paths. Configure these routes/custom domains in your Cloudflare zone according to the website's existing Pages/Workers hosting setup.
-- Keep one Container instance for the shared project. The supplied `standard-2` instance and three-minute sleep timeout are starting values to measure with your site's dependencies.
-- Opening the authenticated Studio page starts preview restoration and homepage compilation while the editor assets download. Drafts and uploaded assets restore in batches of four. The canvas shows a loading state and retry control while waiting, then appears when its editing bridge is ready without waiting for every image. Sleeping containers still incur a cold start.
-- Studio startup shows an animated progress bar, the current loading stage, and elapsed time after ten seconds. Workspace requests retry up to three times with a twenty-second limit per attempt; a visible Retry control recovers from stalled or failed startup without reloading the whole site.
+- Keep one Container instance for the shared project. The supplied `standard-2` instance and ten-minute sleep timeout (`CONTAINER_SLEEP_AFTER` in `src/cloudflare/worker.ts`) are starting values to measure with your site's dependencies.
+- Opening the authenticated Studio page starts preview restoration while the editor assets download; once Astro answers, the container reads the project catalog and compiles the home page before the editor asks for either. Drafts and uploaded assets restore in batches of four. The canvas shows a loading state and retry control while waiting, then appears when its editing bridge is ready without waiting for every image. Sleeping containers still incur a cold start.
+- Studio startup shows an animated progress bar, the container's real stage (starting, repository, drafts, dependencies, preview server, first page) with a step count, and elapsed time after twenty seconds. The stage comes from `/studio/api/startup`, which the Worker answers without waiting for the container. Retry appears after ninety seconds. Workspace requests retry up to three times with a twenty-second limit per attempt; a visible Retry control recovers from stalled or failed startup without reloading the whole site.
+
+## Choosing a sign-in type
+
+Studio signs people in with **GitHub** unless you choose another type. Setup asks once, and you can change it later.
+
+| Choice               | `AUTH_PROVIDER` | Non-secret vars (`cloudflare/wrangler.jsonc`)                                                       | Secret (`wrangler secret put`)                       |
+| -------------------- | --------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| GitHub (default)     | absent          | none                                                                                                | none                                                 |
+| Cloudflare Access    | `access`        | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `AUTH_BOOTSTRAP_ADMIN`                                          | none                                                 |
+| Google               | `google`        | `GOOGLE_CLIENT_ID`, optional `AUTH_ALLOWED_DOMAINS` / `AUTH_ALLOWED_EMAILS`, `AUTH_BOOTSTRAP_ADMIN` | `GOOGLE_CLIENT_SECRET`                               |
+| SSO (OpenID Connect) | `oidc`          | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, optional `OIDC_NAME`, allow-lists, `AUTH_BOOTSTRAP_ADMIN`          | `OIDC_CLIENT_SECRET` (none for a public PKCE client) |
+| Passkeys             | `passkey`       | `AUTH_BOOTSTRAP_ADMIN`                                                                              | `AUTH_SETUP_CODE` (16 to 200 characters)             |
+
+- **Where to choose.** `npm create stacki@latest` asks "How should people sign in to Studio?"; scripts pass `--auth github|access|google|oidc|passkey` with the value flags (`npm create stacki@latest -- --help`). In Desktop, **Settings → Stacki Studio → Add to project** asks the same question, and **Change** next to the current sign-in type edits it later. All of them write the same variables with a surgical edit of `cloudflare/wrangler.jsonc`: comments, other variables and an existing `AUTH_PROVIDER` you set yourself are left alone unless you agree to replace it.
+- **Allow-lists and unknown providers.** `AUTH_ALLOWED_EMAILS` / `AUTH_ALLOWED_DOMAINS` add default-role editors; `EDITOR_ACCESS=roles` switches them off. An `AUTH_PROVIDER` that is not one of the five stops the build, and Desktop shows it as a custom provider.
+- **Secrets are never asked for.** Setup and Desktop only print the `wrangler secret put` command (run it from the `studio` folder, as in the next section). Client secrets never enter a prompt, a file or a payload.
+- **Redirect URI.** Register `https://<your-site>/studio/auth/google/callback` (Google) or `https://<your-site>/studio/auth/oidc/callback` (SSO) with the identity service. Create a Google OAuth client of type Web application, or an OIDC application at your identity provider.
+- **First administrator.** `AUTH_BOOTSTRAP_ADMIN` is a qualified identity such as `google:me@example.com`, `oidc:me@corp.com`, `access:me@corp.com` or `passkey:owner`. It is required for every type except GitHub, so someone can administer. For passkeys, choose a long random code for `AUTH_SETUP_CODE` yourself (`npx wrangler secret put AUTH_SETUP_CODE --config cloudflare/wrangler.jsonc`; Stacki never generates or stores it), deploy, then open `<origin>/studio/auth/passkey/bootstrap` once to create the first passkey. Everyone else is invited from Studio's Roles view.
+- **Cloudflare Access.** Create a Zero Trust Access application covering the site's hostname and the path `/studio*` (or enable Access on the `workers.dev` route) with a policy that allows your team, then use its team domain (`myteam.cloudflareaccess.com`; a custom domain needs an explicit confirmation) and its application AUD tag. People must be **both** allowed in the Access policy **and** listed in `.stacki/roles.json`; invite them from the Roles panel.
+- **GitHub App credentials stay required in every mode**, because publishing commits through the GitHub App.
+- **After switching** people need new credentials or invites, and existing sessions stop working on the next deploy. `astro-studio check-project` validates the result.
+
+Runtime behaviour of each type is documented in [authentication providers](auth-providers.md).
 
 ## GitHub App and secrets
 
@@ -155,6 +187,42 @@ Before inviting clients, verify GitHub login and denied access for an uninvited 
 
 Do not enable public access to the preview Container directly. The Worker is its authentication and origin boundary. The internal storage/AI/GitHub routes require the Container token.
 
+### App frames and signed file links
+
+App frames are sandboxed without `allow-same-origin`, so their own loads (stylesheets, scripts,
+the SDK) carry no session cookie. A signed-in load of `/studio/api/apps/files/<id>/<file>`
+therefore redirects to `/studio/api/apps/files/<id>/~<expires>.<signature>/<file>`, and the
+frame's relative loads stay under that link. A link serves GET and HEAD for that one app's folder,
+on the Studio host only, for at most eight hours and never past the session that made it. Every
+other request under it answers 404. The Worker forwards it to the container with the container
+token alone, no user. The signature is an HMAC under a key derived from `SESSION_SECRET` for this
+purpose, so rotating the secret ends every link. Anyone holding a link can read that app's
+bundle until it expires, which is exactly what the frame's own code can read. Bundle files are not
+made public, because a bundle is not guaranteed to be free of secrets.
+`src/cloudflare/appFileLinks.ts` states the full threat model. A top-level file or folder whose
+name starts with `~` cannot be loaded from an app folder.
+
+### Identities and project roles
+
+The Worker forwards every signed-in person as `x-studio-identity`, a provider-qualified identity
+(`github:octocat`, `access:a@b.com`, `google:a@b.com`, `oidc:…`, `passkey:client-acme`), with the
+same provider's aliases in `x-studio-aliases`; a GitHub person also keeps `x-studio-user`. The
+container trusts these headers only alongside the container token (`src/features/auth/requestPerson.ts`).
+Project roles (`.stacki/roles.json`) name members as qualified identities, and a bare name still
+means a GitHub login, so every existing file keeps working. A request without a valid identity never
+gets a role, so every role-gated write is refused, even when no roles file exists. Which providers
+exist and how they decide who may edit is in [auth-providers.md](auth-providers.md).
+
+A roles file in which no role lists any member is **unclaimed** (a framework can ship its role
+definitions that way without naming a real person). It grants exactly as no file does: everyone who
+may edit is admin, the default role restricts nobody, and `AUTH_BOOTSTRAP_ADMIN` stays the admin of
+the non-GitHub providers. The first admin added claims it; from then on it applies as usual. A file
+where another role lists a member while admin lists none is refused like any invalid file. Older
+Studio versions refuse an unclaimed file as invalid. Sign-in is unchanged (the same people get in as
+with no file), but every hosted write acts as the built-in Client role, the owner's included, so the
+file cannot be fixed from that Studio; update Studio before shipping one (docs/contracts.md,
+"Project roles", lists what each older host does).
+
 ## Local server configuration
 
 For an optional local AI server:
@@ -164,6 +232,28 @@ AI_BASE_URL=http://127.0.0.1:11434/v1 AI_MODEL=YOUR_MODEL npm run dev
 ```
 
 For local GitHub publishing, supply `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY`, `GITHUB_REPOSITORY`, and optionally `GITHUB_BRANCH` in the server environment. The starting local checkout's Git HEAD becomes the baseline. Use a clean checkout corresponding to that repository and branch. No credentials are required for the ordinary local editor demo.
+
+## GitHub changes a running workspace cannot take
+
+Automatic GitHub sync writes site source under `src/` and the `.stacki` metadata the server reads
+on demand (`.stacki/roles.json`, `audits.json`, `instructions.json`, `variables.json`,
+`styles.json`, `components.json`, `component-sources.json`, `guide.json`, `pages.json` and
+`publish.json`). The reason for each file is in `src/features/github/syncPaths.ts`. Any other
+change (dependencies, Astro or Vite configuration, `public/` files, `.stacki/folders.json`, which
+the component preview reads once at startup) stops the sync with "Restart from a fresh repository
+revision". Studio keeps editing from its current revision.
+
+Studio has no button that restarts a workspace from a newer revision. A container start
+restores the revision Studio last recorded in R2, not GitHub's newest commit:
+
+- **The workspace has Git history** (someone has used the Git panel): **Pull from GitHub** merges
+  the commit with Git, runtime files included, and records the new remote head. The next container
+  start begins from that revision and runs `npm ci` when dependencies changed. A container starts
+  again after it sleeps (three idle minutes) or after a redeploy.
+- **The workspace has no Git history**: the recorded baseline (`metadata/base-sha` in R2) only
+  advances through a sync that succeeds, so a blocked change stays blocked across restarts. Make one
+  Git panel action (for example **Pull from GitHub**) to give the workspace Git history, then
+  follow the step above.
 
 ## Draft storage cleanup
 

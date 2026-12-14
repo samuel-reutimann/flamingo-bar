@@ -36,8 +36,6 @@ export function parseMergeResolution(input: unknown): MergeResolution {
   };
 }
 
-// Canonical tuples avoid object-property order differences across IPC. Comparing
-// the complete parts also protects unchanged context from a stale result editor.
 export function mergeConflictSnapshot(parts: readonly WireConflictPart[]): string {
   return text(
     JSON.stringify(

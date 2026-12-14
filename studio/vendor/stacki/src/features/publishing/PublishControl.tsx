@@ -1,24 +1,29 @@
+import { ChevronDownIcon } from '../../ui/Icons';
+import { assert } from '../../../shared/core/assert';
 import { useEffect, useRef, useState } from 'react';
-import type { PublishConfig, PublishTarget } from '../../../shared/properties/publishConfig';
-import { parsePublishConfig, parsePublishSource } from '../../../shared/properties/publishConfig';
+import type { PublishConfig } from '../../../shared/properties/publishConfig';
+import { deploysFromStacki, parsePublishConfig, parsePublishSource, publishDefaultTarget } from '../../../shared/properties/publishConfig';
+import { requestedDestination, type PublishRequestTarget } from '../../../shared/properties/publishDestinations';
+import { useDestinationConfiguration } from './useDestinationConfiguration';
 import { readMetadata, writeMetadata } from '../../ipc/projectMetadataBridge';
 import Popup from '../../ui/Popup';
 import { PublishSettings } from './PublishSettings';
 import { PublishMenuOptions } from './PublishMenuOptions';
-import { UNKNOWN_PUBLISH_AVAILABILITY, type PublishAvailability } from '../../../shared/properties/publishState';
+import { publishButtonState, UNKNOWN_PUBLISH_AVAILABILITY, type PublishAvailability, type PublishButtonState } from '../../../shared/properties/publishState';
 import { usePublishConfiguration, configuredPublishAvailability } from './usePublishConfiguration';
 import { cachedPublishingDiscovery } from './publishDiscoveryCache';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 import './publishing.css';
 
 interface Props {
   readonly projectPath: string;
   readonly busy: boolean;
   readonly availability?: PublishAvailability;
-  readonly publish: (target: PublishTarget) => void;
+  readonly publish: (target: PublishRequestTarget) => void;
   readonly settingsClosed?: () => void;
   readonly refreshAvailability?: () => void;
 }
-type PublishChoice = PublishTarget | 'default';
+type PublishChoice = PublishRequestTarget | 'default';
 
 export function PublishControl({
   projectPath,
@@ -28,14 +33,16 @@ export function PublishControl({
   refreshAvailability,
   availability: checkedAvailability = UNKNOWN_PUBLISH_AVAILABILITY,
 }: Props) {
+  const translate = useTranslate();
   const { open, setOpen, settings, checking, run, openSettings, closeSettings } = usePublishMenu(projectPath, publish, settingsClosed, refreshAvailability);
   const configuration = usePublishConfiguration(projectPath, { open, settings, checking });
-  const defaultTarget = 'config' in configuration ? configuration.config.defaultTarget : 'all';
+  const destinations = useDestinationConfiguration(projectPath, { open, settings, checking });
+  const defaultTarget = 'config' in configuration ? publishDefaultTarget(configuration.config) : 'all';
   const availability = configuredPublishAvailability(checkedAvailability, configuration);
   const provider = 'config' in configuration ? configuration.config.hosting.provider : 'none';
   const repositoryURL = usePublishRepositoryURL(projectPath, availability);
   const container = useRef<HTMLDivElement>(null);
-  const current = publishTargetCurrent(availability, defaultTarget);
+  const state = publishButtonState(availability, defaultTarget);
   return (
     <div
       className="stacki-publish-control"
@@ -46,15 +53,23 @@ export function PublishControl({
         }
       }}
     >
-      <PublishButtons busy={busy} checking={checking} current={current} open={open} publish={() => run('default')} toggle={() => setOpen(!open)} />
+      <PublishButtons
+        busy={busy}
+        checking={checking}
+        state={state}
+        custom={'config' in configuration && configuration.config.customHosting !== undefined}
+        open={open}
+        publish={() => run('default')}
+        toggle={() => setOpen(!open)}
+      />
       <Popup
         mode="popover"
         portal={false}
         open={open}
         anchor={container.current ?? undefined}
         onClose={() => setOpen(false)}
-        className="stacki-publish-menu"
-        label="Publish options"
+        className={destinations.length === 0 ? 'stacki-publish-menu' : 'stacki-publish-menu stacki-publish-menu-long'}
+        label={translate('publish.menu.options')}
       >
         <PublishMenuOptions
           key={projectPath}
@@ -65,6 +80,7 @@ export function PublishControl({
           busy={busy || checking}
           provider={provider}
           config={'config' in configuration ? configuration.config : undefined}
+          destinations={destinations}
           openSettings={openSettings}
         />
       </Popup>
@@ -115,7 +131,6 @@ function usePublishRepositoryURL(projectPath: string, availability: PublishAvail
   }>({ projectPath, url: undefined });
   const discovered = availability.githubPush?.repositoryUrl;
   useEffect(() => {
-    // The last known remote survives count invalidation, but never a project switch.
     setKnown((previous) => ({
       projectPath,
       url: discovered ?? (previous.projectPath === projectPath ? previous.url : undefined),
@@ -127,33 +142,36 @@ function usePublishRepositoryURL(projectPath: string, availability: PublishAvail
 function PublishButtons(props: {
   readonly busy: boolean;
   readonly checking: boolean;
-  readonly current: boolean;
+  readonly state: PublishButtonState;
+  readonly custom: boolean;
   readonly open: boolean;
   readonly publish: () => void;
   readonly toggle: () => void;
 }) {
+  const translate = useTranslate();
+  const current = props.state === 'current';
+  const rest = translate(props.custom ? 'publish.custom.nothingNew' : 'publish.upToDate');
+  const resting = props.state !== 'ready' && !props.busy;
   return (
-    <div className="stacki-publish-split">
-      <span className="stacki-publish-main" title={props.current ? 'All changes are up to date' : undefined}>
+    <div className="stacki-publish-split" data-state={resting ? props.state : 'ready'}>
+      <span className="stacki-publish-main" data-tooltip={current ? rest : undefined}>
         <button
-          className="primary"
-          disabled={props.busy || props.checking || props.current}
-          aria-description={props.current ? 'All changes are up to date' : undefined}
+          className={resting ? undefined : 'primary'}
+          disabled={props.busy || props.checking || current}
+          aria-description={current ? rest : undefined}
           onClick={props.publish}
         >
-          {props.busy ? 'Publishing…' : 'Publish'}
+          {props.busy ? translate('publish.busy') : translate('publish.label')}
         </button>
       </span>
       <button
-        className="primary stacki-publish-arrow"
-        aria-label="More publish options"
+        className={resting ? 'stacki-publish-arrow' : 'primary stacki-publish-arrow'}
+        aria-label={translate('publish.moreOptions')}
         aria-expanded={props.open}
         disabled={props.busy || props.checking}
         onClick={props.toggle}
       >
-        <svg width="6" height="4" viewBox="0 0 10 6" aria-hidden="true">
-          <path d="M0 0h10L5 6z" fill="currentColor" />
-        </svg>
+        <ChevronDownIcon size={12} />
       </button>
     </div>
   );
@@ -177,7 +195,6 @@ function usePublishSetup(projectPath: string, publish: Props['publish']) {
         publish(target);
       }
     } catch {
-      // The setup dialog reports load errors and offers a retry instead of starting a job.
       setSettings(true);
     } finally {
       pending.current = false;
@@ -187,18 +204,21 @@ function usePublishSetup(projectPath: string, publish: Props['publish']) {
   return { settings, setSettings, checking, prepare };
 }
 
-async function preparePublishTarget(projectPath: string, choice: PublishChoice): Promise<PublishTarget | undefined> {
+async function preparePublishTarget(projectPath: string, choice: PublishChoice): Promise<PublishRequestTarget | undefined> {
+  if (choice !== 'default' && requestedDestination(choice) !== undefined) {
+    return choice;
+  }
   const file = await readMetadata(projectPath, 'publish');
   const config = parsePublishSource(file.source);
-  // Resolve on click so edits from either host apply without restarting the editor.
-  const target = choice === 'default' ? config.defaultTarget : choice;
+  const target = choice === 'default' ? publishDefaultTarget(config) : choice;
+  assert(requestedDestination(target) === undefined, 'A destination request was answered above');
   if (target === 'github') {
     return target;
   }
   if (file.source === undefined) {
     return (await saveLinkedHosting(projectPath, config)) ? target : undefined;
   }
-  if (target === 'hosting' && config.hosting.provider === 'none') {
+  if (target === 'hosting' && !deploysFromStacki(config)) {
     return undefined;
   }
   return target;
@@ -216,23 +236,10 @@ async function saveLinkedHosting(projectPath: string, config: PublishConfig): Pr
   if (linked.hosting.provider === 'none') {
     return false;
   }
-  // Publish itself confirms the existing link. Persist it before the job reads its config,
-  // and validate unresolved accounts with the same parser as an explicit settings save.
   const validated = parsePublishConfig({ ...config, hosting: linked.hosting });
   await writeMetadata(projectPath, {
     kind: 'publish',
     source: JSON.stringify(validated, undefined, 2) + '\n',
   });
   return true;
-}
-
-function publishTargetCurrent(availability: PublishAvailability, target: PublishTarget): boolean {
-  switch (target) {
-    case 'github':
-      return availability.github === 'current';
-    case 'hosting':
-      return availability.hosting === 'current';
-    case 'all':
-      return availability.github === 'current' && (availability.hosting === 'current' || availability.hosting === 'unconfigured');
-  }
 }

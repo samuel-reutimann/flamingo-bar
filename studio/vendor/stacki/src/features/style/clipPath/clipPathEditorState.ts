@@ -1,8 +1,3 @@
-// The editor's state, the first stages of its pipeline: the shape and its
-// history, the selected handles, the fit mode, the style source, the refs the
-// canvas and writes read, the code view's highlights, and syncing a shape in
-// (ClipPath.tsx). Each stage takes the editor built so far and returns it with
-// its own fields added; ClipPath.tsx composes them in order.
 
 import { type MutableRefObject, useMemo, useRef, useState } from 'react';
 import { assert } from '../../../../shared/core/assert';
@@ -56,28 +51,17 @@ import { parseSvgClipPathShape } from './svgContours';
 import { clipPathShortcutGroups, matchPreset } from './clipPathShortcuts';
 import { resolveCascadeWinnerClipPathStyle } from './clipPathStyleWrite';
 
-// A field the user types into: the canvas's keyboard shortcuts leave it alone.
 export function isEditableTarget(target: HTMLElement | undefined) {
   return Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
 }
 
-// The props of the editor when it is embedded in the Style panel.
 export type ClipPathProps = {
-  /** When provided (embedded in the Style panel's Effects popup), clip-path is
-      persisted through these — the panel's own writers, which target the user's
-      selected selector — instead of the tool resolving its own class style, and the
-      class-picker tags are hidden. onApply gets a ready-to-use `clip-path` value. */
   onApply?: (value: string) => void;
   onClear?: () => void;
   hideClassPicker?: boolean;
-  /** The clip-path the Style panel shows for its selected selector. Embedded, the
-      tool's own style lookup sees only native class styles, so a clip-path written
-      in a <style> or stylesheet read as none and the editor opened cleared: this
-      is what it opens on instead. */
   initialValue?: string | undefined;
 };
 
-// The shape being edited, its code text, and the preset menu.
 export function useShapeState() {
   const [shape, setShape] = useState<ClipShape>(NONE_SHAPE);
   const [codeValue, setCodeValue] = useState(formatCodeValue(NONE_SHAPE));
@@ -103,7 +87,6 @@ export function useShapeState() {
 
 export type EditorAfterShapeState = ClipPathProps & ReturnType<typeof useShapeState>;
 
-// Which handles are selected, and what the canvas measures.
 export function useHandleSelectionState() {
   const [selectedHandle, setSelectedHandle] = useState<HandleTarget | undefined>(undefined);
   const [selectedCodeHandles, setSelectedCodeHandles] = useState<HandleTarget[]>([]);
@@ -135,7 +118,6 @@ export function useHandleSelectionState() {
 
 export type EditorAfterHandleSelectionState = EditorAfterShapeState & ReturnType<typeof useHandleSelectionState>;
 
-// How a pasted shape fits the element, and the drag guides.
 export function useShapeFitState() {
   const [shapeFitMode, setShapeFitMode] = useState<ShapeFitMode>('contain');
   const [shapeScaleUseVariable, setShapeScaleUseVariable] = useState(false);
@@ -164,14 +146,11 @@ export function useShapeFitState() {
 
 export type EditorAfterShapeFitState = EditorAfterHandleSelectionState & ReturnType<typeof useShapeFitState>;
 
-// Where the clip-path is read from and written to, and the popovers over it.
 export function useStyleSourceState() {
   const [clipPathStyleOrigin, setClipPathStyleOrigin] = useState<ClipPathStyleOrigin>('none');
   const [elementClassNames, setElementClassNames] = useState<string[]>([]);
   const [appliedClassName, setAppliedClassName] = useState<string | undefined>(undefined);
   const [selectedClassNames, setSelectedClassNames] = useState<string[]>([]);
-  // Where the rendered clip-path actually comes from (for the orange "inherited"
-  // label's "Value comes from:" popover) — its selector classes and breakpoint.
   const [clipPathSourceSelector, setClipPathSourceSelector] = useState<string[]>([]);
   const [clipPathSourceBreakpoint, setClipPathSourceBreakpoint] = useState<BreakpointId | undefined>(undefined);
   const [isClipPathLabelMenuOpen, setIsClipPathLabelMenuOpen] = useState(false);
@@ -201,11 +180,7 @@ export function useStyleSourceState() {
 
 export type EditorAfterStyleSourceState = EditorAfterShapeFitState & ReturnType<typeof useStyleSourceState>;
 
-// Mutable state of the canvas: its elements, and the drags in flight.
 export function useCanvasRefs() {
-  // Memoized cascade-winner per (classNames + cheap effective value) so a refining
-  // re-read can reuse the existing shape-cache-aware load path instead of blocking
-  // the first paint. Keyed so it auto-invalidates when the situation changes.
   const cascadeWinnerCacheRef = useRef<
     | {
         key: string;
@@ -248,10 +223,6 @@ export function useCanvasRefs() {
 
 export type EditorAfterCanvasRefs = EditorAfterStyleSourceState & ReturnType<typeof useCanvasRefs>;
 
-// Mutable state of the write path and of the keyboard. `startingCss` is what
-// counts as already written when the editor opens: embedded in the Style panel,
-// the editor's own starting `none` is not a value to write, or opening it
-// cleared the selector's clip-path before its shape had loaded.
 export function useWriteRefs(startingCss: string | undefined) {
   const styleRef = useRef<StyleHandle | undefined>(undefined);
   const latestCssRef = useRef<string>('');
@@ -293,7 +264,6 @@ export function useWriteRefs(startingCss: string | undefined) {
 
 export type EditorAfterWriteRefs = EditorAfterCanvasRefs & ReturnType<typeof useWriteRefs>;
 
-// Timers and bookkeeping for keyboard moves, the code transition, and selection reads.
 export function useSelectionRefs() {
   const keyboardMoveDelayTimerRef = useRef<number | undefined>(undefined);
   const keyboardMoveTimerRef = useRef<number | undefined>(undefined);
@@ -307,8 +277,6 @@ export function useSelectionRefs() {
   const selectionReadTimerRef = useRef<number | undefined>(undefined);
   const selectedElementKeyRef = useRef<string | undefined>(undefined);
   const selectedClassNamesRef = useRef<string[]>([]);
-  // True while the selection is the auto-derived cascade winner (not a manual
-  // click) — lets it keep following the winner as styles/classes change.
   const selectionIsDefaultRef = useRef(true);
   const refreshSelectedElementRef = useRef<((options?: SelectionReadOptions) => void) | undefined>(undefined);
   return {
@@ -331,7 +299,6 @@ export function useSelectionRefs() {
 
 export type EditorAfterSelectionRefs = EditorAfterWriteRefs & ReturnType<typeof useSelectionRefs>;
 
-// Mirrors of the latest shape settings and embed callbacks, and the undo history.
 export function useShapeRefs(editor: EditorAfterSelectionRefs) {
   const { onApply, onClear } = editor;
   const shapeRef = useRef<ClipShape>(NONE_SHAPE);
@@ -342,8 +309,6 @@ export function useShapeRefs(editor: EditorAfterSelectionRefs) {
   const shapeOffsetTopVariableNameRef = useRef(DEFAULT_SHAPE_OFFSET_TOP_VARIABLE_NAME);
   const pastedShapeSvgCacheRef = useRef<PastedShapeSvgCache | undefined>(undefined);
   const activeBreakpointRef = useRef<BreakpointId>('main');
-  // Mirror the embed callbacks into refs so the write effect (keyed on [css]) always
-  // sees the latest without re-subscribing.
   const onApplyRef = useRef(onApply);
   const onClearRef = useRef(onClear);
   onApplyRef.current = onApply;
@@ -369,7 +334,6 @@ export function useShapeRefs(editor: EditorAfterSelectionRefs) {
 
 export type EditorAfterShapeRefs = EditorAfterSelectionRefs & ReturnType<typeof useShapeRefs>;
 
-// The CSS the shape writes, and the code editor's token colours.
 export function useCodeHighlights(editor: EditorAfterShapeRefs) {
   const { shape, canvasSize, codeValue, polygonPointColors } = editor;
   const css = useMemo(() => formatClipPath(shape), [shape]);
@@ -387,7 +351,6 @@ export function useCodeHighlights(editor: EditorAfterShapeRefs) {
 
 export type EditorAfterCodeHighlights = EditorAfterShapeRefs & ReturnType<typeof useCodeHighlights>;
 
-// The code tokens of the selected handles, drawn over the rest.
 export function useSelectedCodeHighlights(editor: EditorAfterCodeHighlights) {
   const { selectedCodeHandles, selectedHandle, codeTokenHighlights, codeValue } = editor;
   const selectedCodeTokenHighlights = useMemo<CodeEditorTokenHighlight[]>(() => {
@@ -443,8 +406,6 @@ export function useSelectedCodeHighlights(editor: EditorAfterCodeHighlights) {
 
 export type EditorAfterSelectedCodeHighlights = EditorAfterCodeHighlights & ReturnType<typeof useSelectedCodeHighlights>;
 
-// The shortcut help, and the refs that mirror this render's state for the listeners
-// registered once.
 export function useLatestMirrors(editor: EditorAfterSelectedCodeHighlights) {
   const { shape, shapeFitMode, latestCssRef, css, shapeRef, shapeFitModeRef } = editor;
   const { shapeScaleUseVariableRef, shapeScaleUseVariable, shapeScaleVariableNameRef } = editor;
@@ -470,7 +431,6 @@ export function useLatestMirrors(editor: EditorAfterSelectedCodeHighlights) {
 
 export type EditorAfterLatestMirrors = EditorAfterSelectedCodeHighlights & ReturnType<typeof useLatestMirrors>;
 
-// Keeping presets, pending writes, and point colours in step with the shape.
 export function shapeSyncActions(editor: EditorAfterLatestMirrors) {
   const { setActivePreset, setActivePresetIndex, writeTimerRef, selectionReadSeqRef } = editor;
   const { selectionReadTimerRef, localWritePendingRef, polygonPointColorsRef } = editor;
@@ -522,7 +482,6 @@ export function shapeSyncActions(editor: EditorAfterLatestMirrors) {
 
 export type EditorAfterShapeSyncActions = EditorAfterLatestMirrors & ReturnType<typeof shapeSyncActions>;
 
-// Keeping the shape-scale options and fit mode in step with a loaded shape.
 export function shapeScaleSyncActions(editor: EditorAfterShapeSyncActions) {
   const { shapeScaleUseVariableRef, shapeScaleVariableNameRef } = editor;
   const { shapeOffsetLeftVariableNameRef, shapeOffsetTopVariableNameRef } = editor;
@@ -546,9 +505,6 @@ export function shapeScaleSyncActions(editor: EditorAfterShapeSyncActions) {
     shapeScaleUseVariableRef.current = nextUseVariable;
     setShapeScaleUseVariable(nextUseVariable);
 
-    // A loaded variable shows as a reference, so it draws as a chip the way the
-    // panel shows any other bound value. A field that already names it keeps its
-    // text: the shape being loaded may be the one the field's own typing just wrote.
     const syncField = (ref: MutableRefObject<string>, name: string | undefined, set: (text: string) => void) => {
       if (!name) {
         return;
@@ -586,7 +542,6 @@ export function shapeScaleSyncActions(editor: EditorAfterShapeSyncActions) {
 
 export type EditorAfterShapeScaleSyncActions = EditorAfterShapeSyncActions & ReturnType<typeof shapeScaleSyncActions>;
 
-// The pasted-SVG cache, point colours, the keyboard move loop, and snap guides.
 export function pastedCacheActions(editor: EditorAfterShapeScaleSyncActions) {
   const { pastedShapeSvgCacheRef, currentShapeScaleOptions, polygonPointColorsRef } = editor;
   const { syncPolygonPointColors, setActiveInsetModifierMode, keyboardMoveDelayTimerRef } = editor;
@@ -659,7 +614,6 @@ export function pastedCacheActions(editor: EditorAfterShapeScaleSyncActions) {
 
 export type EditorAfterPastedCacheActions = EditorAfterShapeScaleSyncActions & ReturnType<typeof pastedCacheActions>;
 
-// Selecting handles, and reading the polygon selection.
 export function handleSelectionActions(editor: EditorAfterPastedCacheActions) {
   const { isShapeTransformSelectedRef, setIsShapeTransformSelected, selectedHandleRef } = editor;
   const { stopKeyboardMoveLoop, clearSnapGuides, selectedHandlesRef, setSelectedHandle } = editor;

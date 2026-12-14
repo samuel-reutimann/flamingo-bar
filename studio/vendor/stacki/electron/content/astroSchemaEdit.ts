@@ -1,22 +1,9 @@
-// A content collection's schema, read from and written back to the project's
-// content config as text. The config is parsed with TypeScript (no code runs),
-// the collection found by its key in `export const collections = { … }`
-// (written inline, by name, or as shorthand), and its `z.object({ … })` read
-// field by field. A change rewrites only the spans it touches — a key, one
-// field's chain, the object's property list — so the rest of the file comes
-// back as it was written.
-//
-// A field's chain is understood as a base type (`z.string()`, `image()`,
-// `reference('team')`, `z.array(…)`) followed by methods. The settings own
-// the checks, `.describe()` and optionality (`.optional()`, `.nullish()`,
-// `.default()`); writing them changes only the methods for the settings that
-// changed (astroSchemaChecks.ts), so other validators (`.email()`), a
-// transform or refinement, and a base kept in a constant stay as written.
 
 import ts from 'typescript';
 
 import { assert } from '../../shared/core/assert';
-import type { Result } from '../../shared/core/result';
+import { err, type Result } from '../../shared/core/result';
+import { described, type Described } from '../../shared/properties/i18n/messageRef';
 import { readChain, writeChain, type Chain, type ChainStep } from './astroSchemaChecks';
 import {
   CHAIN_STEPS_MAX,
@@ -27,6 +14,7 @@ import {
   defineCall,
   schemaProperty,
   schemaObject,
+  objectShape,
   propertyName,
   keyText,
   quoteOf,
@@ -36,22 +24,37 @@ import {
   type Located,
 } from './astroSchemaSyntax';
 
-import type { FieldSettings, FieldUpdate, NewFieldKind, SettingsChange, SettingsField, SettingsFieldKind } from '../../shared/properties/collectionSettings';
-import { newFieldSettings } from '../../shared/properties/collectionSettings';
+import type {
+  FieldSettings,
+  FieldUpdate,
+  ItemKind,
+  NewFieldKind,
+  SettingsChange,
+  SettingsField,
+  SettingsFieldKind,
+  SettingsMember,
+} from '../../shared/properties/collectionSettings';
+import {
+  COLLECTION_SETTINGS_LIMITS,
+  holdsMembers,
+  ITEM_KINDS,
+  memberSettings,
+  newFieldMembers,
+  newFieldSettings,
+  SETTINGS_FIELD_KINDS,
+} from '../../shared/properties/collectionSettings';
 
-/** What reading a collection found: its fields, and where its glob folder is named. */
 export interface SchemaRead {
   readonly fields: readonly SettingsField[];
   readonly source: string | undefined;
 }
 
-/** A change's new config text, and the folder a renamed glob collection moves to. */
 export interface SchemaEdit {
   readonly text: string;
   readonly move: { readonly from: string; readonly to: string } | undefined;
 }
 
-export function readCollectionSchema(source: string, collection: string): Result<SchemaRead, string> {
+export function readCollectionSchema(source: string, collection: string): Result<SchemaRead, Described> {
   const located = locate(source, collection);
   if (!located.ok) {
     return located;
@@ -61,8 +64,7 @@ export function readCollectionSchema(source: string, collection: string): Result
   return { ok: true, value: { fields, source: loaderSource(call, file) } };
 }
 
-/** The config with `change` made to `collection`'s schema, or why it cannot be. */
-export function editCollectionSchema(source: string, collection: string, change: SettingsChange): Result<SchemaEdit, string> {
+export function editCollectionSchema(source: string, collection: string, change: SettingsChange): Result<SchemaEdit, Described> {
   const located = locate(source, collection);
   if (!located.ok) {
     return located;
@@ -75,10 +77,7 @@ export function editCollectionSchema(source: string, collection: string, change:
   }
   const { object } = located.value;
   if (object === undefined) {
-    return {
-      ok: false,
-      error: `${collection} has no z.object({ … }) schema in the config to edit.`,
-    };
+    return err(described('cmsBackend.schema.noObject', { collection }));
   }
   const edits = fieldEdits(located.value, object, change);
   if (!edits.ok) {
@@ -91,7 +90,7 @@ function fieldEdits(
   located: Located,
   object: ts.ObjectLiteralExpression,
   change: Exclude<SettingsChange, { readonly kind: 'renameCollection' | 'deleteCollection' }>,
-): Result<readonly SpanEdit[], string> {
+): Result<readonly SpanEdit[], Described> {
   const { file } = located;
   const named = (name: string) => object.properties.find((property) => propertyName(property) === name);
   switch (change.kind) {
@@ -100,13 +99,12 @@ function fieldEdits(
     case 'renameField': {
       const property = named(change.from);
       if (property === undefined || property.name === undefined) {
-        return { ok: false, error: `There is no field ${change.from}.` };
+        return err(described('cmsBackend.schema.noField', { name: change.from }));
       }
       if (named(change.to) !== undefined) {
-        return { ok: false, error: `A field named ${change.to} already exists.` };
+        return err(described('cmsBackend.schema.fieldExists', { name: change.to }));
       }
       const key = keyText(change.to, { quoted: ts.isStringLiteral(property.name) });
-      // A shorthand field names its schema's constant: that name stays as its value.
       const text = ts.isShorthandPropertyAssignment(property) ? `${key}: ${property.name.text}` : key;
       return {
         ok: true,
@@ -114,13 +112,13 @@ function fieldEdits(
       };
     }
     case 'updateField':
-      return updateField(named(change.update.name), file, change.update);
+      return updateField(located, named(change.update.name), change.update);
     case 'addField':
       return addField(located, object, change, named(change.name));
     case 'removeField': {
       const kept = object.properties.filter((property) => propertyName(property) !== change.name);
       if (kept.length === object.properties.length) {
-        return { ok: false, error: `There is no field ${change.name}.` };
+        return err(described('cmsBackend.schema.noField', { name: change.name }));
       }
       return {
         ok: true,
@@ -140,11 +138,11 @@ function fieldEdits(
   }
 }
 
-function reorderFields(object: ts.ObjectLiteralExpression, file: ts.SourceFile, order: readonly string[]): Result<readonly SpanEdit[], string> {
+function reorderFields(object: ts.ObjectLiteralExpression, file: ts.SourceFile, order: readonly string[]): Result<readonly SpanEdit[], Described> {
   const byName = new Map(object.properties.map((property) => [propertyName(property), property]));
   const known = order.every((name) => byName.has(name));
   if (!known || order.length !== object.properties.length) {
-    return { ok: false, error: 'The fields changed since they were listed. Reopen the settings.' };
+    return err(described('cmsBackend.schema.fieldsChanged'));
   }
   const texts = order.map((name) => byName.get(name)?.getText(file) ?? '');
   assert(
@@ -154,30 +152,237 @@ function reorderFields(object: ts.ObjectLiteralExpression, file: ts.SourceFile, 
   return { ok: true, value: [propertyList(object, file, texts)] };
 }
 
-function updateField(property: ts.ObjectLiteralElementLike | undefined, file: ts.SourceFile, update: FieldUpdate): Result<readonly SpanEdit[], string> {
+function updateField(located: Located, property: ts.ObjectLiteralElementLike | undefined, update: FieldUpdate): Result<readonly SpanEdit[], Described> {
+  const { file } = located;
   if (property === undefined) {
-    return { ok: false, error: `There is no field ${update.name}.` };
+    return err(described('cmsBackend.schema.noField', { name: update.name }));
   }
   const schema = schemaOf(property);
   const chain = schema === undefined ? undefined : chainOf(schema, file);
   if (schema === undefined || chain === undefined) {
-    return {
-      ok: false,
-      error: `${update.name} is written as a method or a very long chain; edit it in the config.`,
-    };
+    return err(described('cmsBackend.schema.tooComplex', { name: update.name }));
   }
-  const text = writeChain(chain, update);
+  const current = readItemKind(chain, file);
+  const swapped = update.itemKind !== undefined && current !== undefined && update.itemKind !== current;
+  const members = swapped
+    ? swappedItems(located, chain, update)
+    : update.members === undefined
+      ? undefined
+      : rewrittenMembers(located, chain, { name: update.name, members: update.members });
+  if (members !== undefined && !members.ok) {
+    return members;
+  }
+  const text = writeChain(members === undefined ? chain : { ...chain, base: members.value.base }, update);
   assert(text.length > 0, 'A field is written with a schema');
-  // A shorthand field becomes `name: constant…` once its chain holds more than the name.
+  const scope = members === undefined ? [] : members.value.scope;
   if (ts.isShorthandPropertyAssignment(property)) {
     const written = text === chain.base ? text : `${property.name.text}: ${text}`;
     const span = { start: property.getStart(file), end: property.getEnd() };
-    return { ok: true, value: [{ ...span, text: written }] };
+    return { ok: true, value: [{ ...span, text: written }, ...scope] };
   }
-  return { ok: true, value: [{ start: schema.getStart(file), end: schema.getEnd(), text }] };
+  return { ok: true, value: [{ start: schema.getStart(file), end: schema.getEnd(), text }, ...scope] };
 }
 
-// A field's schema as written: `name: schema`, or `name` alone naming a constant.
+function swappedItems(located: Located, chain: Chain, update: FieldUpdate): Result<{ readonly base: string; readonly scope: readonly SpanEdit[] }, Described> {
+  const item = update.itemKind ?? 'text';
+  const members = item === 'group' ? (update.members ?? newFieldMembers('repeater')) : undefined;
+  const fresh = (members ?? []).filter((member) => member.kind !== 'other');
+  const texts = fresh.map((member) => newMemberText(member, 1));
+  if (texts.some((text) => text === undefined) || fresh.length !== (members ?? []).length) {
+    return err(described('cmsBackend.schema.tooComplex', { name: update.name }));
+  }
+  const shape = texts.length === 0 ? '{ title: z.string().optional() }' : `{ ${texts.join(', ')} }`;
+  const imaging = usesImage(fresh);
+  const scope = imaging ? imageScope(located) : { ok: true as const, value: [] };
+  if (!scope.ok) {
+    return scope;
+  }
+  assert(chain.kind === 'list' || chain.kind === 'repeater', 'Only a list has its items swapped');
+  return { ok: true, value: { base: `z.array(${itemSchema(item, shape)})`, scope: scope.value } };
+}
+
+function membersShape(chain: Chain): ts.ObjectLiteralExpression | undefined {
+  if (chain.kind === 'group') {
+    return objectShape(chain.baseNode);
+  }
+  if (chain.kind === 'repeater' && ts.isCallExpression(chain.baseNode)) {
+    return objectShape(chain.baseNode.arguments[0]);
+  }
+  return undefined;
+}
+
+function readMembers(chain: Chain, file: ts.SourceFile, depth = 0): readonly SettingsMember[] | undefined {
+  if (depth >= COLLECTION_SETTINGS_LIMITS.memberDepthMax) {
+    return undefined;
+  }
+  const shape = membersShape(chain);
+  return shape?.properties.flatMap((property) => memberOf(property, file, depth));
+}
+
+function readItemKind(chain: Chain, file: ts.SourceFile): ItemKind | 'other' | undefined {
+  if (chain.kind === 'repeater') {
+    return 'group';
+  }
+  if (chain.kind !== 'list' || !ts.isCallExpression(chain.baseNode)) {
+    return undefined;
+  }
+  const item = chain.baseNode.arguments[0];
+  const read = item === undefined ? undefined : chainOf(item, file);
+  const plain: readonly SettingsFieldKind[] = ['text', 'number', 'link', 'email', 'switch', 'date'];
+  const found = ITEM_KINDS.find((candidate) => candidate === read?.kind && plain.includes(candidate));
+  return found ?? 'other';
+}
+
+function memberOf(property: ts.ObjectLiteralElementLike, file: ts.SourceFile, depth = 0): SettingsMember[] {
+  const name = propertyName(property);
+  if (name === undefined || !MEMBER_NAME.test(name)) {
+    return [];
+  }
+  const schema = schemaOf(property);
+  const chain = schema === undefined ? undefined : chainOf(schema, file);
+  if (chain === undefined) {
+    return [{ name, kind: 'other', required: false, from: name, editable: false }];
+  }
+  return [
+    {
+      name,
+      kind: chain.kind,
+      ...readChain(chain),
+      from: name,
+      editable: true,
+      members: holdsMembers(chain.kind) ? readMembers(chain, file, depth + 1) : undefined,
+      itemKind: readItemKind(chain, file),
+    },
+  ];
+}
+
+function usesImage(members: readonly SettingsMember[], depth = 0): boolean {
+  if (depth > COLLECTION_SETTINGS_LIMITS.memberDepthMax) {
+    return false;
+  }
+  return members.some(
+    (member) => (member.from === undefined && (member.kind === 'image' || member.kind === 'multiImage')) || usesImage(member.members ?? [], depth + 1),
+  );
+}
+
+const MEMBER_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
+function rewrittenMembers(
+  located: Located,
+  chain: Chain,
+  rewrite: { readonly name: string; readonly members: readonly SettingsMember[] },
+  depth = 0,
+): Result<{ readonly base: string; readonly scope: readonly SpanEdit[] }, Described> {
+  assert(depth <= COLLECTION_SETTINGS_LIMITS.memberDepthMax, 'A group nests within its bound');
+  const { file } = located;
+  const { members } = rewrite;
+  const shape = membersShape(chain);
+  if (shape === undefined) {
+    return err(described('cmsBackend.schema.tooComplex', { name: rewrite.name }));
+  }
+  const existing = new Map(shape.properties.map((property) => [propertyName(property), property]));
+  const written = new Map<SettingsMember, string>();
+  for (const member of members) {
+    const text = memberText(member, member.from === undefined ? undefined : existing.get(member.from), { located, depth: depth + 1 });
+    if (!text.ok) {
+      return text;
+    }
+    written.set(member, text.value);
+  }
+  const listed = shape.properties.filter((property) => memberOf(property, file).length > 0).map((property) => propertyName(property));
+  const kept = members.filter((member) => member.from !== undefined);
+  const added = members.filter((member) => member.from === undefined);
+  const inPlace =
+    members.every((member, index) => member === [...kept, ...added][index]) &&
+    JSON.stringify(kept.map((member) => member.from)) === JSON.stringify(listed.filter((name) => kept.some((member) => member.from === name)));
+  const texts: string[] = [];
+  if (inPlace) {
+    for (const property of shape.properties) {
+      const member = kept.find((each) => each.from === propertyName(property));
+      if (memberOf(property, file).length === 0) {
+        texts.push(property.getText(file));
+      } else if (member !== undefined) {
+        texts.push(written.get(member) ?? '');
+      }
+    }
+    texts.push(...added.map((member) => written.get(member) ?? ''));
+  } else {
+    texts.push(...members.map((member) => written.get(member) ?? ''));
+    texts.push(...shape.properties.filter((property) => memberOf(property, file).length === 0).map((property) => property.getText(file)));
+  }
+  assert(
+    texts.every((text) => text.length > 0),
+    'Every field of a group is written',
+  );
+  const edit = propertyList(shape, file, texts);
+  const baseStart = chain.baseNode.getStart(file);
+  const base = chain.base.slice(0, edit.start - baseStart) + edit.text + chain.base.slice(edit.end - baseStart);
+  const scope = depth === 0 && usesImage(members) ? imageScope(located) : { ok: true as const, value: [] };
+  if (!scope.ok) {
+    return scope;
+  }
+  assert(base.length >= chain.base.length - (edit.end - edit.start), 'A rewritten shape keeps the rest of its base');
+  return { ok: true, value: { base, scope: scope.value } };
+}
+
+function memberText(
+  member: SettingsMember,
+  property: ts.ObjectLiteralElementLike | undefined,
+  within: { readonly located: Located; readonly depth: number },
+): Result<string, Described> {
+  const { file } = within.located;
+  if (member.from === undefined) {
+    const fresh = newMemberText(member, within.depth);
+    return fresh === undefined ? err(described('cmsBackend.schema.tooComplex', { name: member.name })) : { ok: true, value: fresh };
+  }
+  if (property === undefined || property.name === undefined) {
+    return err(described('cmsBackend.schema.noField', { name: member.from }));
+  }
+  const schema = schemaOf(property);
+  const chain = schema === undefined ? undefined : chainOf(schema, file);
+  const renamed = member.name !== member.from;
+  const key = renamed ? keyText(member.name, { quoted: ts.isStringLiteral(property.name) }) : undefined;
+  let value = schema?.getText(file) ?? '';
+  if (chain !== undefined) {
+    const settings = readChain(chain);
+    const next =
+      member.checks === undefined
+        ? { ...settings, required: member.required, defaultValue: member.required ? undefined : settings.defaultValue }
+        : { ...memberSettings(member), options: member.options ?? settings.options };
+    let working = chain;
+    if (holdsMembers(chain.kind) && member.members !== undefined && readMembers(chain, file, within.depth) !== undefined) {
+      const inner = rewrittenMembers(within.located, chain, { name: member.name, members: member.members }, within.depth);
+      if (!inner.ok) {
+        return inner;
+      }
+      working = { ...chain, base: inner.value.base };
+    }
+    if (working !== chain || JSON.stringify(next) !== JSON.stringify(settings)) {
+      value = writeChain(working, next);
+    }
+  }
+  if (key === undefined) {
+    return { ok: true, value: value === schema?.getText(file) ? property.getText(file) : `${property.name.getText(file)}: ${value}` };
+  }
+  return { ok: true, value: `${key}: ${value}` };
+}
+
+function newMemberText(member: SettingsMember, depth: number): string | undefined {
+  assert(depth <= COLLECTION_SETTINGS_LIMITS.memberDepthMax + 1, 'A group nests within its bound');
+  const kind = SETTINGS_FIELD_KIND_NEW.find((candidate) => candidate === member.kind);
+  if (kind === undefined || kind === 'reference' || kind === 'multiReference') {
+    return undefined;
+  }
+  const contents: Contents = {
+    members: holdsMembers(kind) ? member.members : undefined,
+    itemKind: kind === 'list' && member.itemKind !== 'other' ? member.itemKind : undefined,
+    depth,
+  };
+  return `${keyText(member.name, { quoted: false })}: ${settledFieldText(kind, '', memberSettings(member), contents)}`;
+}
+
+const SETTINGS_FIELD_KIND_NEW: readonly NewFieldKind[] = SETTINGS_FIELD_KINDS.filter((kind): kind is NewFieldKind => kind !== 'other');
+
 function schemaOf(property: ts.ObjectLiteralElementLike): ts.Expression | undefined {
   if (ts.isPropertyAssignment(property)) {
     return property.initializer;
@@ -185,8 +390,6 @@ function schemaOf(property: ts.ObjectLiteralElementLike): ts.Expression | undefi
   return ts.isShorthandPropertyAssignment(property) ? property.name : undefined;
 }
 
-// A new field, optional until its settings say otherwise, with what its schema
-// needs: `image` from the schema's function, `reference` from astro:content.
 function addField(
   located: Located,
   object: ts.ObjectLiteralExpression,
@@ -195,22 +398,24 @@ function addField(
     readonly fieldKind: NewFieldKind;
     readonly target: string | undefined;
     readonly settings: FieldSettings;
+    readonly members?: readonly SettingsMember[] | undefined;
+    readonly itemKind?: ItemKind | undefined;
   },
   existing: ts.ObjectLiteralElementLike | undefined,
-): Result<readonly SpanEdit[], string> {
+): Result<readonly SpanEdit[], Described> {
   const { file } = located;
   if (existing !== undefined) {
-    return { ok: false, error: `A field named ${field.name} already exists.` };
+    return err(described('cmsBackend.schema.fieldExists', { name: field.name }));
   }
   const target = field.target ?? '';
   const pointing = field.fieldKind === 'reference' || field.fieldKind === 'multiReference';
   if (pointing && !collectionsObject(file)?.properties.some((property) => propertyName(property) === target)) {
-    return { ok: false, error: `${target} is not a collection in the content config.` };
+    return err(described('cmsBackend.schema.notCollection', { name: target }));
   }
   const key = keyText(field.name, { quoted: false });
-  const added = `${key}: ${settledFieldText(field.fieldKind, target, field.settings)}`;
+  const added = `${key}: ${settledFieldText(field.fieldKind, target, field.settings, { members: holdsMembers(field.fieldKind) ? field.members : undefined, itemKind: field.itemKind })}`;
   const texts = [...object.properties.map((property) => property.getText(file)), added];
-  const imaging = field.fieldKind === 'image' || field.fieldKind === 'multiImage';
+  const imaging = field.fieldKind === 'image' || field.fieldKind === 'multiImage' || usesImage(field.members ?? []);
   const scope = imaging ? imageScope(located) : { ok: true as const, value: [] };
   if (!scope.ok) {
     return scope;
@@ -219,9 +424,8 @@ function addField(
   return { ok: true, value: [propertyList(object, file, texts), ...scope.value, ...imported] };
 }
 
-/** A new field's schema with its settings written in, as an existing field's would be. */
-export function settledFieldText(kind: NewFieldKind, target: string, settings: FieldSettings): string {
-  const plain = newFieldText(kind, target);
+export function settledFieldText(kind: NewFieldKind, target: string, settings: FieldSettings, contents: Contents = {}): string {
+  const plain = newFieldText(kind, target, contents);
   const file = ts.createSourceFile('field.ts', `(${plain})`, ts.ScriptTarget.Latest, true);
   const statement = file.statements[0];
   assert(statement !== undefined, 'A new field’s schema parses');
@@ -229,14 +433,13 @@ export function settledFieldText(kind: NewFieldKind, target: string, settings: F
   const schema = unwrap(statement.expression);
   const chain = schema === undefined ? undefined : chainOf(schema, file);
   assert(chain !== undefined, 'A new field’s schema reads as a chain');
-  // The form starts from newFieldSettings: it must be what the plain schema states.
   assert(JSON.stringify(readChain(chain)) === JSON.stringify(newFieldSettings(kind)), `A new ${kind} field reads back as its starting settings`);
   return writeChain(chain, settings);
 }
 
-/** The schema a new field of `kind` is written as. */
-export function newFieldText(kind: NewFieldKind, target: string): string {
+export function newFieldText(kind: NewFieldKind, target: string, contents: Contents = {}): string {
   const pointed = `reference(${JSON.stringify(target)})`;
+  const shape = membersText(contents.members, contents.depth ?? 0);
   const schemas: Readonly<Record<NewFieldKind, string>> = {
     text: 'z.string()',
     richText: 'z.string()',
@@ -254,8 +457,9 @@ export function newFieldText(kind: NewFieldKind, target: string): string {
     file: 'z.string()',
     reference: pointed,
     multiReference: `z.array(${pointed})`,
-    list: 'z.array(z.string())',
-    group: 'z.object({ title: z.string().optional() })',
+    list: `z.array(${itemSchema(contents.itemKind ?? 'text', shape)})`,
+    repeater: `z.array(${itemSchema('group', shape)})`,
+    group: `z.object(${shape})`,
     keyValue: 'z.record(z.string(), z.string())',
     constant: "z.literal('value')",
     any: 'z.unknown()',
@@ -263,13 +467,42 @@ export function newFieldText(kind: NewFieldKind, target: string): string {
   return `${schemas[kind]}.optional()`;
 }
 
-// `image()` comes from the schema's function: a schema written as an object becomes
-// one, and a function that does not take `image` takes it too.
-function imageScope(located: Located): Result<readonly SpanEdit[], string> {
+export interface Contents {
+  readonly members?: readonly SettingsMember[] | undefined;
+  readonly itemKind?: ItemKind | undefined;
+  readonly depth?: number | undefined;
+}
+
+function itemSchema(item: ItemKind, shape: string): string {
+  const schemas: Readonly<Record<ItemKind, string>> = {
+    text: 'z.string()',
+    number: 'z.number()',
+    link: 'z.string().url()',
+    email: 'z.string().email()',
+    switch: 'z.boolean()',
+    date: 'z.coerce.date()',
+    group: `z.object(${shape})`,
+  };
+  return schemas[item];
+}
+
+function membersText(members: readonly SettingsMember[] | undefined, depth: number): string {
+  if (members === undefined) {
+    return '{ title: z.string().optional() }';
+  }
+  const texts = members.map((member) => newMemberText(member, depth + 1));
+  assert(
+    texts.every((text) => text !== undefined),
+    'A new group holds only fields a form can make',
+  );
+  return `{ ${texts.join(', ')} }`;
+}
+
+function imageScope(located: Located): Result<readonly SpanEdit[], Described> {
   const { file } = located;
   const schema = schemaProperty(located.call);
   if (schema === undefined) {
-    return { ok: false, error: 'This collection has no schema to add an image field to.' };
+    return err(described('cmsBackend.schema.noImageSchema'));
   }
   const value = schema.initializer;
   if (!ts.isArrowFunction(value)) {
@@ -287,10 +520,7 @@ function imageScope(located: Located): Result<readonly SpanEdit[], string> {
     };
   }
   if (!ts.isObjectBindingPattern(parameter.name)) {
-    return {
-      ok: false,
-      error: 'Add `image` to the schema’s function by hand, then add the field.',
-    };
+    return err(described('cmsBackend.schema.imageByHand'));
   }
   const names = parameter.name.elements.map((element) => element.name.getText(file));
   if (names.includes('image')) {
@@ -304,7 +534,6 @@ function imageScope(located: Located): Result<readonly SpanEdit[], string> {
   };
 }
 
-// `reference` imported from astro:content, beside what the config imports from it already.
 function referenceImport(file: ts.SourceFile): readonly SpanEdit[] {
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
@@ -328,12 +557,12 @@ function referenceImport(file: ts.SourceFile): readonly SpanEdit[] {
   return [{ start: 0, end: 0, text: "import { reference } from 'astro:content';\n" }];
 }
 
-function renameCollection(source: string, located: Located, rename: { readonly from: string; readonly to: string }): Result<SchemaEdit, string> {
+function renameCollection(source: string, located: Located, rename: { readonly from: string; readonly to: string }): Result<SchemaEdit, Described> {
   const { entry, file, call } = located;
   const collections = entry.parent;
   assert(ts.isObjectLiteralExpression(collections), 'A collection is listed in an object');
   if (collections.properties.some((property) => propertyName(property) === rename.to)) {
-    return { ok: false, error: `A collection named ${rename.to} already exists.` };
+    return err(described('cmsBackend.schema.collectionExists', { name: rename.to }));
   }
   const edits: SpanEdit[] = [];
   if (ts.isShorthandPropertyAssignment(entry)) {
@@ -349,7 +578,6 @@ function renameCollection(source: string, located: Located, rename: { readonly f
       text: keyText(rename.to, { quoted: ts.isStringLiteral(entry.name) }),
     });
   }
-  // A glob collection kept in a folder named for it moves with its name.
   const base = globBase(call);
   const folder = base === undefined ? undefined : base.text.replace(/^\.\//, '').replace(/\/$/, '');
   const named = folder !== undefined && folder.split('/').at(-1) === rename.from;
@@ -371,19 +599,11 @@ function renameCollection(source: string, located: Located, rename: { readonly f
   };
 }
 
-/**
- * The config without collection `name`: first every field of another
- * collection that points at it (so nothing is left referring to it), then its
- * entry in `collections`, and the const that declared it when nothing else uses it.
- */
-function deleteCollection(source: string, name: string): Result<SchemaEdit, string> {
+function deleteCollection(source: string, name: string): Result<SchemaEdit, Described> {
   const first = ts.createSourceFile('content.config.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const collections = collectionsObject(first);
   if (collections === undefined) {
-    return {
-      ok: false,
-      error: 'Stacki could not find `export const collections = { … }` in the content config.',
-    };
+    return err(described('cmsBackend.config.noCollections'));
   }
   const unlinked: SpanEdit[] = [];
   for (const entry of collections.properties) {
@@ -425,8 +645,6 @@ function deleteCollection(source: string, name: string): Result<SchemaEdit, stri
   return { ok: true, value: { text: applyEdits(text, edits), move: undefined } };
 }
 
-// The `const x = defineCollection(…)` an entry names, as a span to remove, when
-// nothing else in the file uses `x`.
 function declarationOf(entry: ts.ObjectLiteralElementLike, file: ts.SourceFile): SpanEdit | undefined {
   const named = ts.isShorthandPropertyAssignment(entry)
     ? entry.name.text
@@ -445,9 +663,6 @@ function declarationOf(entry: ts.ObjectLiteralElementLike, file: ts.SourceFile):
   if (statement === undefined) {
     return undefined;
   }
-  // Declared once and listed once: nothing else would miss it. Only names in
-  // code count; the same word in a string (a loader's `./src/content/team`) or
-  // as a property key (`team: teamCollection`) is no use of the const.
   const uses = identifierUses(file, named);
   assert(uses >= 2, 'A listed collection const is declared and listed');
   if (uses > 2) {
@@ -457,13 +672,10 @@ function declarationOf(entry: ts.ObjectLiteralElementLike, file: ts.SourceFile):
   return { start: statement.getStart(file), end, text: '' };
 }
 
-// How often `name` appears in the file as an identifier that names a value:
-// a declaration or a reference, never a property key or a member name.
 function identifierUses(file: ts.SourceFile, name: string): number {
   let uses = 0;
   const pending: ts.Node[] = [file];
-  // Every node is visited once; a config file is bounded by the read limit.
-  for (let visited = 0; visited < IDENTIFIER_NODES_MAX; visited++) {
+  for (let visited = 0; visited <= file.end * 2 + 1; visited++) {
     const node = pending.pop();
     if (node === undefined) {
       return uses;
@@ -475,8 +687,6 @@ function identifierUses(file: ts.SourceFile, name: string): number {
   }
   throw new Error('The content config is too large to edit.');
 }
-
-const IDENTIFIER_NODES_MAX = 1_000_000;
 
 function namesValue(identifier: ts.Identifier): boolean {
   const parent = identifier.parent;
@@ -523,10 +733,9 @@ function loaderCall(call: ts.CallExpression | undefined): ts.CallExpression | un
   return value !== undefined && ts.isCallExpression(value) ? value : undefined;
 }
 
-// One field: its name, its kind, and the settings its chain states.
 function fieldOf(property: ts.ObjectLiteralElementLike, file: ts.SourceFile): SettingsField[] {
   const name = propertyName(property);
-  if (name === undefined || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) {
+  if (name === undefined || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(name)) {
     return [];
   }
   const schema = schemaOf(property);
@@ -552,13 +761,12 @@ function fieldOf(property: ts.ObjectLiteralElementLike, file: ts.SourceFile): Se
       ...readChain(chain),
       editable: true,
       target: referenceTarget(property),
+      members: holdsMembers(chain.kind) ? readMembers(chain, file) : undefined,
+      itemKind: readItemKind(chain, file),
     },
   ];
 }
 
-// `z.string().min(1).optional()` → base `z.string()`, steps min and optional.
-// Anything else at the root — a schema kept in a constant (`titleSchema`), a
-// helper's call (`slugField()`) — is a base of its own, kept as written.
 function chainOf(expression: ts.Expression, file: ts.SourceFile): Chain | undefined {
   const steps: ChainStep[] = [];
   let node: ts.Expression = expression;
@@ -588,7 +796,6 @@ function chainOf(expression: ts.Expression, file: ts.SourceFile): Chain | undefi
   return undefined;
 }
 
-// A string read by its validators, a list by what it lists.
 function refinedKind(kind: SettingsFieldKind, base: ts.CallExpression, steps: readonly ChainStep[]): SettingsFieldKind {
   const has = (name: string) => steps.some((step) => step.name === name);
   if (kind === 'text') {
@@ -598,6 +805,9 @@ function refinedKind(kind: SettingsFieldKind, base: ts.CallExpression, steps: re
     return kind;
   }
   const item = base.arguments[0];
+  if (objectShape(item) !== undefined) {
+    return 'repeater';
+  }
   const callee = item !== undefined && ts.isCallExpression(item) ? item.expression : undefined;
   if (callee !== undefined && ts.isIdentifier(callee)) {
     return callee.text === 'image' ? 'multiImage' : callee.text === 'reference' ? 'multiReference' : 'list';
@@ -605,7 +815,6 @@ function refinedKind(kind: SettingsFieldKind, base: ts.CallExpression, steps: re
   return 'list';
 }
 
-// The kind a base call makes, or undefined when `callee` is not a base.
 function baseKind(callee: ts.LeftHandSideExpression): SettingsFieldKind | undefined {
   if (ts.isIdentifier(callee)) {
     return callee.text === 'image' ? 'image' : callee.text === 'reference' ? 'reference' : undefined;

@@ -1,15 +1,16 @@
-// Union rules are pure so switching variants can be checked without mounting a panel.
-// Branch consequences never restrict the discriminator that can remove them.
 import type { Attr } from '../../../shared/page/pageNode';
-import type { PropField, PropUnion, UnionBranch } from '../../../shared/properties/propSchema';
+import type { ComputedDefault, PropField, PropUnion, UnionBranch } from '../../../shared/properties/propSchema';
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
+import { evaluateConditionalValue, readValueExpression, type Evaluated, type EvaluatedEntry } from '../../editor/conditionalValue';
+import { plainTextOf } from './propLiteral';
 
 export type FieldDefinition = Omit<PropField, 'optional'> & { readonly optional?: boolean };
 export type PropValues = Readonly<Record<string, Attr | undefined>>;
 interface RuleContext {
   readonly schema: readonly FieldDefinition[];
   readonly props: PropValues;
+  readonly written: PropValues;
   readonly unions: readonly PropUnion[];
 }
 interface FittingUnion {
@@ -22,12 +23,13 @@ interface CascadeInput {
   readonly stash: PropValues;
 }
 
-export function createPropRules(schema: readonly FieldDefinition[], props: PropValues) {
+export function createPropRules(schema: readonly FieldDefinition[], props: PropValues, written: PropValues = props) {
   assert(schema.length <= LIMITS.propSchemaFieldsMax, 'Prop rules: schema limit exceeded');
   assert(Object.keys(props).length <= LIMITS.attrsPerNodeMax, 'Prop rules: prop limit exceeded');
   const context: RuleContext = {
     schema,
     props,
+    written,
     unions: schema.find((field) => field.unions)?.unions || [],
   };
   assert(context.unions.length <= LIMITS.propOptionsMax, 'Prop rules: union limit exceeded');
@@ -41,8 +43,16 @@ export function createPropRules(schema: readonly FieldDefinition[], props: PropV
   };
 }
 
+function present(context: RuleContext, name: string): boolean {
+  const value = context.props[name];
+  return value !== undefined && value.type !== 'spread';
+}
+
 function effective(context: RuleContext, name: string): string | undefined {
   const value = context.props[name];
+  if (value?.type === 'spread') {
+    return undefined;
+  }
   if (value) {
     return value.type === 'bare' ? 'true' : value.value;
   }
@@ -74,18 +84,110 @@ function branchesFitting(context: RuleContext, ignore: string | undefined): read
         if (name === ignore) {
           continue;
         }
-        if (context.props[name] !== undefined) {
+        if (present(context, name)) {
           return false;
         }
       }
       return pinsMatch(context, branch, ignore);
     });
-    // Invalid existing markup must leave its repair controls reachable.
     return { union, branches: fits.length ? fits : union.branches };
   });
 }
 
-function branchDefault(context: RuleContext, fitting: readonly FittingUnion[], name: string) {
+function branchDefault(context: RuleContext, fitting: readonly FittingUnion[], name: string): string | number | undefined {
+  const computed = context.schema.find((field) => field.name === name)?.computedDefault;
+  if (computed !== undefined) {
+    const value = evaluateComputed(context, computed, 0);
+    if (value.kind !== 'value') {
+      return undefined;
+    }
+    return typeof value.value === 'boolean' ? String(value.value) : value.value;
+  }
+  return unionDefault(fitting, context, name);
+}
+
+const COMPUTED_DEPTH_MAX = 256;
+
+function evaluateComputed(context: RuleContext, computed: ComputedDefault, depth: number): Evaluated {
+  assert(depth >= 0, 'evaluateComputed: the depth counts defaults followed');
+  assert(Object.keys(computed.locals).length <= LIMITS.propSchemaFieldsMax, 'evaluateComputed: the locals are bounded');
+  if (depth > COMPUTED_DEPTH_MAX) {
+    return { kind: 'unknown' };
+  }
+  const model = readValueExpression(computed.code);
+  if (model === undefined) {
+    return { kind: 'unknown' };
+  }
+  return evaluateConditionalValue(model, {
+    name: (local) => {
+      const prop = computed.locals[local];
+      return prop === undefined ? { kind: 'unknown' } : heldValue(context, prop, depth);
+    },
+    entry: (table, option) => tableEntry(computed, table, option),
+  });
+}
+
+function heldValue(context: RuleContext, prop: string, depth: number): Evaluated {
+  const value = context.props[prop];
+  if (value !== undefined) {
+    return valueOfAttr(value);
+  }
+  const field = context.schema.find((candidate) => candidate.name === prop);
+  if (field === undefined) {
+    return { kind: 'unknown' };
+  }
+  if (field.computedDefault !== undefined) {
+    return evaluateComputed(context, field.computedDefault, depth + 1);
+  }
+  if (field.default === undefined) {
+    return { kind: 'absent' };
+  }
+  return field.defaultExpr === true ? { kind: 'unknown' } : { kind: 'value', value: field.default };
+}
+
+function valueOfAttr(value: Attr): Evaluated {
+  switch (value.type) {
+    case 'string':
+      return { kind: 'value', value: value.value };
+    case 'bare':
+      return { kind: 'value', value: true };
+    case 'spread':
+      return { kind: 'unknown' };
+    case 'expr': {
+      const code = value.value.trim();
+      if (code === 'undefined') {
+        return { kind: 'absent' };
+      }
+      if (code === 'true' || code === 'false') {
+        return { kind: 'value', value: code === 'true' };
+      }
+      if (/^-?(?:\d+\.?\d*|\.\d+)$/.test(code)) {
+        return { kind: 'value', value: Number(code) };
+      }
+      const text = plainTextOf(code);
+      return text === undefined ? { kind: 'unknown' } : { kind: 'value', value: text };
+    }
+    default: {
+      const exhaustive: never = value;
+      return exhaustive;
+    }
+  }
+}
+
+function tableEntry(computed: ComputedDefault, table: string, option: string): EvaluatedEntry {
+  const entries = computed.tables[table];
+  if (entries === undefined) {
+    return { kind: 'unknown' };
+  }
+  const code = Object.prototype.hasOwnProperty.call(entries, option) ? entries[option] : undefined;
+  if (code === undefined) {
+    return { kind: 'absent' };
+  }
+  const model = readValueExpression(code);
+  return model === undefined ? { kind: 'unknown' } : { kind: 'model', model };
+}
+
+function unionDefault(fitting: readonly FittingUnion[], context: RuleContext, name: string): string | number | undefined {
   let found: string | number | undefined;
   for (const { union, branches } of fitting) {
     if (!union.names.includes(name)) {
@@ -179,7 +281,7 @@ function cascadeSets(context: RuleContext, fieldName: string) {
     const fits = union.branches.filter((branch) => {
       if (!pinsField) {
         for (const name of branch.forbids) {
-          if (context.props[name] !== undefined) {
+          if (present(context, name)) {
             return false;
           }
         }
@@ -204,12 +306,11 @@ function cascade(context: RuleContext, { fieldName, value, stash: held }: Cascad
   assert(fieldName.length <= LIMITS.attrCharsMax, 'Prop rules: field name limit exceeded');
   const props = { ...context.props, [fieldName]: value };
   const { forbidden, involved } = cascadeSets({ ...context, props }, fieldName);
-  // Local copies centralize mutation; callers cannot mutate a previous rules snapshot.
   const stash: Record<string, Attr | undefined> = { ...held };
   const patch: Record<string, Attr | undefined> = { [fieldName]: value };
   delete stash[fieldName];
   for (const name of forbidden) {
-    const previous = context.props[name];
+    const previous = context.written[name];
     if (previous === undefined) {
       continue;
     }
@@ -223,7 +324,7 @@ function cascade(context: RuleContext, { fieldName, value, stash: held }: Cascad
     if (forbidden.has(name)) {
       continue;
     }
-    if (context.props[name] !== undefined) {
+    if (context.written[name] !== undefined) {
       continue;
     }
     patch[name] = previous;

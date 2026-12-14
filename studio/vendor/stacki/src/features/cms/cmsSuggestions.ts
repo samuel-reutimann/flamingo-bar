@@ -1,13 +1,7 @@
-// Known values a text field is offered as choices when it plainly holds one:
-// a locale (`en-US`) or a time zone (`America/Chicago`), found from the value
-// itself or from the field's name. The choices are a dropdown with the props
-// panel's `{}` escape to type anything else (CmsPropField.tsx), so a value the
-// list does not have is never refused.
 
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
 
-// Common BCP 47 tags; the list is a shortcut, not a rule, so it stays short.
 const LOCALES = [
   'en-US',
   'en-GB',
@@ -65,12 +59,9 @@ const LOCALES = [
   'zu-ZA',
 ];
 
-// A tag with a region (`en-US`, `zh-Hant-TW`); a bare `en` is too like any short
-// word (a slug such as `dvl`) to be taken for a language.
 const LOCALE = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2}|-\d{3})$/;
 const TIME_ZONE = /^(?:[A-Z][A-Za-z_-]+\/[A-Za-z_/+-]+|UTC|GMT)$/;
 
-/** Choices for a text field, or none when it does not hold a known kind of value. */
 export function suggestedOptions(name: string, value: string | undefined): readonly string[] {
   const text = value ?? '';
   if (TIME_ZONE.test(text) || (text === '' && /time\s*zone|timezone|tz$/i.test(name))) {
@@ -82,8 +73,6 @@ export function suggestedOptions(name: string, value: string | undefined): reado
   return [];
 }
 
-// The zones in the value's own region (America/…), which fits a dropdown; the
-// platform's list is the source, so it is never out of date.
 function timeZonesNear(value: string): readonly string[] {
   const all = Intl.supportedValuesOf('timeZone');
   const region = value.includes('/') ? value.slice(0, value.indexOf('/') + 1) : 'America/';

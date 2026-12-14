@@ -1,21 +1,18 @@
+import { ENGLISH_TRANSLATE } from '../../../../shared/properties/i18n/englishTranslator';
+import type { Translator } from '../../../../shared/properties/i18n/messageRef';
 import { assert } from '../../../../shared/core/assert';
-// Multi-layer `background` model. CSS backgrounds are parallel comma-separated
-// lists — background-image holds the layers (index 0 = the TOP layer), and
-// background-size / -position / -repeat / -attachment hold one entry per layer.
-// background-color is a single value painted behind every layer. This module
-// parses those longhands into an ordered layer list and serializes it back,
-// splitting on TOP-LEVEL commas only (gradients / rgba() have inner commas).
+import { substituteCustomProperties } from './cssVars';
 
 export type LayerKind = 'image' | 'linear' | 'radial' | 'conic' | 'color' | 'other';
 
 export type BgLayer = {
-  /** The background-image value for this layer: `url(…)` or a `*-gradient(…)`. */
   image: string;
-  /** Per-layer longhands ('' = unset → the CSS initial value). */
   size: string;
   position: string;
   repeat: string;
   attachment: string;
+  origin: string;
+  clip: string;
 };
 
 export type BackgroundLonghands = {
@@ -24,11 +21,10 @@ export type BackgroundLonghands = {
   position: string;
   repeat: string;
   attachment: string;
+  origin: string;
+  clip: string;
 };
 
-/** Split on commas that are NOT inside parentheses, brackets or quotes — so
- *  gradients, rgba(), clamp(), grid line names and quoted font families all
- *  survive intact. */
 export function splitTopLevelCommas(value: string): string[] {
   const parts: string[] = [];
   let depth = 0;
@@ -59,9 +55,6 @@ export function splitTopLevelCommas(value: string): string[] {
   return parts;
 }
 
-/** A "color overlay" is a solid-fill layer, expressed in CSS as a linear-gradient
- *  whose stops are all the SAME colour (Webflow's Color-overlay layer type). Returns
- *  that colour, or undefined when the value isn't a solid-colour gradient. */
 export function colorOverlayOf(image: string): string | undefined {
   const match = image.trim().match(/^linear-gradient\((.*)\)$/is);
   if (!match) {
@@ -76,27 +69,21 @@ export function colorOverlayOf(image: string): string | undefined {
   if (stops.length < 2) {
     return undefined;
   }
-  // Strip a trailing stop position (e.g. `#000 0%`, `red 10px`) to compare colours.
-  const colours = stops.map((stop) =>
+  const colors = stops.map((stop) =>
     stop
       .trim()
       .replace(/\s+-?[\d.]+(%|px|em|rem|vw|vh|vmin|vmax)?$/i, '')
       .trim(),
   );
-  const first = colours[0];
-  return first && colours.every((colour) => colour === first) ? first : undefined;
+  const first = colors[0];
+  return first && colors.every((color) => color === first) ? first : undefined;
 }
 
-/** Build a color-overlay layer image from a single colour. Matches Webflow's
- *  canonical solid-overlay serialization (explicit 180deg + duplicated stop) so
- *  Webflow's own panel has the best chance of categorizing it as a Color layer. */
 export function colorOverlayImage(color: string): string {
   const trimmed = color.trim() || '#000000';
   return `linear-gradient(180deg, ${trimmed}, ${trimmed})`;
 }
 
-/** Split on whitespace runs that are NOT inside parentheses, brackets or
- *  quotes. `clamp(4rem, 8vw, 6rem) 2rem` is two tokens, not five. */
 export function splitTopLevelSpaces(value: string): string[] {
   const parts: string[] = [];
   let depth = 0;
@@ -139,55 +126,95 @@ export function splitTopLevelSpaces(value: string): string[] {
   return parts;
 }
 
+export function isShadowLength(token: string): boolean {
+  const text = token.trim();
+  return /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?([a-z]+|%)?$/i.test(text) || /^[+-]?(calc|min|max|clamp)\(.*\)$/is.test(text);
+}
+
 const REPEAT_KW = new Set(['repeat', 'repeat-x', 'repeat-y', 'no-repeat', 'space', 'round']);
 const ATTACH_KW = new Set(['scroll', 'fixed', 'local']);
 const BOX_KW = new Set(['border-box', 'padding-box', 'content-box']);
-const isImageToken = (token: string) => /^(url|(repeating-)?(linear|radial|conic)-gradient)\(/i.test(token) || token.toLowerCase() === 'none';
+const CLIP_ONLY_KW = new Set(['text', 'border-area']);
+const IMAGE_FUNCTION = /^(-(webkit|moz|o)-)?(url|(repeating-)?(linear|radial|conic)-gradient|gradient|image-set|image|cross-fade|element|paint)\(/i;
+const isImageToken = (token: string) => IMAGE_FUNCTION.test(token) || token.toLowerCase() === 'none';
+const isVariableToken = (token: string) => /^var\(/i.test(token);
+const isMathToken = (token: string) => /^(calc|min|max|clamp)\(/i.test(token);
 const isPositionToken = (token: string) => /^(left|right|top|bottom|center)$/i.test(token) || /^-?[\d.]+(px|%|em|rem|vw|vh|vmin|vmax|ch|fr)?$/i.test(token);
 
-/** Parse a `background` shorthand into the five longhands + the (single) color.
- *  Order-tolerant per CSS; a `pos / size` group is split on the top-level slash.
- *  Longhands only some layer sets come back ''; color only from the last layer. */
-export function splitBackgroundShorthand(bg: string): BackgroundLonghands & { color: string } {
+export function splitBackgroundShorthand(bg: string, variables: ReadonlyMap<string, string> = new Map()): BackgroundLonghands & { color: string } {
   const layerTexts = splitTopLevelCommas(bg);
-  const images: string[] = [];
-  const sizes: string[] = [];
-  const positions: string[] = [];
-  const repeats: string[] = [];
-  const attachments: string[] = [];
+  const parsed: BackgroundLayerTokens[] = [];
   let color = '';
   layerTexts.forEach((layerText, layerIndex) => {
     const isLastLayer = layerIndex === layerTexts.length - 1;
-    const layer = parseBackgroundLayer(layerText, { isLastLayer });
-    if (layer.color) {
-      color = layer.color;
-    }
-    // A layer with no image is just the trailing colour — don't emit it as a layer.
-    if (!layer.image) {
-      if (isLastLayer && !color) {
-        color = layer.positionTokens.join(' ').trim();
-      }
+    const layer = parseBackgroundLayer(layerText, { isLastLayer, variables });
+    if (!isLastLayer) {
+      parsed.push(layer.image ? layer : withStrayImage(layer));
       return;
     }
-    images.push(layer.image || 'none');
-    sizes.push(layer.sizeTokens.join(' '));
-    positions.push(layer.positionTokens.join(' '));
-    repeats.push(layer.repeat);
-    attachments.push(layer.attachment);
+    color = layer.color;
+    if (layer.image) {
+      parsed.push(layer);
+      return;
+    }
+    if (!color) {
+      color = layer.positionTokens.join(' ').trim();
+    }
+    const above = parsed[parsed.length - 1];
+    if (clipOf(layer) !== (above === undefined ? 'border-box' : clipOf(above))) {
+      parsed.push({ ...layer, image: 'none', positionTokens: [], color: '' });
+    }
   });
   const join = (list: string[], initial: string) => (list.some((item) => item.trim()) ? list.map((item) => item.trim() || initial).join(', ') : '');
   return {
-    image: images.join(', '),
-    size: join(sizes, 'auto'),
-    position: join(positions, '0% 0%'),
-    repeat: join(repeats, 'repeat'),
-    attachment: join(attachments, 'scroll'),
+    image: parsed.map((layer) => layer.image).join(', '),
+    size: join(
+      parsed.map((layer) => layer.sizeTokens.join(' ')),
+      'auto',
+    ),
+    position: join(
+      parsed.map((layer) => layer.positionTokens.join(' ')),
+      '0% 0%',
+    ),
+    repeat: join(
+      parsed.map((layer) => layer.repeat),
+      'repeat',
+    ),
+    attachment: join(
+      parsed.map((layer) => layer.attachment),
+      'scroll',
+    ),
+    origin: boxList(
+      parsed.map((layer) => layer.origin),
+      'padding-box',
+    ),
+    clip: boxList(
+      parsed.map((layer) => layer.clip),
+      'border-box',
+    ),
     color,
   };
 }
 
-/** One layer as `background` shorthand text: its image, then position / size,
- *  tiling and attachment where set. What the code view of a layer edits. */
+const clipOf = (layer: Pick<BackgroundLayerTokens, 'clip'>): string => layer.clip || 'border-box';
+
+function boxList(entries: readonly string[], initial: string): string {
+  if (!entries.some((entry) => entry.trim())) {
+    return '';
+  }
+  const filled = entries.map((entry) => entry.trim() || initial);
+  return new Set(filled).size === 1 ? (filled[0] ?? initial) : filled.join(', ');
+}
+
+function withStrayImage(layer: BackgroundLayerTokens): BackgroundLayerTokens {
+  const at = layer.positionTokens.findIndex((token) => token.includes('(') && !isMathToken(token));
+  return {
+    ...layer,
+    image: layer.positionTokens[at] ?? 'none',
+    positionTokens: layer.positionTokens.filter((_, index) => index !== at),
+  };
+}
+
 export function layerShorthand(layer: BgLayer): string {
   const parts = [layer.image.trim()];
   const position = layer.position.trim();
@@ -197,7 +224,7 @@ export function layerShorthand(layer: BgLayer): string {
   } else if (position !== '') {
     parts.push(position);
   }
-  for (const part of [layer.repeat, layer.attachment]) {
+  for (const part of [layer.repeat, layer.attachment, boxShorthand(layer)]) {
     if (part.trim() !== '') {
       parts.push(part.trim());
     }
@@ -207,13 +234,24 @@ export function layerShorthand(layer: BgLayer): string {
   return text;
 }
 
-/** The layer a shorthand text describes, or undefined when it names no image
- *  (an empty or colour-only text is not a layer). */
+function boxShorthand(layer: Pick<BgLayer, 'origin' | 'clip'>): string {
+  const origin = layer.origin.trim();
+  const clip = layer.clip.trim();
+  if (CLIP_ONLY_KW.has(clip)) {
+    return origin ? `${origin} ${clip}` : clip;
+  }
+  if (!origin && !clip) {
+    return '';
+  }
+  const pair = [origin || 'padding-box', clip || 'border-box'];
+  return pair[0] === pair[1] ? (pair[0] ?? '') : pair.join(' ');
+}
+
 export function parseLayerShorthand(text: string): BgLayer | undefined {
   if (splitTopLevelCommas(text).length !== 1) {
-    return undefined; // One layer per code block: a comma here would start a second.
+    return undefined;
   }
-  const tokens = parseBackgroundLayer(text.trim(), { isLastLayer: false });
+  const tokens = parseBackgroundLayer(text.trim(), { isLastLayer: false, variables: new Map() });
   if (!tokens.image) {
     return undefined;
   }
@@ -223,6 +261,8 @@ export function parseLayerShorthand(text: string): BgLayer | undefined {
     position: tokens.positionTokens.join(' '),
     repeat: tokens.repeat,
     attachment: tokens.attachment,
+    origin: tokens.origin,
+    clip: tokens.clip,
   };
 }
 
@@ -230,20 +270,41 @@ type BackgroundLayerTokens = {
   image: string;
   repeat: string;
   attachment: string;
+  origin: string;
+  clip: string;
   positionTokens: string[];
   sizeTokens: string[];
-  /** The leftover token that names the background colour ('' when none). */
   color: string;
 };
 
-// Sort one layer's tokens into its longhands. Only the LAST layer may carry the colour.
-function parseBackgroundLayer(layerText: string, options: { readonly isLastLayer: boolean }): BackgroundLayerTokens {
-  // Normalize `a / b` (with or without spaces around the slash) into tokens.
-  const tokens = splitTopLevelSpaces(layerText.replace(/\s*\/\s*/g, ' / '));
+type LayerContext = { readonly isLastLayer: boolean; readonly variables: ReadonlyMap<string, string> };
+
+function imageVariable(tokens: readonly string[], context: LayerContext): string | undefined {
+  if (tokens.some(isImageToken)) {
+    return undefined;
+  }
+  const variables = tokens.filter(isVariableToken);
+  if (!context.isLastLayer) {
+    return variables[0];
+  }
+  const resolved = variables.map((token) => substituteCustomProperties(token, context.variables).trim());
+  const at = resolved.findIndex((value) => IMAGE_FUNCTION.test(value));
+  if (at >= 0) {
+    return variables[at];
+  }
+  const placed = tokens.some((token) => token === '/' || REPEAT_KW.has(token.toLowerCase()) || ATTACH_KW.has(token.toLowerCase()));
+  return placed && resolved[0] === '' && tokens[0] === variables[0] ? variables[0] : undefined;
+}
+
+function parseBackgroundLayer(layerText: string, context: LayerContext): BackgroundLayerTokens {
+  const tokens = splitTopLevelSpaces(spaceTopLevelSlashes(layerText));
+  const variableImage = imageVariable(tokens, context);
   const layer: BackgroundLayerTokens = {
     image: '',
     repeat: '',
     attachment: '',
+    origin: '',
+    clip: '',
     positionTokens: [],
     sizeTokens: [],
     color: '',
@@ -253,30 +314,50 @@ function parseBackgroundLayer(layerText: string, options: { readonly isLastLayer
     const lower = token.toLowerCase();
     if (token === '/') {
       afterSlash = true;
-    } else if (isImageToken(token)) {
+    } else if (isImageToken(token) || (token === variableImage && !layer.image)) {
       layer.image = token;
     } else if (REPEAT_KW.has(lower)) {
       layer.repeat = layer.repeat ? `${layer.repeat} ${lower}` : lower;
     } else if (ATTACH_KW.has(lower)) {
       layer.attachment = lower;
     } else if (BOX_KW.has(lower)) {
-      // Origin / clip — not modeled here.
+      layer.clip = lower;
+      layer.origin ||= lower;
+    } else if (CLIP_ONLY_KW.has(lower)) {
+      layer.clip = lower;
     } else if (afterSlash) {
       layer.sizeTokens.push(token);
     } else if (isPositionToken(token)) {
       layer.positionTokens.push(token);
-    } else if (options.isLastLayer) {
-      // A leftover (non-position) token in the LAST layer is the background-color
-      // (covers named colours like `white` too, without a colour lookup table).
+    } else if (context.isLastLayer) {
       layer.color = token;
     } else {
-      layer.positionTokens.push(token); // best effort for a stray token in a non-final layer
+      layer.positionTokens.push(token);
     }
   }
   return layer;
 }
 
-/** Which kind of layer an image value is, from its function/keyword. */
+function spaceTopLevelSlashes(text: string): string {
+  let depth = 0;
+  let quote = '';
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charAt(i);
+    if (quote !== '') {
+      quote = ch === quote ? '' : quote;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    }
+    out += ch === '/' && quote === '' && depth === 0 ? ' / ' : ch;
+  }
+  return out;
+}
+
 export function layerKind(image: string): LayerKind {
   const normalized = image.trim().toLowerCase();
   if (normalized.startsWith('url(')) {
@@ -297,7 +378,6 @@ export function layerKind(image: string): LayerKind {
   return 'other';
 }
 
-/** The file name inside a `url(…)`, or undefined when the value isn't a url(). */
 export function urlFileName(image: string): string | undefined {
   const match = image.match(/url\(\s*['"]?([^'")]+?)['"]?\s*\)/i);
   if (!match) {
@@ -308,47 +388,45 @@ export function urlFileName(image: string): string | undefined {
   return file || path;
 }
 
-/** A short human label for a layer (Webflow-style). */
-export function layerLabel(image: string): string {
+export function layerLabel(image: string, translate: Translator = ENGLISH_TRANSLATE): string {
   switch (layerKind(image)) {
     case 'image':
-      return urlFileName(image) ?? 'Image';
+      return urlFileName(image) ?? translate('styleModel.background.layer.image');
     case 'color':
-      return colorOverlayOf(image) ?? 'Color overlay';
+      return colorOverlayOf(image) ?? translate('styleModel.background.layer.colorOverlay');
     case 'linear':
-      return 'Linear gradient';
+      return translate('styleModel.background.layer.linear');
     case 'radial':
-      return 'Radial gradient';
+      return translate('styleModel.background.layer.radial');
     case 'conic':
-      return 'Conic gradient';
+      return translate('styleModel.background.layer.conic');
     case 'other':
-      return image.trim() || 'Layer';
+      return image.trim() || translate('styleModel.background.layer.other');
   }
 }
 
-/** Parse the five longhands into an ordered layer list (top layer first). */
 export function parseLayers(props: BackgroundLonghands): BgLayer[] {
-  const images = props.image.trim() ? splitTopLevelCommas(props.image) : [];
-  // `none` (the initial value, or an explicit reset) means there are no layers.
-  const cleaned = images.filter((img) => img && img.toLowerCase() !== 'none');
-  if (!cleaned.length) {
-    return [];
-  }
+  const images = props.image.trim() ? splitTopLevelCommas(props.image).filter(Boolean) : [];
   const sizes = props.size.trim() ? splitTopLevelCommas(props.size) : [];
   const positions = props.position.trim() ? splitTopLevelCommas(props.position) : [];
   const repeats = props.repeat.trim() ? splitTopLevelCommas(props.repeat) : [];
   const attachments = props.attachment.trim() ? splitTopLevelCommas(props.attachment) : [];
-  return cleaned.map((image, i) => ({
+  const origins = props.origin.trim() ? splitTopLevelCommas(props.origin) : [];
+  const clips = props.clip.trim() ? splitTopLevelCommas(props.clip) : [];
+  if (images.every((image) => image.toLowerCase() === 'none') && !origins.length && !clips.length) {
+    return [];
+  }
+  return images.map((image, i) => ({
     image,
     size: sizes[i] ?? '',
     position: positions[i] ?? '',
     repeat: repeats[i] ?? '',
     attachment: attachments[i] ?? '',
+    origin: origins[i % origins.length] ?? '',
+    clip: clips[i % clips.length] ?? '',
   }));
 }
 
-// CSS initial values used to pad a longhand list when only SOME layers set it
-// (the list must stay index-aligned with background-image).
 const INITIAL = {
   size: 'auto',
   position: '0% 0%',
@@ -356,12 +434,9 @@ const INITIAL = {
   attachment: 'scroll',
 } as const;
 
-/** Serialize a layer list back to the five longhands. A longhand only every layer
- *  leaves unset comes back '' (→ clear the property); otherwise it's the full
- *  comma list, padding unset layers with the CSS initial so indexes line up. */
 export function serializeLayers(layers: BgLayer[]): BackgroundLonghands {
   if (!layers.length) {
-    return { image: '', size: '', position: '', repeat: '', attachment: '' };
+    return { image: '', size: '', position: '', repeat: '', attachment: '', origin: '', clip: '' };
   }
   const list = (key: 'size' | 'position' | 'repeat' | 'attachment'): string =>
     layers.some((layer) => layer[key].trim()) ? layers.map((layer) => layer[key].trim() || INITIAL[key]).join(', ') : '';
@@ -371,10 +446,17 @@ export function serializeLayers(layers: BgLayer[]): BackgroundLonghands {
     position: list('position'),
     repeat: list('repeat'),
     attachment: list('attachment'),
+    origin: boxList(
+      layers.map((layer) => layer.origin),
+      'padding-box',
+    ),
+    clip: boxList(
+      layers.map((layer) => layer.clip),
+      'border-box',
+    ),
   };
 }
 
-/** A blank layer of the given kind, seeded with a sensible template. */
 export function blankLayer(kind: LayerKind): BgLayer {
   const image =
     kind === 'linear'
@@ -386,5 +468,5 @@ export function blankLayer(kind: LayerKind): BgLayer {
           : kind === 'color'
             ? colorOverlayImage('rgba(0, 0, 0, 0.5)')
             : 'url()';
-  return { image, size: '', position: '', repeat: '', attachment: '' };
+  return { image, size: '', position: '', repeat: '', attachment: '', origin: '', clip: '' };
 }

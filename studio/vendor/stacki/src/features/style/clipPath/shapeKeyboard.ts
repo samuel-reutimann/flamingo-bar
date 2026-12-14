@@ -1,5 +1,3 @@
-// Moving a handle from the keyboard: arrow steps for each kind of handle,
-// with locked or unlocked radii (ClipPath.tsx).
 
 import {
   type Point,
@@ -135,8 +133,6 @@ export function lockedRadiusValue(radius: CornerRadius) {
   return Math.max(0, (radius.x + radius.y) / 2);
 }
 
-// How an arrow key bends a shape: the drag options, plus the circle's radius angle,
-// the selected polygon points, and the step.
 export type ShapeKeyboardOptions = {
   canvas?: HTMLElement | undefined;
   insetSideMode?: InsetSideMode;
@@ -147,7 +143,6 @@ export type ShapeKeyboardOptions = {
   polygonPointIndexes?: number[];
   step?: number;
 };
-// The shape after a key, and the circle radius handle's new angle when it moved.
 export type ShapeKeyboardResult = { shape: ClipShape; circleRadiusAngle?: number };
 
 export function updateShapeForKeyboard(shape: ClipShape, handle: HandleTarget, key: string, options: ShapeKeyboardOptions = {}): ShapeKeyboardResult {
@@ -174,8 +169,6 @@ export function updateShapeForKeyboard(shape: ClipShape, handle: HandleTarget, k
   return { shape };
 }
 
-// A key on a shape written in raw CSS units: the drag the key amounts to, from the
-// handle's current place.
 export function keyRawShape(
   shape: RawClipPathShape,
   editable: RawEditableClipPath,
@@ -205,7 +198,6 @@ export function keyRawShape(
   };
 }
 
-// Moves the selected polygon points (or the one with the key) by the key's step.
 export function keyPolygonPoints(shape: PolygonShape, index: number, delta: Point, options: ShapeKeyboardOptions): ShapeKeyboardResult {
   const point = shape.points[index];
   if (!point) {
@@ -220,7 +212,6 @@ export function keyPolygonPoints(shape: PolygonShape, index: number, delta: Poin
   };
 }
 
-// Moves a circle's centre, or its radius handle around and away from the centre.
 export function keyCircle(shape: CircleShape, handle: HandleTarget, delta: Point, options: ShapeKeyboardOptions): ShapeKeyboardResult {
   if (handle.kind === 'circle-center') {
     return { shape: { ...shape, cx: shape.cx + delta.x, cy: shape.cy + delta.y } };
@@ -238,8 +229,6 @@ export function keyCircle(shape: CircleShape, handle: HandleTarget, delta: Point
   };
 }
 
-// Moves an ellipse's centre, or grows a radius (scaling the other with it when
-// proportional).
 export function keyEllipse(
   shape: EllipseShape,
   handle: HandleTarget,
@@ -276,8 +265,6 @@ export function keyEllipse(
   return { shape };
 }
 
-// Moves an inset edge (alone, with its opposite, or all four), or grows a corner
-// radius.
 export function keyInset(
   shape: InsetShape,
   handle: HandleTarget,
@@ -315,8 +302,6 @@ export function keyInset(
   return { shape };
 }
 
-// Grows an inset corner radius — alone, with the opposite corner, or all four —
-// round unless the radius is unlocked.
 export function keyInsetRadius(
   shape: InsetShape,
   corner: CornerName,

@@ -1,6 +1,3 @@
-// The open page as the editor holds it: which file is open, and its state —
-// an editable model with the origin its edits are stated against, or the raw
-// source of a page the visual model cannot hold.
 import { assert } from '../../shared/core/assert';
 import type { Digest } from '../../shared/core/brand';
 import { LIMITS } from '../../shared/core/limits';
@@ -20,6 +17,7 @@ export interface OpenFile {
   readonly focusOcc?: number;
   readonly focusWhole?: boolean;
   readonly hostKey?: string | undefined;
+  readonly hostOcc?: number | undefined;
 }
 
 export interface OpenRoute {
@@ -34,21 +32,13 @@ export type CurrentPage = OpenFile | OpenRoute;
 
 interface PageStateBase {
   readonly source: string;
-  /** Where this state stands against the file on disk (plan §7). */
   readonly save: SaveState;
 }
 
 export interface EditablePageState extends PageStateBase {
   readonly editable: true;
   readonly model: EditorModel;
-  /** The text `model` is a parse of — for nodes a gesture changed or made,
-   * the parse the gesture was applied to. Its source ranges index this text,
-   * and handles are carried from it onto the next parse (src/editor/nodeHandles.ts). */
   readonly parsedFrom: string;
-  /** The page as the app's last read or reply left it: edit requests are
-   * stated against it when they are sent. Undefined only while typed code has
-   * made a page parse whose bytes on disk did not: until the code is saved,
-   * there are no bytes to state a request against. */
   readonly origin: PageOrigin | undefined;
 }
 
@@ -72,7 +62,6 @@ export function findEditorNodeById(nodes: readonly EditorNode[] | undefined, id:
   let visited = 0;
   while (pending.length > 0) {
     visited += 1;
-    // Each node is visited once, so a model past the page-tree bound has a cycle.
     if (visited > LIMITS.treeNodesMax) {
       throw new Error('Editor node lookup exceeds limit');
     }
@@ -95,7 +84,6 @@ export function findEditorParentList(model: EditorModel, id: string): { readonly
   let visited = 0;
   while (pending.length > 0) {
     visited += 1;
-    // Each node is visited once, so a model past the page-tree bound has a cycle.
     if (visited > LIMITS.treeNodesMax) {
       throw new Error('Editor parent lookup exceeds limit');
     }
@@ -116,7 +104,6 @@ export function findEditorParentList(model: EditorModel, id: string): { readonly
   return undefined;
 }
 
-/** A page as a read or a reply left it: clean, and its own origin. */
 export function toEditorPageState(input: ParsePageResult & { readonly source: string; readonly checksum: Digest }): EditorPageState {
   const save = saveStateClean(input.checksum);
   const source = input.source;
@@ -128,12 +115,6 @@ export function toEditorPageState(input: ParsePageResult & { readonly source: st
   return { editable: true, model, source, parsedFrom: source, save, origin };
 }
 
-/** A fresh parse with the session's handles, carried from the page state it
- * replaces by the byte diff (src/editor/nodeHandles.ts): a reload, typed code's
- * parse, a code save's reply. Replies to the app's own gestures are carried
- * from the origin by the saver, with the gesture's own prediction — never
- * from the view, which also holds newer gestures' nodes. Unchanged when
- * either side is not editable. */
 export function carriedParse<Parsed extends ParsePageResult & { readonly source: string }>(
   local: EditorPageState | undefined,
   parsed: Parsed & { readonly checksum?: Digest },
@@ -149,14 +130,6 @@ export function carriedParse<Parsed extends ParsePageResult & { readonly source:
   return { ...parsed, model };
 }
 
-/**
- * The page the canvas shows while a component is open: the bottom of the edit
- * stack. Opening a component makes it the current page, so the current page
- * is the component itself, never where it is rendered; the Style panel needs
- * the page, whose selectors written `:global(…)` reach the component's
- * markup. Undefined when the open file is not a
- * component, or the stack does not start at a page.
- */
 export function canvasPageOf(stack: readonly OpenFile[]): string | undefined {
   const open = stack.at(-1);
   const bottom = stack[0];

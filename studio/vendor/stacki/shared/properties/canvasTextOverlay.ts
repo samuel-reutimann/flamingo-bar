@@ -2,9 +2,22 @@ import { list, pathText, record } from '../core/boundary';
 import { assert } from '../core/assert';
 import { CANVAS_TEXT_LIMIT } from './canvasText';
 
-// The host receives editing state only; the browser owns the text and caret.
 export type CanvasTextOverlayEvent =
-  { readonly type: 'avb:text-active'; readonly session: string; readonly key: string } | { readonly type: 'avb:text-inactive'; readonly session: string };
+  | {
+      readonly type: 'avb:text-active';
+      readonly session: string;
+      readonly key: string;
+      readonly rect?: CanvasTextBox;
+      readonly blocks?: true;
+    }
+  | { readonly type: 'avb:text-inactive'; readonly session: string };
+
+export interface CanvasTextBox {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
 
 export function parseCanvasTextOverlay(input: unknown): CanvasTextOverlayEvent | undefined {
   const data = record(input);
@@ -13,6 +26,8 @@ export function parseCanvasTextOverlay(input: unknown): CanvasTextOverlayEvent |
       type: 'avb:text-active',
       session: pathText(data['session']),
       key: pathText(data['key']),
+      ...(data['rect'] === undefined ? {} : { rect: parseBox(data['rect']) }),
+      ...(data['blocks'] === true ? { blocks: true as const } : {}),
     };
   }
   if (data['type'] === 'avb:text-inactive') {
@@ -21,21 +36,29 @@ export function parseCanvasTextOverlay(input: unknown): CanvasTextOverlayEvent |
   return undefined;
 }
 
-// The selected node's page path. Text a page hands to a component instance
-// (its slot content, its props) is marked as editable only while that
-// instance is the selection — not while something inside it is.
 export interface CanvasTextFocus {
   readonly type: 'avb:text-focus';
   readonly paths: readonly string[];
+  readonly occurrence?: number;
 }
 
-// A selection is never deeper than this; a longer list is not a selection.
-export const CANVAS_FOCUS_PATHS_MAX = 256;
+function isCopyIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
 
-export function canvasTextFocus(paths: readonly string[]): CanvasTextFocus {
-  assert(paths.length <= CANVAS_FOCUS_PATHS_MAX, 'Canvas text focus stays within its bound');
+export function textFocusCopy(selectedOccurrence: number | undefined): number {
+  const copy = selectedOccurrence ?? 0;
+  assert(isCopyIndex(copy), 'Canvas text focus names a whole copy from the first');
+  return copy;
+}
+
+export function canvasTextFocus(paths: readonly string[], occurrence?: number): CanvasTextFocus {
   assert(!paths.includes(''), 'Canvas text focus names real paths');
-  return { type: 'avb:text-focus', paths };
+  if (occurrence === undefined) {
+    return { type: 'avb:text-focus', paths };
+  }
+  assert(isCopyIndex(occurrence), 'Canvas text focus names a whole copy from the first');
+  return { type: 'avb:text-focus', paths, occurrence };
 }
 
 export function parseCanvasTextFocus(input: unknown): CanvasTextFocus | undefined {
@@ -44,10 +67,15 @@ export function parseCanvasTextFocus(input: unknown): CanvasTextFocus | undefine
     return undefined;
   }
   const paths = list(pathText)(data['paths']);
-  if (paths.length > CANVAS_FOCUS_PATHS_MAX) {
-    throw new Error('Canvas text focus exceeds limit');
+  const focus = { type: 'avb:text-focus', paths: paths.filter((path) => path !== '') } as const;
+  const occurrence = data['occurrence'];
+  if (occurrence === undefined) {
+    return focus;
   }
-  return { type: 'avb:text-focus', paths: paths.filter((path) => path !== '') };
+  if (!isCopyIndex(occurrence)) {
+    throw new Error('Canvas text focus names no copy');
+  }
+  return { ...focus, occurrence };
 }
 
 export function parseCanvasTextClose(input: unknown) {
@@ -61,10 +89,6 @@ export function parseCanvasTextClose(input: unknown) {
   return { session: pathText(data['session']), action: data['action'] } as const;
 }
 
-// The words selected in an open canvas text editor, so the host can offer the
-// same formatting as the Settings Content field. Offsets index the editor's
-// text value; the box is in the frame's viewport pixels. No range means
-// nothing is selected (a bare caret, or the selection left the text).
 export interface CanvasTextSelectionRange {
   readonly start: number;
   readonly end: number;
@@ -82,8 +106,6 @@ export interface CanvasTextSelection {
   readonly range: CanvasTextSelectionRange | undefined;
 }
 
-// A frame is at most this many pixels in any direction; anything past it is
-// not a box on the page.
 const SELECTION_PIXELS_MAX = 1_000_000;
 
 export function parseCanvasTextSelection(input: unknown): CanvasTextSelection | undefined {
@@ -117,6 +139,11 @@ function parseSelectionRange(input: unknown): CanvasTextSelectionRange {
       h: selectionSize(rect['h']),
     },
   };
+}
+
+function parseBox(input: unknown): CanvasTextBox {
+  const data = record(input);
+  return { x: selectionPixels(data['x']), y: selectionPixels(data['y']), w: selectionSize(data['w']), h: selectionSize(data['h']) };
 }
 
 function selectionOffset(input: unknown): number {

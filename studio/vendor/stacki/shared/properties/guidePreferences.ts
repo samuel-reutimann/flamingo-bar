@@ -1,5 +1,4 @@
 import { assert } from '../core/assert';
-// Disk guide validation is independent of browser CSS.supports and geometry.
 import { boolean, record, text } from '../core/boundary';
 import { GUIDE_LIMITS } from './guideLimits';
 

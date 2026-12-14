@@ -1,9 +1,9 @@
 import { useProjectGuideSettings } from './guidePersistence';
-// The guide reads shared project metadata; local storage is only a one-time migration source.
 
 import { useEffect, useRef } from 'react';
 import { assert } from '../../../shared/core/assert';
 import { BOUNDARY_LIMITS } from '../../../shared/core/boundary';
+import { CANVAS_DIRECTORY } from '../../../shared/properties/defaultsCanvas';
 import {
   GUIDE_DEFAULTS,
   GUIDE_COLUMN_COUNT_DEFAULT,
@@ -23,43 +23,63 @@ import {
 import type { GuideMenuProps } from './GuideMenu';
 
 const GUIDE_STORAGE_PREFIX = 'stacki.columnGuide:';
-// A stored record is a handful of short fields; anything longer is not one.
 const GUIDE_STORED_CHARS_MAX = 2_048;
-// Earlier records saved the old default 12 as a literal even when never edited.
-// Mark new saves so an explicitly entered 12 remains an override after reopening.
 const GUIDE_COLUMN_DEFAULTS_VERSION = 1;
+
+export type GuideSubject = 'page' | 'component';
+
+export function desktopGuideSubject(editor: {
+  readonly openFile: { readonly kind: string; readonly path?: string | undefined } | undefined;
+  readonly componentCanvas: 'idle' | 'opening' | 'open' | undefined;
+  readonly defaultsCanvas: 'idle' | 'shown';
+}): GuideSubject {
+  if (editor.componentCanvas !== undefined && editor.componentCanvas !== 'idle') {
+    return 'component';
+  }
+  if (editor.defaultsCanvas === 'shown') {
+    return 'component';
+  }
+  if (editor.openFile?.kind === 'component') {
+    return 'component';
+  }
+  const path = editor.openFile?.path?.replaceAll('\\', '/');
+  return path?.includes('/' + CANVAS_DIRECTORY) === true ? 'component' : 'page';
+}
+
+export function studioGuideSubject(file: string): GuideSubject {
+  if (!file.endsWith('.astro')) {
+    return 'page';
+  }
+  return file.startsWith('src/pages/') ? 'page' : 'component';
+}
 
 export type GuideUpdate = (update: (settings: GuideSettings) => GuideSettings) => void;
 
-/** How a host reaches its preview frame: the desktop canvas and Studio each link their own way. */
 export interface GuideFrameLink {
   readonly post: (message: unknown) => void;
-  /** Calls the listener each time a frame loads; returns the unsubscribe. */
   readonly subscribeLoad: (listener: () => void) => () => void;
 }
 
-/** What the canvas draws: present while the guide is on and the frame has measured. */
 export interface ShownGuide {
   readonly guide: ResolvedGuide;
   readonly settings: GuideSettings;
 }
 
-/**
- * The column guide of one canvas, as the desktop preview and Studio both use
- * it: the settings saved under `projectKey`, the variables the frame is told
- * to measure, and what the toolbar's menu and the overlay are drawn from.
- */
 export function useColumnGuide(options: {
   readonly projectKey: string | undefined;
   readonly metrics: GuideMetrics | undefined;
   readonly available: boolean;
   readonly frame: GuideFrameLink;
-}): { readonly menu: GuideMenuProps; readonly shown: ShownGuide | undefined } {
+  readonly subject: GuideSubject;
+}): { readonly menu: GuideMenuProps | undefined; readonly shown: ShownGuide | undefined } {
   const { settings, update, persistence } = useProjectGuideSettings(options.projectKey);
-  useGuideShortcut(update);
+  useGuideShortcut(update, options.subject);
   useGuideVariables(guideVariableNames(settings), options.frame);
   const metrics = options.metrics;
   const guide = metrics === undefined ? undefined : resolveGuide(metrics, settings);
+  if (options.subject === 'component') {
+    return { menu: undefined, shown: undefined };
+  }
   const menu = { settings, update, metrics, guide, persistence, available: options.available };
   if (guide === undefined) {
     return { menu, shown: undefined };
@@ -67,17 +87,12 @@ export function useColumnGuide(options: {
   return { menu, shown: settings.visible ? { guide, settings } : undefined };
 }
 
-/** The settings for the open project, and the one way to change them. */
 export function useGuideSettings(projectKey: string | undefined): readonly [GuideSettings, GuideUpdate] {
   const { settings, update } = useProjectGuideSettings(projectKey);
-  useGuideShortcut(update);
+  useGuideShortcut(update, 'page');
   return [settings, update] as const;
 }
 
-// The frame measures the menu's variables once told their names: whenever they
-// change, and on every load, since a new page starts from none. The names are
-// compared as one key, and the link is read through a ref, so a host whose
-// functions change on every render sends nothing extra.
 function useGuideVariables(names: readonly string[], frame: GuideFrameLink): void {
   const key = names.join('\n');
   const link = useRef(frame);
@@ -91,7 +106,6 @@ function useGuideVariables(names: readonly string[], frame: GuideFrameLink): voi
   }, [key]);
 }
 
-/** A stored record as settings; every field it lacks or garbles is the default. */
 export function parseGuideSettings(input: unknown): GuideSettings {
   if (typeof input !== 'object' || input === null) {
     return GUIDE_DEFAULTS;
@@ -111,7 +125,6 @@ export function parseGuideSettings(input: unknown): GuideSettings {
   };
 }
 
-/** A colour the guide can paint: a literal CSS colour, within the length bound. */
 export function parseGuideColor(input: unknown): string | undefined {
   if (typeof input !== 'string') {
     return undefined;
@@ -123,18 +136,17 @@ export function parseGuideColor(input: unknown): string | undefined {
   if (value.length > GUIDE_LIMITS.colorCharsMax) {
     return undefined;
   }
-  // A variable means nothing in the app's document, where the guide is drawn.
   if (value.includes('var(')) {
     return undefined;
   }
   return CSS.supports('color', value) ? value : undefined;
 }
 
-// ⇧G shows or hides the guide, outside fields. The canvas replays it as the
-// key "G" with no modifier flags (electron/preload/frameDesign.ts), so the
-// capital letter is what says Shift.
-function useGuideShortcut(update: GuideUpdate): void {
+function useGuideShortcut(update: GuideUpdate, subject: GuideSubject): void {
   useEffect(() => {
+    if (subject === 'component') {
+      return undefined;
+    }
     const onKey = (event: KeyboardEvent): void => {
       if (event.metaKey || event.ctrlKey || event.altKey) {
         return;
@@ -153,7 +165,7 @@ function useGuideShortcut(update: GuideUpdate): void {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [update]);
+  }, [update, subject]);
 }
 
 function storageKey(projectKey: string): string {
@@ -162,7 +174,6 @@ function storageKey(projectKey: string): string {
   return GUIDE_STORAGE_PREFIX + projectKey;
 }
 
-// Missing or unreadable records cannot justify creating a project settings file on open.
 export function loadLegacyGuideSettings(projectKey: string | undefined): GuideSettings | undefined {
   if (projectKey === undefined) {
     return undefined;
@@ -188,7 +199,6 @@ export function loadLegacyGuideSettings(projectKey: string | undefined): GuideSe
     }
     return parseGuideSettings(stored);
   } catch {
-    // The controller uses in-memory defaults without migrating inaccessible storage.
     return undefined;
   }
 }
@@ -205,8 +215,6 @@ function storedColumns(value: ReadonlyMap<string, unknown>): GuideColumnSetting 
   return columns;
 }
 
-// Old versions stored a preset number or "project" with a separate variable.
-// Keep deliberate choices while migrating the old automatic default.
 function columnsOr(input: unknown, legacyVariable: unknown): GuideColumnSetting {
   if (isGuideColumnPick(input)) {
     return { kind: 'count', count: input };
@@ -246,9 +254,6 @@ function opacityOr(input: unknown): number {
   return GUIDE_DEFAULTS.opacity;
 }
 
-// A menu value is stored as the record it is, and read back through the
-// parsers a typed one goes through, so both answer to the same bounds. Absent
-// or unreadable, it is unset: the default applies.
 function sizeOr(input: unknown): GuideSize | undefined {
   if (typeof input !== 'object' || input === null) {
     return undefined;

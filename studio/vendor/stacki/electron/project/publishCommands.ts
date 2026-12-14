@@ -1,23 +1,57 @@
+import { PLATFORM_LIMITS } from '../../shared/core/limits';
 import { spawn } from 'node:child_process';
 import { PUBLISH_LIMITS } from '../../shared/properties/publishConfig';
 import type { PublishConfig } from '../../shared/properties/publishConfig';
 import { hostingCommand, scriptCommand } from '../../shared/properties/publishCommands';
-import type { PublishCommand } from '../../shared/properties/publishCommands';
-import { resolvePublishExecutable } from './publishExecutable';
-import { withWorkerAccount } from './publishWorkerConfig';
+import { resolvePublishExecutable, type ExecutableCommand } from './publishExecutable';
+import { checkWorkerReady, withWorkerAccount } from './publishWorkerConfig';
+import { described, type Described } from '../../shared/properties/i18n/messageRef';
+import { ok, type Result } from '../../shared/core/result';
+import { netlifyEnvironment, publishEnvironment } from './publishEnvironment';
+import { checkDeployScript } from './publishCustom';
+import { deployNetlify, netlifyBuildPlan } from './publishNetlifyDeploy';
+import { DescribedError } from '../../shared/properties/describedError';
 
-export async function runPublishScripts(root: string, scripts: readonly string[], environment: Readonly<Record<string, string>> = {}): Promise<void> {
-  if (scripts.length > PUBLISH_LIMITS.hooksMax) {
-    throw new Error('Publish hook exceeds eight scripts.');
-  }
+export { publishEnvironment };
+
+export async function runPublishScripts(
+  root: string,
+  scripts: readonly string[],
+  environment: Readonly<Record<string, string>> = {},
+  withheld: readonly string[] = [],
+): Promise<void> {
   for (const script of scripts) {
-    await runPublishCommand(root, { ...scriptCommand(script), environment });
+    await runPublishCommand(root, { ...scriptCommand(script), environment, withheld });
   }
 }
 
-export async function deployHosting(root: string, config: PublishConfig): Promise<void> {
+export async function checkHostingReady(root: string, config: PublishConfig): Promise<Result<void, Described>> {
+  if (config.customHosting?.deploy === 'script') {
+    const script = await checkDeployScript(root, config.customHosting.script);
+    return script.ok ? ok(undefined) : script;
+  }
+  if (config.hosting.provider === 'cloudflare-workers') {
+    const ready = await checkWorkerReady(root);
+    return ready.ok ? ok(undefined) : ready;
+  }
+  if (config.hosting.provider === 'netlify') {
+    const plan = await netlifyBuildPlan(root);
+    return plan.ok ? ok(undefined) : plan;
+  }
+  return ok(undefined);
+}
+
+export async function deployHosting(root: string, config: PublishConfig, environment: Readonly<Record<string, string>> = {}): Promise<void> {
+  if (config.customHosting?.deploy === 'script') {
+    await runPublishScripts(root, [config.customHosting.script], environment);
+    return;
+  }
   if (config.hosting.provider === 'none') {
-    throw new Error('Choose a hosting provider in Publish settings.');
+    throw new DescribedError(described('error.publish.chooseHosting'));
+  }
+  if (config.hosting.provider === 'netlify') {
+    await deployNetlify(root, config.hosting, (command) => runPublishCommandOutput(root, command));
+    return;
   }
   const command = hostingCommand(config.hosting);
   if (config.hosting.provider === 'cloudflare-workers') {
@@ -32,11 +66,22 @@ export async function deployHosting(root: string, config: PublishConfig): Promis
   }
 }
 
-/** Run installed tools only: publishing must never implicitly download executable packages. */
-export async function runPublishCommand(root: string, command: PublishCommand): Promise<void> {
+export async function runPublishCommand(root: string, command: ExecutableCommand): Promise<void> {
+  await runPublishProcess(root, command, 'discard');
+}
+
+export async function runPublishCommandOutput(root: string, command: ExecutableCommand): Promise<string> {
+  return runPublishProcess(root, command, 'keep');
+}
+
+async function runPublishProcess(root: string, command: ExecutableCommand, output: 'keep' | 'discard'): Promise<string> {
   const resolved = resolvePublishExecutable(root, command);
+  const inherited = command.executable === 'netlify' ? netlifyEnvironment() : publishEnvironment();
+  for (const name of command.withheld ?? []) {
+    delete inherited[name];
+  }
   const environment = {
-    ...publishEnvironment(),
+    ...inherited,
     ...command.environment,
     CI: 'true',
     NO_COLOR: '1',
@@ -55,54 +100,39 @@ export async function runPublishCommand(root: string, command: PublishCommand): 
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    // Logs may contain credentials from third-party hooks. Keep them out of IPC and UI errors.
-    let outputBytes = 0;
-    let failure = '';
-    const stop = (message: string) => {
-      failure = message;
+    let keptBytes = 0;
+    const printed: Buffer[] = [];
+    let failure: Described | undefined;
+    const stop = (problem: Described) => {
+      failure = problem;
       stopPublishProcess(child.pid);
       child.kill('SIGKILL');
     };
-    const collect = (chunk: Buffer) => {
-      outputBytes += chunk.length;
-      if (outputBytes > PUBLISH_LIMITS.outputBytesMax) {
-        stop('Command exceeded the 1 MiB output limit.');
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (output === 'keep' && failure === undefined) {
+        keptBytes += chunk.length;
+        if (keptBytes > PLATFORM_LIMITS.stringUnitsMax) {
+          stop(described('publish.command.outputLimit'));
+        } else {
+          printed.push(chunk);
+        }
       }
-    };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    const timer = setTimeout(() => stop('Command exceeded the ten-minute time limit.'), PUBLISH_LIMITS.commandTimeoutMs);
+    });
+    child.stderr.resume();
+    const timer = setTimeout(() => stop(described('publish.command.timeLimit')), PUBLISH_LIMITS.commandTimeoutMs);
     child.once('error', () => {
       clearTimeout(timer);
-      reject(new Error(`Could not start ${command.executable}. Install and authenticate it first.`));
+      reject(new DescribedError(described('publish.command.startFailed', { executable: command.executable })));
     });
     child.once('close', (code) => {
       clearTimeout(timer);
-      if (code === 0 && !failure) {
-        resolve();
+      if (code === 0 && failure === undefined) {
+        resolve(Buffer.concat(printed).toString('utf8'));
       } else {
-        reject(new Error(failure || `${command.executable} failed (exit ${code}). Check its setup.`));
+        reject(new DescribedError(failure ?? described('publish.command.exitFailed', { executable: command.executable, code: String(code) })));
       }
     });
   });
-}
-
-export function publishEnvironment(): NodeJS.ProcessEnv {
-  const environment = { ...process.env };
-  // Site automation may use deployment credentials, but never Studio's private control channel.
-  for (const name of [
-    'STUDIO_CONTAINER_TOKEN',
-    'STUDIO_BACKEND_URL',
-    'GITHUB_PRIVATE_KEY',
-    'GITHUB_APP_ID',
-    'GITHUB_INSTALLATION_ID',
-    'GH_TOKEN',
-    'GITHUB_TOKEN',
-    'AI_API_KEY',
-  ]) {
-    delete environment[name];
-  }
-  return environment;
 }
 
 export function stopPublishProcess(pid: number | undefined): void {
@@ -117,6 +147,5 @@ export function stopPublishProcess(pid: number | undefined): void {
       process.kill(-pid, 'SIGKILL');
     }
   } catch {
-    // The command may have exited between its timeout and process-group cleanup.
   }
 }

@@ -1,3 +1,4 @@
+import { PLATFORM_LIMITS } from '../../shared/core/limits';
 import { randomUUID } from 'node:crypto';
 import { readFile, realpath, stat, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -5,34 +6,126 @@ import { parse as parseTOML } from 'smol-toml';
 import { parseConfigFileTextToJson } from 'typescript';
 import { record, text } from '../../shared/core/boundary';
 import { assert } from '../../shared/core/assert';
+import { err, ok, type Result } from '../../shared/core/result';
+import { described, type Described } from '../../shared/properties/i18n/messageRef';
+import { DescribedError } from '../../shared/properties/describedError';
+import { WORKER_SETUP_NEEDED_KEY } from '../../shared/properties/publishWorkerSetup';
+import { publishToolInstalled } from './publishExecutable';
 
-const CONFIG_BYTES_MAX = 65_536;
+const CONFIG_BYTES_MAX = PLATFORM_LIMITS.stringUnitsMax;
 
-/** A sibling config preserves asset paths while overriding Wrangler's account precedence. */
+export const WORKER_CONFIG_NAMES = ['wrangler.json', 'wrangler.jsonc', 'wrangler.toml'] as const;
+
+export interface WorkerReadinessSeams {
+  readonly toolInstalled: (root: string) => boolean;
+}
+
+export const WORKER_READINESS_SEAMS: WorkerReadinessSeams = { toolInstalled: (root) => publishToolInstalled(root, 'wrangler') };
+
+export interface WorkerConfig {
+  readonly filename: string;
+  readonly value: Readonly<Record<string, unknown>>;
+}
+
+export async function checkWorkerReady(root: string, seams: WorkerReadinessSeams = WORKER_READINESS_SEAMS): Promise<Result<WorkerConfig, Described>> {
+  const config = await readWorkerConfig(root);
+  if (!config.ok) {
+    return config;
+  }
+  if (seams.toolInstalled(root)) {
+    return config;
+  }
+  return err(described(WORKER_SETUP_NEEDED_KEY));
+}
+
+export async function readWorkerConfig(root: string): Promise<Result<WorkerConfig, Described>> {
+  let filename: string | undefined;
+  let source: string | undefined;
+  try {
+    filename = await workerConfigPath(root);
+    source = filename === undefined ? undefined : await workerConfigSource(root, filename);
+  } catch (failure: unknown) {
+    if (failure instanceof DescribedError) {
+      return err(failure.problem);
+    }
+    throw failure;
+  }
+  if (filename === undefined || source === undefined) {
+    return err(described(WORKER_SETUP_NEEDED_KEY));
+  }
+  let value: Record<string, unknown>;
+  try {
+    value = workerConfigParse(filename, source);
+  } catch (failure: unknown) {
+    if (failure instanceof DescribedError) {
+      return err(failure.problem);
+    }
+    throw failure;
+  }
+  if (workerDeployTarget(value)) {
+    return ok({ filename, value });
+  }
+  return err(described(WORKER_SETUP_NEEDED_KEY));
+}
+
+export async function readAuthoredWorkerConfig(root: string): Promise<WorkerConfig | undefined> {
+  for (const name of WORKER_CONFIG_NAMES) {
+    const filename = path.join(root, name);
+    const source = await workerConfigSource(root, filename);
+    if (source !== undefined) {
+      return { filename, value: workerConfigParse(filename, source) };
+    }
+  }
+  return undefined;
+}
+
+export function workerDeployTarget(value: Readonly<Record<string, unknown>>): boolean {
+  const main = value['main'];
+  if (typeof main === 'string') {
+    if (main.length > 0) {
+      return true;
+    }
+  }
+  const assets = value['assets'];
+  if (typeof assets === 'object' && assets !== null) {
+    const directory = record(assets)['directory'];
+    if (typeof directory === 'string') {
+      return directory.length > 0;
+    }
+  }
+  return false;
+}
+
 export async function withWorkerAccount(root: string, accountId: string, deploy: (configuration: string) => Promise<void>): Promise<void> {
   assert(accountId.length > 0, 'Worker deployment has a selected account');
   assert(accountId.length <= 100, 'Worker account identifier stays bounded');
-  const filename = await workerConfigPath(root);
-  const source = await workerConfigSource(root, filename);
-  if (source === undefined) {
-    throw new Error('Configure this project for Cloudflare Workers before publishing.');
+  const config = await readWorkerConfig(root);
+  if (!config.ok) {
+    throw new DescribedError(config.error);
   }
-  const value = workerConfigParse(filename, source);
+  const { filename, value } = config.value;
+  await withTemporaryWorkerConfig(filename, { ...value, account_id: accountId }, deploy);
+}
+
+export async function withTemporaryWorkerConfig<T>(
+  filename: string,
+  value: Readonly<Record<string, unknown>>,
+  deploy: (configuration: string) => Promise<T>,
+): Promise<T> {
   const temporary = path.join(path.dirname(filename), `.stacki-worker-${randomUUID()}.json`);
-  // Never rewrite the authored or generated config; deploy's temporary sibling is always removed.
-  await writeFile(temporary, JSON.stringify({ ...value, account_id: accountId }), {
+  await writeFile(temporary, JSON.stringify(value), {
     encoding: 'utf8',
     flag: 'wx',
     mode: 0o600,
   });
   try {
-    await deploy(temporary);
+    return await deploy(temporary);
   } finally {
     await rm(temporary, { force: true });
   }
 }
 
-async function workerConfigPath(root: string): Promise<string> {
+async function workerConfigPath(root: string): Promise<string | undefined> {
   const redirect = path.join(root, '.wrangler/deploy/config.json');
   const source = await workerConfigSource(root, redirect);
   if (source !== undefined) {
@@ -43,13 +136,13 @@ async function workerConfigPath(root: string): Promise<string> {
     }
     return path.resolve(path.dirname(redirect), relative);
   }
-  for (const name of ['wrangler.json', 'wrangler.jsonc', 'wrangler.toml']) {
+  for (const name of WORKER_CONFIG_NAMES) {
     const filename = path.join(root, name);
     if ((await workerConfigSource(root, filename)) !== undefined) {
       return filename;
     }
   }
-  throw new Error('Configure this project for Cloudflare Workers before publishing.');
+  return undefined;
 }
 
 async function workerConfigSource(root: string, filename: string): Promise<string | undefined> {
@@ -64,15 +157,15 @@ async function workerConfigSource(root: string, filename: string): Promise<strin
   }
   const relative = path.relative(await realpath(root), canonical);
   if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')) {
-    throw new Error('Wrangler configuration must stay inside the publish snapshot.');
+    throw new DescribedError(described('publish.worker.error.configOutside'));
   }
   const metadata = await stat(canonical);
   if (metadata.size > CONFIG_BYTES_MAX) {
-    throw new Error('Wrangler configuration exceeds 64 KiB.');
+    throw new DescribedError(described('publish.worker.error.configTooLarge'));
   }
   const source = await readFile(canonical, 'utf8');
   if (Buffer.byteLength(source, 'utf8') > CONFIG_BYTES_MAX) {
-    throw new Error('Wrangler configuration exceeds 64 KiB.');
+    throw new DescribedError(described('publish.worker.error.configTooLarge'));
   }
   return source;
 }
@@ -81,10 +174,9 @@ export function workerConfigParse(filename: string, source: string): Record<stri
   if (filename.endsWith('.toml')) {
     return record(parseTOML(source));
   }
-  // TypeScript diagnostics require slash-normalized paths, including on Windows.
   const parsed = parseConfigFileTextToJson(filename.replaceAll('\\', '/'), source);
   if (parsed.error) {
-    throw new Error('Cannot read Wrangler configuration.');
+    throw new DescribedError(described('publish.worker.error.configUnreadable'));
   }
   return record(parsed.config);
 }

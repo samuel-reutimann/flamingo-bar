@@ -1,7 +1,7 @@
-// Shared ordering uses page-relative paths, with a trailing slash identifying folders.
 import { record } from '../core/boundary';
+import { LIMITS, PLATFORM_LIMITS } from '../core/limits';
 
-export const PAGE_ORDER_LIMITS = { entriesMax: 20_000, pathCharsMax: 1024 } as const;
+export const PAGE_ORDER_LIMITS = { entriesMax: PLATFORM_LIMITS.arrayLengthMax, pathCharsMax: LIMITS.ipcPathCharsMax } as const;
 export interface PageOrder {
   readonly version: 1;
   readonly entries: readonly string[];
@@ -68,7 +68,6 @@ export function reorderPageEntries(
   }
   const next = siblings.filter((key) => key !== source);
   next.splice(next.indexOf(target) + (position === 'after' ? 1 : 0), 0, source);
-  // Keep other folders' ordering, and remove stale siblings when that folder is reordered.
   return parsePageOrder({
     version: 1,
     entries: [...order.entries.filter((key) => pageOrderParent(key) !== parent), ...next],

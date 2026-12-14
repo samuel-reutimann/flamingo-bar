@@ -1,6 +1,3 @@
-// Reading clip-path from the designer's styles: style handles, an element's
-// classes, lookup candidates, and the declaration at a breakpoint with where
-// it came from (ClipPath.tsx).
 
 import type { ApiNullable, ElementAttributeHandle, StyleHandle, StyleTargetOptions, WebflowStyleLookup } from './webflowDesigner';
 import { type StyleLookupDiagnostic, type PastedShapeSvgCache } from './clipPathTypes';
@@ -13,6 +10,7 @@ import {
   CLIP_PATH_DEBUG,
 } from './clipPathConstants';
 import { formatClipPath } from './clipPathFormat';
+import { elementSelectionKey } from '../model/webflowElement';
 import { isNoneClipPathValue } from './svgContours';
 
 export async function writePastedShapeMetadata(style: StyleHandle, cache: PastedShapeSvgCache | undefined, options?: StyleTargetOptions) {
@@ -20,7 +18,6 @@ export async function writePastedShapeMetadata(style: StyleHandle, cache: Pasted
     try {
       await style.setProperty?.(property, nextValue, options);
     } catch {
-      // Some Webflow style handles may reject custom properties.
     }
   };
 
@@ -28,7 +25,6 @@ export async function writePastedShapeMetadata(style: StyleHandle, cache: Pasted
     try {
       await style.removeProperty?.(property, options);
     } catch {
-      // Metadata is only an enhancement for restoring the fit toggle.
     }
   };
 
@@ -69,8 +65,6 @@ export async function writeClipPathToStyle(
   await writePastedShapeMetadata(style, options.shapeSvgCache || undefined, styleOptions);
 }
 
-// The styles an element reports, as the Designer API delivers them: the list, or
-// null, holding handles or nulls.
 export type StyleHandleList = ApiNullable<Array<ApiNullable<StyleHandle>>>;
 
 export function isStyleHandle(style: ApiNullable<StyleHandle> | undefined): style is StyleHandle {
@@ -156,13 +150,13 @@ export function selectedElementKey(element: unknown) {
     return undefined;
   }
   if (typeof id === 'string') {
-    return id;
+    return elementSelectionKey(id);
   }
 
   try {
-    return JSON.stringify(id);
+    return elementSelectionKey(JSON.stringify(id));
   } catch {
-    return String(id);
+    return elementSelectionKey(String(id));
   }
 }
 
@@ -279,21 +273,25 @@ export function getStandaloneStyleLookupCandidates(classNames: string[]) {
   return [...new Set(classNames)];
 }
 
-// How far up a style's parent chain the editor reads. A Webflow combo class nests
-// one level per class in the combo, so 20 is far past any real selector; a chain
-// longer than that is treated as unreadable rather than followed.
-export const CLIP_PATH_LIMITS = { styleDepthMax: 20 } as const;
-
-export async function getStyleNamePath(style: StyleHandle, depth = 0): Promise<string[]> {
-  if (depth > CLIP_PATH_LIMITS.styleDepthMax) {
-    return [];
+export async function getStyleNamePath(style: StyleHandle): Promise<string[]> {
+  const path: string[] = [];
+  const seen = new Set<string>();
+  let current: StyleHandle | undefined = style;
+  while (current !== undefined) {
+    const handle: StyleHandle = current;
+    const parent = await readOptionalWithTimeout(() => handle.getParent?.(), STYLE_PATH_LOOKUP_TIMEOUT_MS);
+    const name: unknown = await readOptionalWithTimeout(() => handle.getName?.(), STYLE_PATH_LOOKUP_TIMEOUT_MS);
+    const named = typeof name === 'string' && name.trim() ? name : '';
+    if (seen.has(named)) {
+      break;
+    }
+    seen.add(named);
+    if (named !== '') {
+      path.push(named);
+    }
+    current = isStyleHandle(parent) ? parent : undefined;
   }
-
-  const parent = await readOptionalWithTimeout(() => style.getParent?.(), STYLE_PATH_LOOKUP_TIMEOUT_MS);
-  const parentPath = isStyleHandle(parent) ? await getStyleNamePath(parent, depth + 1) : [];
-  const name = await readOptionalWithTimeout(() => style.getName?.(), STYLE_PATH_LOOKUP_TIMEOUT_MS);
-
-  return typeof name === 'string' && name.trim() ? [...parentPath, name] : parentPath;
+  return path.reverse();
 }
 
 export async function lookupStyleByNameCandidate(webflowApi: WebflowStyleLookup, candidate: string | string[]) {

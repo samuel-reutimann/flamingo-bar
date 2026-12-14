@@ -1,7 +1,6 @@
-// The formatting buttons over a text selection, shared by the Settings Content
-// field and the canvas, so both offer the same presses in the same order.
-import React from 'react';
+import React, { useState } from 'react';
 import { ElementLinkIcon } from '../../ui/Icons';
+import { InlineCodeIcon, SubscriptIcon, SuperscriptIcon } from '../../ui/richTextIcons';
 import type { FormatState, RichCommand, RichWrapTag } from './richFormat';
 
 interface RichFormatButtonsProps {
@@ -11,37 +10,62 @@ interface RichFormatButtonsProps {
   readonly onLink: () => void;
 }
 
+const RICH_ICON_SIZE = 14;
+
+export interface RichGlide {
+  readonly x: number;
+  readonly width: number;
+  readonly shown: boolean;
+  readonly slide: boolean;
+}
+
+const GLIDE_HIDDEN: RichGlide = { x: 0, width: 0, shown: false, slide: false };
+
+export function richGlideTo(previous: RichGlide, button: { readonly offsetLeft: number; readonly offsetWidth: number }): RichGlide {
+  const width = button.offsetWidth;
+  if (width > 0) {
+    return { x: button.offsetLeft, width, shown: true, slide: previous.shown };
+  }
+  return previous;
+}
+
 export function RichFormatButtons({ states, onExec, onWrap, onLink }: RichFormatButtonsProps) {
+  const [glide, setGlide] = useState<RichGlide>(GLIDE_HIDDEN);
+  const follow = (target: EventTarget) => {
+    const button = target instanceof Element ? target.closest('.rich-format-row > button') : undefined;
+    if (button instanceof HTMLElement) {
+      setGlide((previous) => richGlideTo(previous, button));
+    }
+  };
+  const hide = () => setGlide((previous) => (previous.shown ? { ...previous, shown: false, slide: false } : previous));
   return (
-    <>
-      {richButton(<b>B</b>, 'Bold', { active: states.bold }, () => onExec('bold'))}
-      {richButton(<i>I</i>, 'Italic', { active: states.italic }, () => onExec('italic'))}
-      {richButton(
-        <span>
-          X<sup>2</sup>
-        </span>,
-        'Superscript',
-        { active: states.superscript },
-        () => onExec('superscript'),
-      )}
-      {richButton(
-        <span>
-          X<sub>2</sub>
-        </span>,
-        'Subscript',
-        { active: states.subscript },
-        () => onExec('subscript'),
-      )}
-      {richButton(<span className="mono">{'</>'}</span>, 'Code', { active: states.code }, () => onWrap('code'))}
-      {/* A span is the hook for everything else: wrap some words, then
-          give that node a class and style it like any other. Nothing is
-          written on it here — an empty span IS the useful result. */}
-      {richButton(<span className="mono">span</span>, 'Wrap in a span', { active: states.span }, () => onWrap('span'))}
-      {/* The app's own link icon, not the emoji: an emoji is drawn by
-          the system in its own colours and at its own weight, so it sat
-          in this row as the one thing that hadn't been designed. */}
-      {richButton(<ElementLinkIcon size={14} />, 'Link', { active: states.link }, onLink)}
-    </>
+    <div
+      className="rich-format-row"
+      onPointerOver={(event) => follow(event.target)}
+      onPointerLeave={hide}
+      onFocus={(event) => follow(event.target)}
+      onBlur={(event) => {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+          hide();
+        }
+      }}
+    >
+      <span
+        aria-hidden="true"
+        className={`rich-format-glide${glide.shown ? ' shown' : ''}${glide.slide ? ' slide' : ''}`}
+        style={{ transform: `translateX(${glide.x}px)`, width: glide.width }}
+      />
+      {}
+      {richButton(<b className="rich-glyph-bold">B</b>, 'Bold', { active: states.bold }, () => onExec('bold'))}
+      {richButton(<i className="rich-glyph-italic">I</i>, 'Italic', { active: states.italic }, () => onExec('italic'))}
+      {richButton(<SuperscriptIcon size={RICH_ICON_SIZE} />, 'Superscript', { active: states.superscript }, () => onExec('superscript'))}
+      {richButton(<SubscriptIcon size={RICH_ICON_SIZE} />, 'Subscript', { active: states.subscript }, () => onExec('subscript'))}
+      {richButton(<InlineCodeIcon size={RICH_ICON_SIZE} />, 'Code', { active: states.code }, () => onWrap('code'))}
+      {}
+      {richButton(<span className="rich-glyph-tag">span</span>, 'Wrap in a span', { active: states.span }, () => onWrap('span'))}
+      {}
+      {richButton(<ElementLinkIcon size={RICH_ICON_SIZE} />, 'Link', { active: states.link }, onLink)}
+    </div>
   );
 }
 
@@ -75,13 +99,13 @@ export function RichLinkField(props: RichLinkFieldProps) {
   );
 }
 
-// Buttons use onMouseDown+preventDefault so the text selection survives.
 const richButton = (label: React.ReactNode, title: string, { active }: { readonly active: boolean | undefined }, onAct: () => void) => (
   <button
     key={title}
     type="button"
     className={active ? 'on' : ''}
-    title={title}
+    data-tooltip={title}
+    aria-pressed={active === true}
     onMouseDown={(event) => {
       event.preventDefault();
       onAct();
@@ -91,31 +115,4 @@ const richButton = (label: React.ReactNode, title: string, { active }: { readonl
   </button>
 );
 
-/** Where a selection is, in window pixels: its horizontal middle, top and bottom. */
-export interface Bubble {
-  readonly x: number;
-  readonly top: number;
-  readonly bottom: number;
-}
-export interface BubblePosition {
-  readonly left: number;
-  readonly top: number;
-  readonly below: boolean;
-  readonly arrowX: number;
-}
-
-const clamp = (value: number, minimum: number, maximum: number): number => Math.min(Math.max(value, minimum), maximum);
-
-// Measure the rendered bubble and keep it inside the window: clamp
-// horizontally, flip below the selection when it would hit the titlebar,
-// and keep the arrow pointing at the selection midpoint.
-export function richBubblePlace(bubble: Bubble, element: HTMLElement): BubblePosition {
-  const width = element.offsetWidth;
-  const height = element.offsetHeight;
-  const margin = 8;
-  const left = clamp(bubble.x, margin + width / 2, window.innerWidth - margin - width / 2);
-  const below = bubble.top - height - 10 < 48;
-  const top = below ? bubble.bottom + 10 : bubble.top - 10;
-  const arrowX = clamp(bubble.x - (left - width / 2), 12, width - 12);
-  return { left, top, below, arrowX };
-}
+export { richBubblePlace, type Bubble, type BubblePosition } from '../../ui/bubblePlace';

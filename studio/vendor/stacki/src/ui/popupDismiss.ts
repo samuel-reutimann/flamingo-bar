@@ -1,14 +1,42 @@
-import { inOwnedPopup, isTopPopupLayer } from './popupOwnership';
-import { useEffect, type RefObject } from 'react';
+import { inOwnedPopup, isTopPopupLayer, ownsTopPopupLayer } from './popupOwnership';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { PopupProps, PopupActions } from './Popup';
 import { toRecord } from '../../shared/core/record';
-interface DismissOptions extends Pick<PopupProps, 'dismissible' | 'anchor' | 'within' | 'onEscape'> {
+import { popupLayer } from './popupLayer';
+interface DismissOptions extends Pick<PopupProps, 'dismissible' | 'keepOnScroll' | 'anchor' | 'within' | 'onEscape'> {
   readonly active: boolean;
   readonly mode: 'modal' | 'popover';
 }
+export const DISMISSED_BY_ATTRIBUTE = 'data-popup-dismissed';
+
+export const POPUP_STANDING_ATTRIBUTE = 'data-popup-standing';
+
+let outsideDismissedAtMs: number | undefined;
+const DISMISS_PRESS_SLACK_MS = 50;
+
+export function outsideDismissedSince(pressedAtMs: number): boolean {
+  return outsideDismissedAtMs !== undefined && outsideDismissedAtMs >= pressedAtMs - DISMISS_PRESS_SLACK_MS;
+}
+
+function dismissedBy(surface: RefObject<HTMLDivElement>, close: () => void): () => void {
+  return () => {
+    outsideDismissedAtMs = epochNowMs();
+    surface.current?.setAttribute(DISMISSED_BY_ATTRIBUTE, 'outside');
+    close();
+  };
+}
+
+function takesTypedText(target: Event['target']): boolean {
+  return target instanceof window.Element && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !== null;
+}
+
 export function usePopupDismiss(surface: RefObject<HTMLDivElement>, options: DismissOptions, { close, finish }: PopupActions): void {
   const { active, anchor, within, dismissible = true, mode, onEscape } = options;
-  usePopupEnvironment(surface, options, close);
+  usePopupEnvironment(surface, options, dismissedBy(surface, close));
+  const openedAtRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    openedAtRef.current = active ? epochNowMs() : undefined;
+  }, [active]);
   useEffect(() => {
     if (!active || !dismissible) {
       return undefined;
@@ -23,16 +51,16 @@ export function usePopupDismiss(surface: RefObject<HTMLDivElement>, options: Dis
       !within?.contains(target);
     const down = (event: MouseEvent): void => {
       outsidePress = outside(event.target);
-      if (mode === 'popover' && outsidePress && popupIsTop(surface.current)) {
-        // Anchored menus dismiss on press; native dialogs wait for a complete backdrop click.
-        event.preventDefault();
-        consumePopupClick(event.target);
-        close();
+      if (mode === 'popover' && outsidePress && popupTakesOutsidePress(surface.current)) {
+        if (!takesTypedText(event.target)) {
+          event.preventDefault();
+          consumePopupClick(event.target);
+        }
+        dismissedBy(surface, close)();
       }
     };
     const click = (event: MouseEvent): void => {
       if (mode === 'modal' && outsidePress && outside(event.target) && popupIsTop(surface.current)) {
-        // A dismissal gesture must not also activate a control behind the popup.
         event.preventDefault();
         event.stopPropagation();
         close();
@@ -50,9 +78,8 @@ export function usePopupDismiss(surface: RefObject<HTMLDivElement>, options: Dis
       }
     };
     const message = (event: MessageEvent<unknown>): void => {
-      const kind = toRecord(event.data)?.['type'];
-      if (mode === 'popover' && isCanvasPress(kind)) {
-        close();
+      if (mode === 'popover' && isCanvasPressMessage(event.data, { openedAtMs: openedAtRef.current })) {
+        dismissedBy(surface, close)();
       }
     };
     document.addEventListener('pointerdown', down, true);
@@ -74,13 +101,18 @@ export function popupIsTop(surface: RefObject<HTMLDivElement>['current']): boole
   return isTopPopupLayer(surface ?? undefined);
 }
 
-// Canvas focus and viewport movement can happen outside this document's click stream.
+function popupTakesOutsidePress(surface: RefObject<HTMLDivElement>['current']): boolean {
+  return isTopPopupLayer(surface ?? undefined) || ownsTopPopupLayer(surface ?? undefined);
+}
+
 function usePopupEnvironment(surface: RefObject<HTMLDivElement>, options: DismissOptions, close: () => void): void {
-  const { active, dismissible = true, mode } = options;
+  const { active, anchor, dismissible = true, keepOnScroll = false, mode } = options;
   useEffect(() => {
     if (!active || !dismissible || mode === 'modal') {
       return undefined;
     }
+    const reference = scrollReference(surface.current ?? undefined, anchor);
+    const origin = reference === undefined ? undefined : screenPosition(reference);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const blur = (): void => {
       clearTimeout(timer);
@@ -91,10 +123,13 @@ function usePopupEnvironment(surface: RefObject<HTMLDivElement>, options: Dismis
       }, 0);
     };
     const scroll = (event: Event): void => {
-      if (event.target instanceof window.Node && surface.current?.contains(event.target)) {
+      if (keepOnScroll || (event.target instanceof window.Node && surface.current?.contains(event.target))) {
         return;
       }
-      if (popupIsTop(surface.current)) {
+      if (reference !== undefined && origin !== undefined && !movedOnScreen(origin, screenPosition(reference))) {
+        return;
+      }
+      if (popupTakesOutsidePress(surface.current)) {
         close();
       }
     };
@@ -107,14 +142,43 @@ function usePopupEnvironment(surface: RefObject<HTMLDivElement>, options: Dismis
       window.removeEventListener('scroll', scroll, true);
       window.removeEventListener('resize', close);
     };
-  }, [active, close, dismissible, mode, surface]);
+  }, [active, anchor, close, dismissible, keepOnScroll, mode, surface]);
+}
+
+const MOVED_PX_MIN = 0.5;
+
+interface ScreenPosition {
+  readonly left: number;
+  readonly top: number;
+}
+
+function scrollReference(surface: HTMLElement | undefined, anchor: HTMLElement | undefined): HTMLElement | undefined {
+  if (anchor !== undefined) {
+    return anchor;
+  }
+  const parent = surface?.parentElement ?? undefined;
+  if (parent === undefined || parent === popupLayer() || parent instanceof window.HTMLDialogElement) {
+    return undefined;
+  }
+  return parent;
+}
+
+function screenPosition(element: HTMLElement): ScreenPosition {
+  const box = element.getBoundingClientRect();
+  return { left: box.left, top: box.top };
+}
+
+function movedOnScreen(before: ScreenPosition, after: ScreenPosition): boolean {
+  if (Math.abs(after.top - before.top) >= MOVED_PX_MIN) {
+    return true;
+  }
+  return Math.abs(after.left - before.left) >= MOVED_PX_MIN;
 }
 
 let pendingClickCleanup: (() => void) | undefined;
 
 function consumePopupClick(target: Event['target']): void {
   pendingClickCleanup?.();
-  // At most one dismissal gesture survives unmount, and only for a bounded time.
   const cleanup = (): void => {
     document.removeEventListener('click', consume, true);
     window.clearTimeout(timer);
@@ -132,6 +196,33 @@ function consumePopupClick(target: Event['target']): void {
   document.addEventListener('click', consume, { capture: true });
 }
 
-function isCanvasPress(kind: unknown): boolean {
-  return kind === 'avb:click-node' || kind === 'avb:open-node' || kind === 'avb:context-node' || kind === 'studio:select' || kind === 'studio:open';
+const CANVAS_PRESSES: ReadonlySet<string> = new Set(['avb:click-node', 'avb:open-node', 'avb:context-node', 'studio:select', 'studio:open']);
+
+export function epochNowMs(): number {
+  return performance.timeOrigin + performance.now();
+}
+
+export function isCanvasPressMessage(data: unknown, { openedAtMs }: { readonly openedAtMs?: number | undefined } = {}): boolean {
+  const message = toRecord(data);
+  const kind = message?.['type'];
+  if (typeof kind !== 'string') {
+    return false;
+  }
+  if (!CANVAS_PRESSES.has(kind)) {
+    return false;
+  }
+  if (message?.['replay'] !== undefined) {
+    return false;
+  }
+  if (openedAtMs === undefined) {
+    return true;
+  }
+  const pressedAtMs = message?.['pressedAtMs'];
+  if (typeof pressedAtMs !== 'number') {
+    return true;
+  }
+  if (!Number.isFinite(pressedAtMs)) {
+    return true;
+  }
+  return pressedAtMs >= openedAtMs;
 }

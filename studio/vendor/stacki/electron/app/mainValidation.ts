@@ -1,17 +1,27 @@
-// Disk and dev-server data are untrusted, even when a previous app run wrote
-// them. Keep bounds and parsing separate from handlers so failures are testable.
 import { boolean, count, data, dictionary, list, nullable, object, optional, pathText, record, text } from '../../shared/core/boundary';
 import type { Data } from '../../shared/core/boundary';
+import type { LocalePreference } from '../../shared/core/i18n/locales';
+import { parseAutoCompactPercent } from '../../shared/properties/ai/autoCompact';
+import { parseLocalePreferenceValue } from '../../shared/ipc/localeChannel';
 import type { ContentCollection } from '../content/contentEntries';
 import type { DynamicEntry } from '../lib/mainTypes';
 
-// The generic parsers live in lib, where every area may reach them.
 export { parseData, parseRecord, parseString, parseOptionalString } from '../lib/mainHelpers';
 export interface AppSettings {
   readonly sound: boolean;
   readonly usageCountsEnabled: boolean;
   readonly usageNoticeVersion: number;
   readonly usageLastAttemptDay?: string;
+  readonly appsPersonHidden: boolean;
+  readonly aiAskBeforeTrust: boolean;
+  readonly aiTrackChanges: boolean;
+  readonly aiReviewChanges: boolean;
+  readonly aiAutoCompactPercent?: number;
+  readonly codeChips: boolean;
+  readonly showServerStatus: boolean;
+  readonly formatOnSave: boolean;
+  readonly localePreference: LocalePreference;
+  readonly httpCacheCleanupVersion: number;
 }
 
 export function parseSettings(input: unknown): AppSettings {
@@ -20,6 +30,16 @@ export function parseSettings(input: unknown): AppSettings {
     usageCountsEnabled: optional(boolean),
     usageNoticeVersion: optional(count),
     usageLastAttemptDay: optional(text),
+    appsPersonHidden: optional(boolean),
+    aiAskBeforeTrust: optional(boolean),
+    aiTrackChanges: defaultWhenInvalid(boolean),
+    aiReviewChanges: defaultWhenInvalid(boolean),
+    aiAutoCompactPercent: optional(parseAutoCompactPercent),
+    codeChips: defaultWhenInvalid(boolean),
+    showServerStatus: defaultWhenInvalid(boolean),
+    formatOnSave: defaultWhenInvalid(boolean),
+    localePreference: defaultWhenInvalid(parseLocalePreferenceValue),
+    httpCacheCleanupVersion: defaultWhenInvalid(count),
   })(input);
   if (value.usageNoticeVersion !== undefined && value.usageNoticeVersion > 10) {
     throw new Error('Settings: invalid usage notice version');
@@ -31,9 +51,32 @@ export function parseSettings(input: unknown): AppSettings {
     sound: value.sound,
     usageCountsEnabled: value.usageCountsEnabled ?? true,
     usageNoticeVersion: value.usageNoticeVersion ?? 0,
+    appsPersonHidden: value.appsPersonHidden ?? false,
+    aiAskBeforeTrust: value.aiAskBeforeTrust ?? false,
+    aiTrackChanges: value.aiTrackChanges ?? true,
+    aiReviewChanges: value.aiReviewChanges ?? false,
+    codeChips: value.codeChips ?? true,
+    showServerStatus: value.showServerStatus ?? false,
+    formatOnSave: value.formatOnSave ?? true,
+    localePreference: value.localePreference ?? 'system',
+    httpCacheCleanupVersion: value.httpCacheCleanupVersion ?? 0,
     ...(value.usageLastAttemptDay === undefined ? {} : { usageLastAttemptDay: value.usageLastAttemptDay }),
+    ...(value.aiAutoCompactPercent === undefined ? {} : { aiAutoCompactPercent: value.aiAutoCompactPercent }),
   };
 }
+function defaultWhenInvalid<T>(parse: (input: unknown) => T): (input: unknown) => T | undefined {
+  return (input) => {
+    if (input === undefined) {
+      return undefined;
+    }
+    try {
+      return parse(input);
+    } catch {
+      return undefined;
+    }
+  };
+}
+
 export const parseRecents = list(object({ path: pathText, name: text, openedAt: count }));
 
 export interface Collection extends ContentCollection {
@@ -67,8 +110,6 @@ export function parseContentConfig(input: unknown): ContentConfig {
 }
 
 function parseCollection(input: unknown): Collection {
-  // Preserve extension metadata after bounding its JSON shape. Known fields
-  // receive their own parsers because renderer panels rely on their types.
   const source = record(data(input));
   const metadata = object({
     name: text,
@@ -104,7 +145,6 @@ export function parseDynamicPaths(input: unknown): {
   readonly error: string | undefined;
 } {
   const source = record(input);
-  // The dev server's JSON writes `null` for no error; absence is `undefined` here.
   return {
     entries: list(parseDynamicEntry)(source['entries'] ?? []),
     error: optional(nullable(text))(source['error']) ?? undefined,
@@ -113,7 +153,6 @@ export function parseDynamicPaths(input: unknown): {
 
 function parseDynamicEntry(input: unknown): DynamicEntry {
   const source = record(input);
-  // Older marker servers returned bare params. Preserve that supported wire shape.
   return {
     params: dictionary(data)(source['params'] ?? source),
     props: data(source['props']),
@@ -125,7 +164,6 @@ export function parseSampleEntry(input: unknown): {
   readonly error?: string;
 } {
   const source = record(input);
-  // The dev server's JSON writes `null` for no error; absence is `undefined` here.
   const error = optional(nullable(text))(source['error']) ?? undefined;
   return { entry: data(source['entry']), ...(error === undefined ? {} : { error }) };
 }
@@ -135,7 +173,6 @@ export function parseSampleValue(input: unknown): {
   readonly error?: string;
 } {
   const source = record(input);
-  // The dev server's JSON writes `null` for no error; absence is `undefined` here.
   const error = optional(nullable(text))(source['error']) ?? undefined;
   return { value: data(source['value']), ...(error === undefined ? {} : { error }) };
 }

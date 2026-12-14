@@ -1,7 +1,3 @@
-// Pointer actions and listeners, the next stages of the pipeline: moving a
-// marquee, duplicating while dragging, dragging a handle, pointer move and
-// end, window and dismiss listeners, measuring the canvas, keeping the code
-// view in sync, and keyboard shortcuts (ClipPath.tsx).
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { claimMenuPaste } from '../../../ui/menuPasteClaim';
@@ -19,7 +15,6 @@ import { type EditorAfterKeyboardLoopActions, keyboardKeyActions } from './clipP
 
 export type EditorAfterKeyboardKeyActions = EditorAfterKeyboardLoopActions & ReturnType<typeof keyboardKeyActions>;
 
-// Following a marquee drag.
 export function marqueeMoveActions(editor: EditorAfterKeyboardKeyActions) {
   const { polygonSelectionDragRef, canvasPointFromClient, setSelectionRect } = editor;
   const { applyPolygonSelectionRect } = editor;
@@ -57,12 +52,8 @@ export function marqueeMoveActions(editor: EditorAfterKeyboardKeyActions) {
 
 export type EditorAfterMarqueeMoveActions = EditorAfterKeyboardKeyActions & ReturnType<typeof marqueeMoveActions>;
 
-// Duplicating a polygon point by Option-dragging it.
 export function pointDuplicateDragActions(editor: EditorAfterMarqueeMoveActions) {
   const { shapeRef, insertPolygonPointColor, setHandleSelection, setShape, dragTargetRef } = editor;
-  // Option-dragging a polygon point leaves a copy behind: the first move with
-  // Option held inserts the duplicate, and the drag carries on with that. Returns
-  // the new drag target, or undefined when the point is gone.
   const duplicateDraggedPolygonPoint = (index: number, beforeShape: PolygonShape, rawPoint: Point): DragTarget | undefined => {
     const originalPoint = beforeShape.points[index];
     if (!originalPoint) {
@@ -96,12 +87,10 @@ export function pointDuplicateDragActions(editor: EditorAfterMarqueeMoveActions)
 
 export type EditorAfterPointDuplicateDragActions = EditorAfterMarqueeMoveActions & ReturnType<typeof pointDuplicateDragActions>;
 
-// Following a handle drag.
 export function handleDragActions(editor: EditorAfterPointDuplicateDragActions) {
   const { dragPointForTarget, shapeRef, circleRadiusAngleRef, setCircleRadiusAngle } = editor;
   const { syncInsetModifierMode, radiusUnlockKeyPressedRef, setShape, showSnapGuides } = editor;
   const { canvasRef, markLocalShapeChange, setActivePreset } = editor;
-  // Moves the dragged handle to the pointer (snapped), writing the shape live.
   const dragShapeTo = (target: DragTarget, rawPoint: Point, event: PointerEvent) => {
     const dragPoint = dragPointForTarget(target, rawPoint);
     const snapResult = snapDragPointForTarget(shapeRef.current, target, dragPoint.x, dragPoint.y);
@@ -149,7 +138,6 @@ export function handleDragActions(editor: EditorAfterPointDuplicateDragActions) 
 
 export type EditorAfterHandleDragActions = EditorAfterPointDuplicateDragActions & ReturnType<typeof handleDragActions>;
 
-// The window's pointer moves during any drag.
 export function pointerMoveActions(editor: EditorAfterHandleDragActions) {
   const { shapeTransformDragRef, updateShapeTransformDrag, polygonSelectionDragRef } = editor;
   const { updatePolygonSelectionDrag, dragTargetRef, canvasRef, activePointerIdRef } = editor;
@@ -188,7 +176,6 @@ export function pointerMoveActions(editor: EditorAfterHandleDragActions) {
 
 export type EditorAfterPointerMoveActions = EditorAfterHandleDragActions & ReturnType<typeof pointerMoveActions>;
 
-// The window's pointer releases during any drag.
 export function pointerEndActions(editor: EditorAfterPointerMoveActions) {
   const { shapeTransformDragRef, updateShapeTransformDrag, finishShapeTransformDrag } = editor;
   const { polygonSelectionDragRef, updatePolygonSelectionDrag } = editor;
@@ -244,7 +231,6 @@ export function pointerEndActions(editor: EditorAfterPointerMoveActions) {
 
 export type EditorAfterPointerEndActions = EditorAfterPointerMoveActions & ReturnType<typeof pointerEndActions>;
 
-// The window pointer listeners for drags.
 export function useWindowPointerListeners(editor: EditorAfterPointerEndActions) {
   const { shapeTransformDragRef, finishShapeTransformDrag, polygonSelectionDragRef } = editor;
   const { finishPolygonSelectionDrag, finishDrag, onWindowPointerMove, onWindowPointerUp } = editor;
@@ -261,8 +247,6 @@ export function useWindowPointerListeners(editor: EditorAfterPointerEndActions) 
     finishDrag(false);
   };
 
-  // Window pointer listeners, registered once: they reach the current render's
-  // handlers through this ref, so a drag always works with the latest state.
   const windowPointerHandlers = {
     onWindowPointerMove,
     onWindowPointerUp,
@@ -292,7 +276,6 @@ export function useWindowPointerListeners(editor: EditorAfterPointerEndActions) 
 
 export type EditorAfterWindowPointerListeners = EditorAfterPointerEndActions & ReturnType<typeof useWindowPointerListeners>;
 
-// The shortcut-help target, and closing the menus and popovers on an outside press.
 export function useDismissListeners(editor: EditorAfterWindowPointerListeners) {
   const { setShortcutHelpPortalTarget } = editor;
   useEffect(() => {
@@ -300,7 +283,6 @@ export function useDismissListeners(editor: EditorAfterWindowPointerListeners) {
   }, [setShortcutHelpPortalTarget]);
 }
 
-// Clearing the selection on an outside press.
 export function useDeselectListener(editor: EditorAfterWindowPointerListeners) {
   const { selectedHandleRef, isShapeTransformSelectedRef, dragTargetRef } = editor;
   const { shapeTransformDragRef, setShapeTransformSelection, selectHandle } = editor;
@@ -327,8 +309,6 @@ export function useDeselectListener(editor: EditorAfterWindowPointerListeners) {
     selectHandle(undefined);
   };
 
-  // A press anywhere but a handle, the shape, or the code clears the selection. Registered
-  // once; the ref reaches the current render's handler.
   const documentPointerDownRef = useRef(onDocumentPointerDownDeselect);
   documentPointerDownRef.current = onDocumentPointerDownDeselect;
   useEffect(() => {
@@ -341,7 +321,6 @@ export function useDeselectListener(editor: EditorAfterWindowPointerListeners) {
 
 export type EditorAfterDeselectListener = EditorAfterWindowPointerListeners & ReturnType<typeof useDeselectListener>;
 
-// Measuring the canvas and the space its handles may use.
 export function useCanvasMeasure(editor: EditorAfterDeselectListener) {
   const { canvasRef, canvasWrapRef, setCanvasSize, setHandleBounds } = editor;
   useLayoutEffect(() => {
@@ -394,7 +373,6 @@ export function useCanvasMeasure(editor: EditorAfterDeselectListener) {
   }, [canvasRef, canvasWrapRef, setCanvasSize, setHandleBounds]);
 }
 
-// Scrolling the preset list, the code text, and the shortcut keys.
 export function useCodeSyncEffects(editor: EditorAfterDeselectListener) {
   const { isPresetOpen, presetListRef, activePreset, codeChangedShapeRef, setCodeValue } = editor;
   const { shape, css, getActivePolygonSelection, deleteSelectedPolygonPoints } = editor;
@@ -458,12 +436,9 @@ export function useCodeSyncEffects(editor: EditorAfterDeselectListener) {
 
 export type EditorAfterCodeSyncEffects = EditorAfterDeselectListener & ReturnType<typeof useCodeSyncEffects>;
 
-// The keyboard shortcut and paste listeners.
 export function useShortcutListeners(editor: EditorAfterCodeSyncEffects) {
   const { onShortcutKeyDown, shapeFitModeRef, parseClipboardSvgShape } = editor;
   const { applyPastedSvgClipPath, clearPastedShapeSvgCache } = editor;
-  // Delete, duplicate, undo and redo from the keyboard. Registered once; the ref reaches
-  // the current render's handler.
   const shortcutKeyRef = useRef(onShortcutKeyDown);
   shortcutKeyRef.current = onShortcutKeyDown;
   useEffect(() => {
@@ -501,11 +476,6 @@ export function useShortcutListeners(editor: EditorAfterCodeSyncEffects) {
     applyPastedSvgClipPath(next);
   };
 
-  // Pasting an SVG replaces the shape. Registered once, in the capture phase, so
-  // the code editor's own paste never sees an SVG the shape takes; the ref reaches
-  // the current render's handler. While the editor is open it claims ⌘V, or the
-  // app would paste the copied element instead and no `paste` event would fire
-  // with focus on the canvas (menuPasteClaim.ts).
   const windowPasteRef = useRef(onWindowPaste);
   windowPasteRef.current = onWindowPaste;
   useEffect(() => {
@@ -520,10 +490,6 @@ export function useShortcutListeners(editor: EditorAfterCodeSyncEffects) {
   return { shortcutKeyRef, onWindowPaste, windowPasteRef };
 }
 
-// Where a pasted SVG becomes the shape: anywhere outside a text field, and in the
-// editor's own code field, whose shortcut help has always said "Paste an SVG to make
-// it editable". Any other field (the Size and Offset names, the class picker, the
-// rest of the Style panel) gets the pasted text as typed text.
 export function pasteTargetTakesSvg(target: EventTarget | undefined): boolean {
   if (!(target instanceof Element)) {
     return true;
@@ -539,7 +505,6 @@ export function pasteTargetTakesSvg(target: EventTarget | undefined): boolean {
 
 export type EditorAfterShortcutListeners = EditorAfterCodeSyncEffects & ReturnType<typeof useShortcutListeners>;
 
-// The window's key presses that move handles.
 export function windowKeyDownActions(editor: EditorAfterShortcutListeners) {
   const { handledKeyboardEventsRef, isPresetOpenRef, selectedHandleRef } = editor;
   const { isShapeTransformSelectedRef, dragTargetRef, radiusUnlockKeyPressedRef } = editor;

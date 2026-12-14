@@ -9,7 +9,6 @@ import {
 } from '../../shared/properties/publishDiscovery';
 import { discoveryCommand } from './publishDiscoveryCommand';
 
-// Pages uses ten entries per page, matching Wrangler's own project listing.
 const PROJECTS_PER_PAGE = 10;
 const PROJECT_PAGES_MAX = Math.ceil(DISCOVERY_LIMITS.itemsMax / PROJECTS_PER_PAGE);
 

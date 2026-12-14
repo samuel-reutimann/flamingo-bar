@@ -1,15 +1,12 @@
+import { useTranslate } from '../../../lib/i18n/useTranslate';
 import LiveInput from './LiveInput';
 
-// Two controls that turn up wherever a point on a box is being set: the gradient
-// centre, a transform origin, a perspective origin. Shared so those stay the same
-// control rather than three that drifted apart.
 
-// 3×3 position picker: pick a corner/edge/center; the active cell is filled.
 export function PositionGrid({
   x,
   y,
   busy,
-  ariaLabel = 'Position',
+  ariaLabel,
   onPick,
 }: {
   x: string;
@@ -18,11 +15,12 @@ export function PositionGrid({
   ariaLabel?: string;
   onPick: (px: string, py: string) => void;
 }) {
+  const translate = useTranslate();
   const cells = ['0%', '50%', '100%'];
   const activeX = cells.indexOf(x);
   const activeY = cells.indexOf(y);
   return (
-    <div className="embed-editor_grad-grid" role="group" aria-label={ariaLabel}>
+    <div className="embed-editor_grad-grid" role="group" aria-label={ariaLabel ?? translate('styleModel.components.position.group')}>
       {cells.map((py, yi) =>
         cells.map((px, xi) => {
           const active = xi === activeX && yi === activeY;
@@ -32,7 +30,7 @@ export function PositionGrid({
               type="button"
               className={`embed-editor_grad-grid-cell ${active ? 'is-active' : ''}`}
               disabled={busy}
-              aria-label={`Position ${px} ${py}`}
+              aria-label={translate('styleModel.components.position.cell', { x: px, y: py })}
               aria-pressed={active}
               onClick={() => onPick(px, py)}
             >
@@ -45,9 +43,6 @@ export function PositionGrid({
   );
 }
 
-// A number field with a unit suffix (used for Left/Top and a stop's position).
-// The value carries its unit in the CSS but not in the field — you type `50`,
-// not `50%` — so the unit is put back on the way out.
 export function NumberField({
   value,
   unit,
@@ -61,7 +56,6 @@ export function NumberField({
   unit: string;
   label: string;
   busy: boolean;
-  /** Which property the variable picker offers bindings for. */
   prop?: string;
   onLive: (v: string) => void;
   onCommit: (v: string) => void;

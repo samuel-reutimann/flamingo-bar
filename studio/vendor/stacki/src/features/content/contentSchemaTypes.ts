@@ -1,5 +1,3 @@
-// JSON Schema stays separate from field descriptors: wire metadata describes a
-// schema, while descriptors record the controls and constraints the form uses.
 export interface ContentSchema {
   readonly type?: string | readonly string[];
   readonly $ref?: string;
@@ -95,7 +93,7 @@ export interface FieldOptions {
   readonly root?: ContentSchema | undefined;
   readonly depth?: number;
   readonly visit?: () => void;
+  readonly open?: ReadonlySet<string>;
 }
-// Construction owns mutation; all exported descriptors remain read-only.
 export type FieldBuilder = { -readonly [Key in keyof FieldDescriptor]: FieldDescriptor[Key] };
 export type ConstraintBuilder = { -readonly [Key in keyof Constraints]: Constraints[Key] };

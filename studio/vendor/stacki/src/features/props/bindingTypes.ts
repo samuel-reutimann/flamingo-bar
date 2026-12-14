@@ -1,25 +1,25 @@
-// The shapes the binding fields share: where a field is, the data it can
-// read, a value change, the insert api, a picked chip, and each field's props
-// (propBindings.tsx).
 
 import type { MutableRefObject, RefObject } from 'react';
 import type { Completion } from '@codemirror/autocomplete';
 import type { Attr } from '../../../shared/page/pageNode';
 import type { FieldDefinition } from './propRules';
+import type { BindingAccepts } from '../../../shared/properties/bindingAccepts';
 import type { TemplateHole } from '../../editor/bindings';
 import type { RichContext } from './RichContent';
 import type { ChipsOf } from '../../ui/ExprInput';
 import type { PickerNode } from './DataPicker';
 import type { NewPropSeed } from './newPropModel';
+import type { ClassListOffer } from './classListProp';
 import type { PropDeclaration } from '../../editor/propDeclaration';
+import type { VariableRename } from '../../../shared/engine/variableRename';
 import type { FieldFocus } from './fieldFocus';
+import type { DataHomeHost } from './dataHome/dataHomeHost';
 
 export interface FieldPosition {
   readonly left: number;
   readonly top: number;
   readonly width?: number;
 }
-/** Where a field's dot opened its picker, and whether the caret was in the field then. */
 export interface FieldPickerAt extends FieldPosition {
   readonly focus: FieldFocus;
 }
@@ -29,7 +29,9 @@ export interface SourceContext {
   readonly projectPath?: string | undefined;
   readonly filePath?: string | undefined;
   readonly onSetFrontmatter?: ((source: string) => void) | undefined;
+  readonly onRenameVariable?: ((rename: VariableRename) => string | undefined) | undefined;
   readonly onOpenSymbol?: ((name: string) => void) | undefined;
+  readonly dataHomes?: DataHomeHost | undefined;
 }
 export type ValueChange = (value: Attr | undefined, immediate?: boolean) => void;
 export interface InsertAPI {
@@ -39,7 +41,6 @@ export type Chip = Element | TemplateHole;
 export interface ChipPick {
   readonly chip: TemplateHole | undefined;
   readonly pos: FieldPosition;
-  /** Whether the caret was in the field when its dot opened the picker; unfocused for a chip's own press. */
   readonly focus: FieldFocus;
 }
 export interface BindingContextProps {
@@ -70,19 +71,20 @@ export interface ExpressionBindingFieldProps extends BindingContextProps {
 }
 export interface BindHandleProps {
   readonly active: boolean;
-  /** `host` is the field the dot belongs to; `focus` says whether the caret was in it when the dot was pressed (fieldFocus.ts). */
   readonly onOpen: (host: Element | undefined, focus: FieldFocus) => void;
 }
 export interface FieldDataPickerProps extends BindingContextProps {
   readonly pos: FieldPosition;
   readonly current?: string | undefined;
   readonly tree?: readonly PickerNode[] | undefined;
-  /** The field the picker is for: in a component, its props are fitted to it and a new one can be made for it. */
   readonly seed?: NewPropSeed | undefined;
   readonly onPick: (path: string) => void;
-  /** Binds the whole field to a prop just made for it; picking inserts at the caret instead. */
   readonly onBindNew?: ((path: string, declaration: PropDeclaration) => void) | undefined;
   readonly onWrite?: (() => void) | undefined;
+  readonly onConditional?: (() => void) | undefined;
+  readonly rows?: 'data' | 'lead' | undefined;
+  readonly classList?: ClassListOffer | undefined;
+  readonly accepts?: BindingAccepts | undefined;
   readonly onClose: () => void;
 }
 export interface BindFieldProps extends BindingContextProps {
@@ -90,8 +92,11 @@ export interface BindFieldProps extends BindingContextProps {
   readonly field?: FieldDefinition;
   readonly placeholder?: string | undefined;
   readonly wrapCode?: boolean;
+  readonly attributeName?: string | undefined;
+  readonly elementName?: string | undefined;
   readonly apiRef?: MutableRefObject<InsertAPI | undefined>;
   readonly onChange: ValueChange;
+  readonly onLiteral?: ((value: Attr) => void) | undefined;
 }
 export interface ValueCodeEditorProps extends BindingContextProps {
   readonly pos: FieldPosition;
@@ -107,5 +112,7 @@ export interface VarSourceEditorProps {
   readonly name: string;
   readonly code: string;
   readonly onChangeCode?: ((source: string) => void) | undefined;
+  readonly onRename?: ((rename: VariableRename) => string | undefined) | undefined;
+  readonly filePath?: string | undefined;
   readonly onClose: () => void;
 }

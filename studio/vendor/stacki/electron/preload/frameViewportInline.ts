@@ -4,8 +4,6 @@ import { freezeViewportValue } from './frameViewportUnits';
 const INLINE_ELEMENTS_MAX = 20_000;
 const INLINE_PROPERTIES_MAX = 512;
 
-// These documents are the non-editable full-page canvas copies. Only their live
-// DOM changes; the project's source and normal editable preview stay untouched.
 export function freezeInlineViewport(report: () => void): void {
   freezeInlineTree(document.documentElement);
   new MutationObserver((records) => {

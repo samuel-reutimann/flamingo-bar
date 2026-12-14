@@ -1,6 +1,3 @@
-// Shared by the file writer and the frontmatter code editor. Imports remain
-// editable records; their slots retain the code and whitespace between them.
-// No renderer or Node dependencies: this module is also loaded by Astro.
 
 import { assert } from '../core/assert';
 
@@ -50,7 +47,6 @@ function skipCodeToken(text: string, i: number): number {
     const end = text.indexOf('*/', i + 2);
     return end < 0 ? text.length : end + 2;
   }
-  // A regex can contain import-looking prose just as a string can.
   let before = i - 1;
   if (text.charAt(i) === '/') {
     while (before >= 0 && /\s/.test(text.charAt(before))) {
@@ -93,12 +89,9 @@ function skipBraced(text: string, start: number): number {
   return text.length;
 }
 
-// One import statement the editor models as records, parsed at `at`.
 interface ParsedImport {
   readonly members: readonly ImportMember[];
-  // Offset just past the statement, its import attributes and its semicolon.
   readonly end: number;
-  // Offset just past the quoted specifier, inside the statement's own text.
   readonly pathEnd: number;
 }
 
@@ -139,8 +132,6 @@ function readFrontmatter(source = ''): FrontmatterModel {
   extra += source.slice(cursor);
   return {
     imports,
-    // All declarations stay visible to binding/schema editors, including
-    // those preceding the first import. Slots preserve their source position.
     frontmatterLead: '',
     extraFrontmatter: extra.trim(),
     extraFrontmatterSpaced: /^[ \t]*\r?\n/.test(extra),
@@ -148,8 +139,6 @@ function readFrontmatter(source = ''): FrontmatterModel {
   };
 }
 
-// Namespace, side-effect and type-only imports stay code, and so does an
-// unfamiliar specifier: it is kept verbatim instead of extracting half of it.
 function parseImportAt(source: string, at: number): ParsedImport | undefined {
   DEFAULT_IMPORT.lastIndex = NAMED_IMPORT.lastIndex = at;
   const plain = DEFAULT_IMPORT.exec(source);
@@ -180,8 +169,6 @@ function parseImportAt(source: string, at: number): ParsedImport | undefined {
   return { members, end, pathEnd };
 }
 
-// The members of `import { … }`, or undefined when there are none or one of
-// them is not a plain `[type] name [as alias]`.
 function namedMembers(body: string, specifier: string, quote: string, at: number): ImportMember[] | undefined {
   const members: ImportMember[] = [];
   const texts = body
@@ -257,9 +244,6 @@ function importLines<Import extends SerializableImport>(imports: readonly Import
   });
 }
 
-// Preserve the whitespace outside the editable code field. The code editor
-// sees that whitespace directly through writeFrontmatter/readFrontmatter;
-// declaration fields edit the trimmed code without removing its surroundings.
 function withWhitespace(raw: string, value = ''): string {
   if (value === raw.trim()) {
     return raw;
@@ -267,17 +251,22 @@ function withWhitespace(raw: string, value = ''): string {
   const from = raw.length - raw.trimStart().length;
   const to = Math.max(from, raw.trimEnd().length);
   const result = raw.slice(0, from) + value + raw.slice(to);
-  // Only the whitespace around the old value is kept.
   assert(result.trim() === value.trim(), 'withWhitespace: the value is replaced whole');
   return result;
 }
 
-// Map import slots through edits to the declarations field. Work on lines so
-// an import can never land inside an edited string or identifier. Trim the
-// unchanged ends first: changing one line in a large collection stays cheap.
 function moveOffsets(before: string, after: string, offsets: readonly number[]): number[] {
   if (before === after || !offsets.length) {
     return [...offsets];
+  }
+  if (before.trim() === '') {
+    const lead = after.length - after.trimStart().length;
+    const kept = offsets.map((offset) => Math.min(offset, lead));
+    assert(
+      kept.every((offset) => offset <= lead),
+      'moveOffsets: imports of an empty block stay above the new code',
+    );
+    return safeImportOffsets(after, kept);
   }
   const split = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) || [];
   const beforeLines = split(before);
@@ -297,7 +286,6 @@ function moveOffsets(before: string, after: string, offsets: readonly number[]):
   let oldAt = 0;
   let newAt = 0;
   let slot = 0;
-  // A kept line carries its slots along; a changed one moves them to its start.
   const take = (oldText: string, newText: string, line: 'kept' | 'changed'): void => {
     const end = oldAt + oldText.length;
     while (slot < offsets.length && (offsets[slot] ?? 0) < end) {
@@ -331,10 +319,6 @@ function moveOffsets(before: string, after: string, offsets: readonly number[]):
   return safeImportOffsets(after, moved);
 }
 
-// Longest-common-subsequence lengths of two line runs: cell [i][j] counts the
-// lines the runs share from `before[i]` and `after[j]` on. A wholesale
-// replacement has no useful interior anchors, so past the bound the table is
-// empty and the caller keeps its imports in order at the replacement's start.
 function commonLinesTable(before: readonly string[], after: readonly string[]): Uint32Array[] {
   const table: Uint32Array[] = [];
   if (before.length * after.length > 262144) {
@@ -353,9 +337,6 @@ function commonLinesTable(before: readonly string[], after: readonly string[]): 
   return table;
 }
 
-// Matching a line inside a newly added template or function does not make it
-// a legal place for an import. Advance displaced slots to a statement boundary
-// outside strings, comments and nested expressions; keep their relative order.
 function safeImportOffsets(text: string, offsets: readonly number[]): number[] {
   const safe: number[] = [];
   let slot = 0;
@@ -460,7 +441,6 @@ function writeFrontmatter<Import extends SerializableImport>(model: FrontmatterM
   return output + extra.slice(from);
 }
 
-// No layout to preserve: the imports, then the remaining code below a blank line.
 function writeFrontmatterFresh<Import extends SerializableImport>(model: FrontmatterModel<Import>, specFor?: (imp: Import) => string): string {
   const lines: string[] = [];
   if (model.frontmatterLead) {
@@ -476,9 +456,6 @@ function writeFrontmatterFresh<Import extends SerializableImport>(model: Frontma
   return lines.join('\n');
 }
 
-// Sorts imports into the slots they were read from. A newly used named export
-// can join its existing declaration; any other new import is an addition.
-// Separate declarations already in the source keep their individual positions.
 function groupImports<Import extends SerializableImport>(
   layout: FrontmatterLayout,
   imports: readonly Import[],
@@ -511,8 +488,6 @@ function groupImports<Import extends SerializableImport>(
 
 export { readFrontmatter, writeFrontmatter };
 
-// Rebase only lexical module specifiers. Strings, comments, and regular expressions are
-// skipped so a preview copy never rewrites prose that happens to resemble an import.
 export function mapModuleSpecifiers(source: string, map: (path: string) => string): string {
   const edits: { readonly start: number; readonly end: number; readonly text: string }[] = [];
   for (let index = 0; index < source.length; index++) {
@@ -529,7 +504,10 @@ export function mapModuleSpecifiers(source: string, map: (path: string) => strin
     if (match && path) {
       const end = index + match[0].length;
       const start = end - path.length - 2;
-      edits.push({ start, end, text: JSON.stringify(map(path)) });
+      const mapped = map(path);
+      if (mapped !== path) {
+        edits.push({ start, end, text: JSON.stringify(mapped) });
+      }
       index = end - 1;
     }
   }

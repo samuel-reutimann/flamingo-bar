@@ -46,7 +46,9 @@ export class RepositorySync {
       return this.state;
     }
     if (await readGitWorkspace(this.root)) {
-      // Explicit Git pulls own merging once local commits/branches exist.
+      // Explicit Git pulls own merging once local commits/branches exist. An earlier failure or conflict
+      // would otherwise stay for good, and publishing refuses while the last check failed.
+      this.state = { kind: 'idle' };
       return this.state;
     }
     this.state = { kind: 'checking' };
@@ -97,6 +99,7 @@ export class RepositorySync {
     } catch (error) {
       this.state = {
         kind: 'failed',
+        // i18n-ignore: Fallback for a thrown non-Error in the Studio sync server, relayed as received.
         message: error instanceof Error ? error.message : 'GitHub sync failed',
       };
     }

@@ -21,7 +21,6 @@ export function useToastLayout(notices: readonly ToastNotice[]) {
   const visibleCount = expanded && overflow && !showAll ? toastVisibleCount(positions, measurement.available - TOAST_MORE_PX) : positions.length;
   const height = expanded ? toastListHeight(positions.slice(0, visibleCount)) + (overflow ? TOAST_MORE_PX : 0) : (positions[0]?.height ?? 0);
   useLayoutEffect(() => {
-    // Removing a focused dismiss button may not emit blur; do not retain stale focus ownership.
     if (!measurement.ref.current?.contains(document.activeElement)) {
       setFocused(false);
     }
@@ -47,7 +46,6 @@ export function useToastLayout(notices: readonly ToastNotice[]) {
       setHovered(true);
     },
     onMouseLeave: () => {
-      // Keep the list stable while a dismissed card leaves or the pointer crosses its former space.
       clearTimeout(collapseTimer.current);
       collapseTimer.current = setTimeout(() => setHovered(false), 400);
     },
@@ -71,7 +69,6 @@ function useToastMeasurements(notices: readonly ToastNotice[]) {
     }
     const measure = () => {
       const next = new Map<string, number>();
-      // Only the bounded, mounted notices contribute to layout or retained measurements.
       for (const slot of Array.from(element.querySelectorAll('.toast-slot')).slice(0, TOAST_LIMIT)) {
         if (slot instanceof HTMLElement) {
           const id = slot.dataset['toastId'];
@@ -106,7 +103,6 @@ interface ToastPosition {
 }
 
 function toastPositions(notices: readonly ToastNotice[], heights: ReadonlyMap<string, number>): readonly ToastPosition[] {
-  // This accumulator owns the ordered layout; measured heights keep multiline cards separate.
   let offset = 0;
   return notices.slice(0, TOAST_LIMIT).map((notice) => {
     const height = heights.get(notice.id) ?? TOAST_HEIGHT_PX;
