@@ -1,27 +1,19 @@
-// The TypeScript syntax helpers every reader of a component's frontmatter
-// shares: a bounded walk over a syntax tree, and the test for `Astro.props`
-// (through the `as` and parentheses a component may wrap it in). The prop
-// model (propModel/) and the Properties panel's editor
-// (electron/properties/propertySyntax.ts, which re-exports these) read the
-// same nodes the same way.
 import ts from 'typescript';
 import { assert } from '../../shared/core/assert';
-import { PROPERTY_LIMITS } from '../../shared/properties/propertyEditing';
 
 export function syntaxNodes(root: ts.Node): readonly ts.Node[] {
-  const pending = [root];
-  const output: ts.Node[] = [];
-  // Every node is visited once and the node budget caps both work and memory.
-  for (let index = 0; index < pending.length; index += 1) {
-    assert(pending.length <= PROPERTY_LIMITS.nodesMax, 'TypeScript node budget');
-    const node = pending[index];
-    assert(node !== undefined, 'Queued syntax node exists');
-    output.push(node);
+  const nodes: ts.Node[] = [root];
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    assert(node !== undefined, 'syntaxNodes: a queued node exists');
     node.forEachChild((child) => {
-      pending.push(child);
+      assert(child.pos >= node.pos, 'syntaxNodes: a child starts inside its parent');
+      assert(child.end <= node.end, 'syntaxNodes: a child ends inside its parent');
+      nodes.push(child);
     });
   }
-  return output;
+  assert(nodes[0] === root, 'syntaxNodes: the walk starts at the root');
+  return nodes;
 }
 
 export function isAstroProps(node: ts.Node | undefined): boolean {
@@ -33,16 +25,18 @@ export function isAstroProps(node: ts.Node | undefined): boolean {
   }
   return ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'Astro' && node.name.text === 'props';
 }
-// `(Astro.props as Props)` nests a wrapper or two; a hundred is a generated file.
-const PROPS_WRAPPER_DEPTH_MAX = 128;
-function isAstroPropsUnwrap(node: ts.Node): boolean {
-  let current = node;
-  for (let depth = 0; depth < PROPS_WRAPPER_DEPTH_MAX; depth += 1) {
-    if (ts.isAsExpression(current) || ts.isParenthesizedExpression(current)) {
-      current = current.expression;
-    } else {
-      return isAstroProps(current);
-    }
+function isAstroPropsUnwrap(node: ts.AsExpression | ts.ParenthesizedExpression): boolean {
+  let current: ts.Expression = node;
+  for (let wrapper = wrapperOf(current); wrapper !== undefined; wrapper = wrapperOf(current)) {
+    assert(wrapper.expression.end <= wrapper.end, 'isAstroPropsUnwrap: the wrapped expression is inside its wrapper');
+    current = wrapper.expression;
   }
-  assert(false, 'Astro.props wrapper depth is bounded');
+  return isAstroProps(current);
+}
+
+function wrapperOf(node: ts.Expression): ts.AsExpression | ts.ParenthesizedExpression | undefined {
+  if (ts.isAsExpression(node)) {
+    return node;
+  }
+  return ts.isParenthesizedExpression(node) ? node : undefined;
 }

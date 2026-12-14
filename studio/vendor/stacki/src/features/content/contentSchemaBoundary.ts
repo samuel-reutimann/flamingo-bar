@@ -1,5 +1,3 @@
-// Content schemas are supplied by a project-owned dev server. Parse every used
-// field and bound both depth and total work before constructing form controls.
 import { BOUNDARY_LIMITS, boolean, count, data, dictionary, list, object, optional, text } from '../../../shared/core/boundary';
 import type { ContentSchema } from './contentSchemaTypes';
 

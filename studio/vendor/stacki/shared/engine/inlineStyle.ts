@@ -1,17 +1,7 @@
-// One declaration of an inline `style` attribute, edited in place (plan §3.3,
-// `set-inline-style`). The rest of the attribute keeps its bytes — its order,
-// spacing, comments and the declarations nobody touched — so an edit to one
-// property never rewrites another, and an outside edit to another property
-// maps instead of conflicting.
-//
-// One implementation for both sides: the planner splices the edits this
-// returns into the file, and the renderer applies the same edits to its model
-// value, so the two cannot disagree about what "set `color`" means.
 import { assert } from '../core/assert';
 import { LIMITS } from '../core/limits';
 import type { StyleDeclaration } from './intent';
 
-/** A replacement inside the style text, in UTF-16 offsets of that text. */
 export interface StyleTextEdit {
   readonly start: number;
   readonly end: number;
@@ -20,25 +10,40 @@ export interface StyleTextEdit {
 
 export type StyleEditResult =
   | { readonly tag: 'edited'; readonly edits: readonly StyleTextEdit[]; readonly text: string }
-  /** The property is declared twice: which one the browser uses is a
-   * cascade question, and editing either is a guess. */
   | { readonly tag: 'ambiguous' }
-  /** The text is not a plain declaration list (unbalanced brackets, a
-   * declaration without a colon): edit it as a whole attribute instead. */
   | { readonly tag: 'unreadable' };
 
 interface Declaration {
   readonly property: string;
-  /** The declaration from its property's first character. */
   readonly start: number;
-  /** The trimmed value. */
   readonly valueStart: number;
   readonly valueEnd: number;
-  /** Past the `;` that ends it, or the trimmed value's end for the last one. */
   readonly end: number;
 }
 
-/** Set or remove one property. Removing an absent property changes nothing. */
+export interface InlineDeclaration {
+  readonly property: string;
+  readonly value: string;
+  readonly important: boolean;
+}
+
+const IMPORTANT_FLAG = /\s*!\s*important\s*$/i;
+
+export function readInlineStyle(text: string): readonly InlineDeclaration[] | undefined {
+  assert(text.length <= LIMITS.attrCharsMax, 'A style value is inside the attribute bound');
+  const declarations = scanDeclarations(text);
+  if (declarations === undefined) {
+    return undefined;
+  }
+  const read = declarations.map((found): InlineDeclaration => {
+    const raw = text.slice(found.valueStart, found.valueEnd);
+    const important = IMPORTANT_FLAG.test(raw);
+    return { property: found.property, value: important ? raw.replace(IMPORTANT_FLAG, '') : raw, important };
+  });
+  assert(read.length === declarations.length, 'readInlineStyle: one reading per declaration');
+  return read;
+}
+
 export function editInlineStyle(text: string, property: string, declaration: StyleDeclaration): StyleEditResult {
   assert(text.length <= LIMITS.attrCharsMax, 'A style value is inside the attribute bound');
   const declarations = scanDeclarations(text);
@@ -54,17 +59,12 @@ export function editInlineStyle(text: string, property: string, declaration: Sty
   return { tag: 'edited', edits, text: applyStyleEdits(text, edits) };
 }
 
-/** The one declaration that turns `before` into `after` — set to a value, or
- * removed — when there is exactly one and editInlineStyle writes exactly
- * `after` for it; undefined for anything else (several changes, a reordered
- * or reformatted list), which is then a whole-attribute edit. */
 export function singleDeclarationChange(before: string, after: string): { readonly property: string; readonly declaration: StyleDeclaration } | undefined {
   const old = scanDeclarations(before);
   const next = scanDeclarations(after);
   if (old === undefined || next === undefined) {
     return undefined;
   }
-  // A property's one value, or undefined when it is absent or declared twice.
   const value = (list: readonly Declaration[], text: string, property: string) => {
     const found = list.filter((entry) => sameProperty(entry.property, property));
     if (found.length !== 1) {
@@ -112,8 +112,6 @@ function setEdits(
   }
   const last = declarations[declarations.length - 1];
   if (last === undefined) {
-    // Nothing declared yet: the new declaration is the whole value, placed
-    // where the text has anything but whitespace, or at its start.
     const at = text.trimEnd().length;
     return [{ start: at, end: at, text: `${property}: ${value}` }];
   }
@@ -132,13 +130,11 @@ function removeEdits(text: string, declarations: readonly Declaration[], found: 
   if (next !== undefined) {
     return [{ start: found.start, end: next.start, text: '' }];
   }
-  // The last one: take the space before it, so no trailing gap is left.
   const previous = declarations[index - 1];
   const from = previous === undefined ? found.start : text.slice(0, found.start).trimEnd().length;
   return [{ start: from, end: found.end, text: '' }];
 }
 
-// CSS property names are ASCII case-insensitive; custom properties are not.
 function sameProperty(left: string, right: string): boolean {
   if (left.startsWith('--')) {
     return left === right;
@@ -146,8 +142,6 @@ function sameProperty(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
 }
 
-// Top-level `;` splits declarations; brackets and quotes hide it (`url(a;b)`,
-// `content: ";"`). Every loop walks the text once.
 function scanDeclarations(text: string): readonly Declaration[] | undefined {
   const pieces = splitTopLevel(text);
   if (pieces === undefined) {

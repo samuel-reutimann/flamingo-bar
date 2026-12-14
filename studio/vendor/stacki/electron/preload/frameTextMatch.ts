@@ -1,21 +1,45 @@
-// A source text region is authoritative. A fallback may ignore animation wrappers,
-// but never an authored child element, duplicate text, or changed rendered words.
-import type { CanvasTextTarget } from '../../shared/properties/canvasText';
+import { CANVAS_TEXT_LIMIT, type CanvasTextCatalog, type CanvasTextCopy, type CanvasTextTarget } from '../../shared/properties/canvasText';
 import { assert } from '../../shared/core/assert';
 import { elementsWithPath, pathsOf, runsOf } from './frameRegions';
+import { textEditorRoot } from './frameTextSelection';
 
 export interface TextMatch {
   readonly nodes: readonly Text[];
   readonly element: Element;
 }
+export function elementsAt(x: number, y: number, first?: Element): Element[] {
+  const found: Element[] = first === undefined ? [] : [first];
+  const stack: readonly (Element | undefined)[] =
+    typeof document.elementsFromPoint === 'function'
+      ? document.elementsFromPoint(x, y)
+      : typeof document.elementFromPoint === 'function'
+        ? [document.elementFromPoint(x, y) ?? undefined]
+        : [];
+  for (const element of stack) {
+    if (element !== undefined && !found.includes(element) && found.length < 24) {
+      found.push(element);
+    }
+  }
+  return found;
+}
+
+export function inCopy(copy: CanvasTextCopy | undefined, element: Element): boolean {
+  if (copy === undefined) {
+    return true;
+  }
+  const carriers = elementsWithPath(copy.path).slice(0, 2_000);
+  const roots = carriers.filter((carrier) => !carriers.some((other) => other !== carrier && other.contains(carrier)));
+  roots.sort((left, right) => (left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  if (roots.length !== copy.of) {
+    return true;
+  }
+  return roots.findIndex((root) => root.contains(element)) === copy.index;
+}
+
 export function matchCanvasText(target: CanvasTextTarget, clicked: Element): TextMatch | undefined {
-  // Every element carrying the path around the click is on the click's own
-  // ancestor chain, so they nest: a component that passes its slot on to a
-  // wrapper (a Section's container) tags each level. The innermost one is the
-  // closest the instance comes to the words.
   const parents = elementsWithPath(target.parent).filter((parent) => parent.contains(clicked));
   const parent = parents.find((outer) => parents.every((inner) => inner === outer || !outer.contains(inner)));
-  if (!parent || (target.kind === 'element' && parent.localName !== target.tag)) {
+  if (!parent || (target.kind === 'element' && parent.localName !== target.tag) || !inCopy(target.copy, parent)) {
     return undefined;
   }
   let ancestor: Element | undefined = clicked;
@@ -39,10 +63,6 @@ export function matchCanvasText(target: CanvasTextTarget, clicked: Element): Tex
   if (target.siblings.some((path) => elementsWithPath(path).filter((element) => parent.contains(element)).length !== 1)) {
     return undefined;
   }
-  // The words are looked for from the clicked element outwards: a component
-  // may render other text of its own beside the slot (a slider's cards beside
-  // its heading), which would join the slot's words in one run if the search
-  // started at the instance's outermost element.
   let scope: Element | undefined = clicked;
   for (let depth = 0; scope && depth < 32; depth++) {
     const matches = textGroups(scope, target).filter((nodes) => sameText(nodes, target.value));
@@ -52,10 +72,6 @@ export function matchCanvasText(target: CanvasTextTarget, clicked: Element): Tex
     if (scope === parent || matches.length > 1) {
       return undefined;
     }
-    // A component's own element that does not hold the words is a part the
-    // component drew itself (a button's arrow, a slider's card): the click
-    // landed on it, not on the slot, so it never reaches out to the slot's
-    // text beside it. That click opens the component instead.
     if (textBoundaryOf(scope, target) === 'component') {
       return undefined;
     }
@@ -64,33 +80,37 @@ export function matchCanvasText(target: CanvasTextTarget, clicked: Element): Tex
   return undefined;
 }
 
-// The text node at a position inside HTML a prop rendered (`set:html`), which
-// carries no canvas paths. It must still read what the prop says it reads.
 function segmentMatch(parent: Element, target: CanvasTextTarget, segment: number): TextMatch | undefined {
   const walker = document.createTreeWalker(parent, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  let leading = 0;
   let node = walker.nextNode();
-  for (let index = 0; node && index < segment && index < 1_000; index++) {
+  for (let index = 0; node && index < SEGMENT_NODES_MAX && texts.length <= segment + leading; index++) {
+    if (node instanceof Text) {
+      if (leading === texts.length && leading < PADDING_NODES_MAX && node.data.trim() === '') {
+        leading++;
+      }
+      texts.push(node);
+    }
     node = walker.nextNode();
   }
-  if (!(node instanceof Text) || !sameText([node], target.value)) {
-    return undefined;
+  assert(leading <= PADDING_NODES_MAX, 'The blank nodes skipped stay within their bound');
+  for (let skipped = leading; skipped >= 0; skipped--) {
+    const found = texts[segment + skipped];
+    if (found !== undefined && sameText([found], target.value)) {
+      return { nodes: [found], element: parent };
+    }
   }
-  return { nodes: [node], element: parent };
+  return undefined;
 }
 
-// How an element inside the searched scope bears on the words looked for:
-// `authored` — a child the caller wrote, or one that never holds slot text
-// (a script, an unknown element of the page's own) — ends a run and is not
-// entered; `component` — an element the component itself drew — ends a run
-// but is entered, since it may wrap the slot; `transparent` — an untagged
-// wrapper such as an animation's split spans — joins the runs either side.
+const SEGMENT_NODES_MAX = 1_000;
+const PADDING_NODES_MAX = 4;
+
 type TextBoundary = 'authored' | 'component' | 'transparent';
 
 function textGroups(parent: Element, target: CanvasTextTarget): Text[][] {
   const groups: Text[][] = [[]];
-  // A component element's children are followed by a marker that starts a
-  // new run once they are read, so its own words (a button's arrow) never
-  // join the slot's words that sit beside it.
   const queue: (Node | 'break')[] = Array.from(parent.childNodes).reverse();
   let count = 0;
   while (queue.length > 0 && count++ < 1_000) {
@@ -126,8 +146,6 @@ function textGroups(parent: Element, target: CanvasTextTarget): Text[][] {
 function textBoundaryOf(element: Element, target: CanvasTextTarget): TextBoundary {
   const paths = pathsOf(element);
   const namespace = target.parent.slice(0, target.parent.lastIndexOf('|') + 1);
-  // Component-owned wrappers are not authored children of the slot. Their own
-  // namespace can be crossed, while every child authored by the caller stays protected.
   const authored = paths.some((path) => {
     if (path === target.parent || path === target.path) {
       return false;
@@ -146,11 +164,6 @@ function textBoundaryOf(element: Element, target: CanvasTextTarget): TextBoundar
   if (['SCRIPT', 'STYLE', 'TEXTAREA', 'SELECT', 'SVG'].includes(element.tagName)) {
     return 'authored';
   }
-  // The instance's own elements (tagged with its path) hold the slot; other
-  // tagged elements were drawn by the component; untagged ones are runtime
-  // wrappers the component's script added around the words.
-  // An element inside the text's own region (an expression's markup) belongs
-  // to the words, not beside them.
   if (paths.includes(target.parent) || paths.includes(target.path)) {
     return 'transparent';
   }
@@ -159,7 +172,6 @@ function textBoundaryOf(element: Element, target: CanvasTextTarget): TextBoundar
 
 function sameText(nodes: readonly Text[], expected: string): boolean {
   const actual = nodes.map((node) => node.data).join('');
-  // HTML collapses ASCII whitespace, but NBSP and other meaningful characters remain exact.
   const normalize = (value: string) => value.replace(/[\t\r\n ]+/g, ' ').trim();
   return normalize(actual) === normalize(expected);
 }
@@ -174,4 +186,74 @@ export function canvasTextRect(match: TextMatch): DOMRect | undefined {
   range.setStartBefore(first);
   range.setEndAfter(last);
   return range.getBoundingClientRect();
+}
+
+export interface TextRun {
+  readonly target: CanvasTextTarget;
+  readonly match: TextMatch;
+}
+
+const RUN_NODES_MAX = 1_000;
+const ANCESTORS_MAX = 32;
+
+export function textRunsAround(catalog: CanvasTextCatalog, opened: TextRun): readonly TextRun[] {
+  const root = textEditorRoot(opened.match);
+  if (!root || opened.target.literal !== true) {
+    return [opened];
+  }
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const claimed = new Set<Node>();
+  let runs: TextRun[] = [];
+  let found = false;
+  let node = walker.nextNode();
+  for (let count = 0; node; count++) {
+    if (count >= RUN_NODES_MAX) {
+      return [opened];
+    }
+    if (!claimed.has(node)) {
+      const run = node instanceof Text && opened.match.nodes.includes(node) ? opened : neighbourRun(catalog, opened, node);
+      if (run) {
+        found ||= run === opened;
+        runs.push(run);
+        run.match.nodes.forEach((text) => claimed.add(text));
+      } else if (node.textContent?.trim()) {
+        if (found) {
+          break;
+        }
+        runs = [];
+      }
+    }
+    node = walker.nextNode();
+  }
+  assert(runs.includes(opened), 'The opened run is among its neighbours');
+  return runs.flatMap((run) => run.match.nodes).reduce((total, text) => total + text.length, 0) <= CANVAS_TEXT_LIMIT ? runs : [opened];
+}
+
+function neighbourRun(catalog: CanvasTextCatalog, opened: TextRun, node: Node): TextRun | undefined {
+  const element = node.parentElement;
+  if (!element || !(node instanceof Text)) {
+    return undefined;
+  }
+  const around = pathsAround(element);
+  for (const target of catalog.targets) {
+    if (target.literal === true && target.key !== opened.target.key && target.parent === opened.target.parent) {
+      if (target.scope === undefined || around.has(target.scope)) {
+        const match = matchCanvasText(target, element);
+        if (match?.nodes.includes(node)) {
+          return { target, match };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function pathsAround(element: Element): ReadonlySet<string> {
+  const paths = new Set<string>();
+  let current: Element | undefined = element;
+  for (let depth = 0; current && depth < ANCESTORS_MAX; depth++) {
+    pathsOf(current).forEach((path) => paths.add(path));
+    current = current.parentElement ?? undefined;
+  }
+  return paths;
 }

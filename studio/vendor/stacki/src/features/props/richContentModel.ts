@@ -1,5 +1,3 @@
-// Inline serialization preserves expression spelling and harmless markup while
-// bounding source/DOM traversal. DOM reads produce fresh nodes without source IDs.
 import { BIND_PATH_RE } from '../../editor/bindings';
 import type { Attr } from '../../../shared/page/pageNode';
 import { assert } from '../../../shared/core/assert';
@@ -10,7 +8,7 @@ export interface InlineCandidate {
   readonly kind: string;
   readonly name?: string;
   readonly value?: string;
-  readonly props?: Readonly<Record<string, { readonly type: string; readonly value?: string } | undefined>>;
+  readonly props?: Readonly<Record<string, { readonly type: string; readonly value?: string } | undefined>> | undefined;
   readonly children?: readonly InlineCandidate[] | undefined;
 }
 export interface InlineExpression {
@@ -30,8 +28,6 @@ export type InlineNode =
 
 export const INLINE_TAGS: ReadonlySet<string> = new Set(['strong', 'em', 'b', 'i', 'sup', 'sub', 'code', 'a', 'span', 'br', 'small', 'mark', 'u', 's']);
 
-// A simple interpolation like {index + 1}: single braces, no JSX inside —
-// editable as literal text (Astro re-parses braces as an expression anyway).
 export const isSimpleExpr = (node: InlineCandidate): node is InlineExpression =>
   node.kind === 'expr' && typeof node.value === 'string' && /^\{[^{}]*\}$/.test(node.value) && !node.value.includes('<');
 
@@ -59,8 +55,6 @@ export function isInlineOnly<T extends InlineCandidate>(children: readonly T[] |
     ) {
       return false;
     }
-    // A void element (`<br>`) carries `children: undefined`; a node with no
-    // `children` key at all is malformed (shared/page/pageNode.ts: PairedNode).
     if (!('children' in node)) {
       return false;
     }
@@ -74,16 +68,8 @@ export function isInlineOnly<T extends InlineCandidate>(children: readonly T[] |
 
 const esc = (text: string | undefined) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-// Which expressions become chips: a PLAIN PATH does — `{post.data.title}` is
-// one thing, and the way to change it is to choose another, not to retype it
-// character by character. A computed expression stays literal, editable text,
-// because a chip is atomic and turning `{index + 1}` into one would take away
-// the only way to fix the "+ 1". The same rule the prop fields use, so a
-// binding looks the same wherever it appears.
 export function isChippable(inner: string | undefined) {
   const text = String(inner || '').trim();
-  // `{true}`, `{0}`, `{" "}` — expressions, but nothing is bound in them, and
-  // a chip would take away the only way to change what they say.
   if (/^(true|false|null|undefined)$/.test(text) || /^[-+]?(\d+\.?\d*|\.\d+)$/.test(text)) {
     return false;
   }
@@ -93,7 +79,6 @@ export function isChippable(inner: string | undefined) {
 export function nodesToHtml(nodes: readonly InlineNode[] | undefined, chippable: (text: string) => boolean = isChippable): string {
   return richSerialize(nodes ?? [], new Budget(LIMITS.treeNodesMax), 0, chippable);
 }
-// The node count one walk may still visit, shared by every level of that walk.
 class Budget {
   private remaining: number;
   constructor(limit: number) {
@@ -111,19 +96,13 @@ function richSerialize(nodes: readonly InlineNode[], budget: Budget, depth: numb
   for (const node of nodes) {
     budget.take(1, 'RichContent: serialization node limit exceeded');
     if (node.kind === 'text') {
-      // Braces in text are text: drawn as literal, so reading the field back
-      // (richReadDOM) keeps them, where typed `{name}` would become a binding.
       out += /[{}]/.test(node.value) ? `<span ${LITERAL_ATTRIBUTE}="">${esc(node.value)}</span>` : esc(node.value);
     } else if (node.kind === 'expr') {
-      // An atomic chip: contentEditable=false makes the caret step over it
-      // as one unit, so it can't be part-deleted into broken code, while
-      // text either side stays editable. The braces live in data-expr; the
-      // label reads better without them.
       const inner = node.value.replace(/^\{|\}$/g, '').trim();
       if (chippable(inner)) {
         out += `<span class="expr-chip" contenteditable="false" data-expr="${esc(node.value).replace(/"/g, '&quot;')}">${esc(node.preview ?? inner)}</span>`;
       } else {
-        out += esc(node.value); // shown as literal {expr} text
+        out += esc(node.value);
       }
     } else {
       const attrs = Object.entries(node.props || {})
@@ -172,21 +151,9 @@ function richReadDOM(element: Element, budget: Budget, depth: number): InlineNod
   }
   return out;
 }
-// The text the field emits is the value the parser will hold once the save
-// is written and read back (textValueCanonical): runs of whitespace squeeze
-// to one space, one kept at either boundary, and a U+00A0 stays itself. The
-// browser renders the same thing either way, but every save echoes back
-// through the parser, and a value that comes back different from the last
-// emission makes the field's sync rewrite the DOM and reset the caret.
-/**
- * Marks text that is text whatever it holds: pasted words, and text with
- * braces in it. The field turns `{name}` typed into its text into a binding,
- * which pasted code (`import { Pidgin }`, `{ apiKey: "…" }`) is not: read as
- * expressions, they wrote code into the page that did not compile.
- */
 export const LITERAL_ATTRIBUTE = 'data-rich-literal';
+export const CARET_BREAK_ATTRIBUTE = 'data-rich-caret';
 
-// A literal run: its text as text (the canonical value, as any text), and its line breaks.
 function richReadLiteral(node: Element, budget: Budget): InlineNode[] {
   const out: InlineNode[] = [];
   for (const child of node.childNodes) {
@@ -235,7 +202,7 @@ function richReadElement(node: Element, budget: Budget, depth: number): InlineNo
     name = 'em';
   }
   if (name === 'br') {
-    return [{ kind: 'element', name: 'br', props: {}, children: undefined }];
+    return node.hasAttribute(CARET_BREAK_ATTRIBUTE) ? [] : [{ kind: 'element', name: 'br', props: {}, children: undefined }];
   }
   const children = richReadDOM(node, budget, depth + 1);
   if (!INLINE_TAGS.has(name)) {
@@ -256,4 +223,31 @@ function richReadElement(node: Element, budget: Budget, depth: number): InlineNo
 export function isDOMElement(node: Node | undefined): node is Element {
   const ElementType = node?.ownerDocument?.defaultView?.Element;
   return !!ElementType && node instanceof ElementType;
+}
+
+export function withoutTrailingBreaks(nodes: readonly InlineNode[], depth = 0): InlineNode[] {
+  assert(depth <= LIMITS.treeDepthMax, 'RichContent: trailing-break depth limit exceeded');
+  const out = [...nodes];
+  for (let guard = 0; guard <= nodes.length && out.length > 0; guard++) {
+    const last = out[out.length - 1];
+    assert(last !== undefined, 'RichContent: the last node exists');
+    if (last.kind === 'element' && last.name === 'br') {
+      out.pop();
+    } else if (last.kind === 'text' && last.value.trim() === '' && out.length > 1) {
+      out.pop();
+    } else if (last.kind === 'element' && last.children !== undefined && last.children.length > 0) {
+      const inner = withoutTrailingBreaks(last.children, depth + 1);
+      if (inner.length === last.children.length) {
+        break;
+      }
+      if (inner.length > 0) {
+        out[out.length - 1] = { ...last, children: inner };
+        break;
+      }
+      out.pop();
+    } else {
+      break;
+    }
+  }
+  return out;
 }

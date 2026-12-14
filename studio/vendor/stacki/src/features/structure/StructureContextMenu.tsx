@@ -1,9 +1,15 @@
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import { useDefaultsMenu } from './defaultsMenu';
+import { useUnlinkMenu } from './unlinkMenu';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import Popup from '../../ui/Popup';
 import { ChevronRightIcon } from '../../ui/Icons';
 import { currentDesktopPlatform, shortcutLabel } from '../../lib/shortcutLabel';
+import { useShortcutTip } from '../../ui/shortcutTip';
+import { wrapShortcutLabel } from '../../editor/wrapShortcuts';
 
-export type ContextAction = 'defaults' | 'open' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'div' | 'a';
+export type ContextAction =
+  'defaults' | 'open' | 'canvas' | 'add-to-chat' | 'unlink' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'div' | 'a' | 'convert-div' | 'convert-span';
 export interface ContextPosition {
   readonly left: number;
   readonly top: number;
@@ -14,28 +20,40 @@ interface MenuProps {
   readonly position: ContextPosition;
   readonly component: boolean;
   readonly canOpen: boolean;
+  readonly openCanvas: 'enabled' | 'disabled' | 'absent';
   readonly canSetDefaults: boolean;
   readonly canWrapBox: boolean;
   readonly canWrapLink: boolean;
+  readonly plainText: boolean;
+  readonly canConvertDiv: boolean;
+  readonly canConvertSpan: boolean;
   readonly canPaste: boolean;
   readonly canCut: boolean;
+  readonly canCopy: boolean;
+  readonly canDuplicate: boolean;
+  readonly canDelete: boolean;
+  readonly canUnlink: boolean;
   readonly protectedNode: boolean;
+  readonly addToChat: 'enabled' | 'disabled' | 'absent';
   readonly onClose: () => void;
   readonly onAction: (action: ContextAction) => void;
 }
 
 export function ContextMenu(props: MenuProps) {
+  const defaultsMenu = useDefaultsMenu();
+  const translate = useTranslate();
   const ref = useRef<HTMLDivElement>(null);
   useMenuPosition(ref, props.position);
   const shortcut = (key: string): string => shortcutLabel(key, 'primary', currentDesktopPlatform());
   return (
     <Popup
       mode="popover"
+      keepOnScroll
       onClose={props.onClose}
       ref={ref}
       role="menu"
       tabIndex={-1}
-      label="Element actions"
+      label={translate('structure.menu.label')}
       className="ctx-menu"
       style={{ left: props.position.left, top: props.position.top, width: 220 }}
       onKeyDown={(event) => {
@@ -46,32 +64,54 @@ export function ContextMenu(props: MenuProps) {
       }}
     >
       {props.component && <ComponentMenuHeader {...props} />}
-      <WrapMenu {...props} />
+      {props.addToChat !== 'absent' && (
+        <>
+          <MenuItem
+            label={translate('workspace.code.addToChat')}
+            shortcut={shortcut('L')}
+            disabled={props.addToChat === 'disabled'}
+            onSelect={() => props.onAction('add-to-chat')}
+          />
+          <div className="ctx-divider" role="separator" />
+        </>
+      )}
+      {props.plainText ? <ConvertMenu {...props} /> : <WrapMenu {...props} />}
       <div className="ctx-divider" role="separator" />
-      <MenuItem label="Cut" disabled={!props.canCut} onSelect={() => props.onAction('cut')} />
-      <MenuItem label="Copy" shortcut={shortcut('C')} disabled={props.protectedNode} onSelect={() => props.onAction('copy')} />
-      <MenuItem label="Paste" shortcut={shortcut('V')} disabled={!props.canPaste} onSelect={() => props.onAction('paste')} />
-      <MenuItem label="Duplicate" shortcut={shortcut('D')} disabled={props.protectedNode} onSelect={() => props.onAction('duplicate')} />
+      <MenuItem label={translate('structure.menu.cut')} disabled={!props.canCut} onSelect={() => props.onAction('cut')} />
+      <MenuItem label={translate('structure.menu.copy')} shortcut={shortcut('C')} disabled={!props.canCopy} onSelect={() => props.onAction('copy')} />
+      <MenuItem label={translate('structure.menu.paste')} shortcut={shortcut('V')} disabled={!props.canPaste} onSelect={() => props.onAction('paste')} />
       <MenuItem
-        label="Delete"
+        label={translate('structure.menu.duplicate')}
+        shortcut={shortcut('D')}
+        disabled={!props.canDuplicate}
+        onSelect={() => props.onAction('duplicate')}
+      />
+      <MenuItem
+        label={translate('structure.menu.delete')}
         shortcut={currentDesktopPlatform() === 'darwin' ? '⌫' : 'Del'}
-        disabled={props.protectedNode}
+        disabled={!props.canDelete}
         onSelect={() => props.onAction('delete')}
       />
-      {props.component && (
+      {props.component && defaultsMenu === 'offered' && (
         <>
           <div className="ctx-divider" role="separator" />
-          <MenuItem label="Set component defaults" disabled={!props.canSetDefaults} onSelect={() => props.onAction('defaults')} />
+          <MenuItem label={translate('structure.menu.setDefaults')} disabled={!props.canSetDefaults} onSelect={() => props.onAction('defaults')} />
         </>
       )}
     </Popup>
   );
 }
 
-function ComponentMenuHeader(props: Pick<MenuProps, 'canOpen' | 'onAction'>) {
+function ComponentMenuHeader(props: Pick<MenuProps, 'canOpen' | 'openCanvas' | 'canUnlink' | 'onAction'>) {
+  const translate = useTranslate();
+  const unlink = useUnlinkMenu();
   return (
     <>
-      <MenuItem label="Open component" disabled={!props.canOpen} onSelect={() => props.onAction('open')} />
+      <MenuItem label={translate('structure.menu.openComponent')} disabled={!props.canOpen} onSelect={() => props.onAction('open')} />
+      {props.openCanvas !== 'absent' && (
+        <MenuItem label={translate('componentCanvas.menu.open')} disabled={props.openCanvas === 'disabled'} onSelect={() => props.onAction('canvas')} />
+      )}
+      {unlink !== undefined && <MenuItem label={unlink.label} disabled={!props.canUnlink} onSelect={() => props.onAction('unlink')} />}
       <div className="ctx-divider" role="separator" />
     </>
   );
@@ -90,19 +130,51 @@ function MenuItem({
   readonly title?: string;
   readonly onSelect?: () => void;
 }) {
+  const { props, tip } = useShortcutTip(label, shortcut);
   return (
-    <button type="button" role="menuitem" className="ctx-menu-item" disabled={disabled} aria-disabled={disabled} title={title} onClick={onSelect}>
-      <span>{label}</span>
-      {shortcut && <span className="ctx-shortcut">{shortcut}</span>}
-    </button>
+    <>
+      <button
+        type="button"
+        role="menuitem"
+        className="ctx-menu-item"
+        disabled={disabled}
+        aria-disabled={disabled}
+        data-tooltip={title}
+        onClick={onSelect}
+        {...props}
+      >
+        <span>{label}</span>
+      </button>
+      {tip}
+    </>
   );
 }
 
 function WrapMenu(props: MenuProps) {
+  const translate = useTranslate();
+  const platform = currentDesktopPlatform();
+  return (
+    <Submenu label={translate('structure.menu.wrapIn')} disabled={!props.canWrapBox && !props.canWrapLink}>
+      <MenuItem label="div" shortcut={wrapShortcutLabel('div', platform)} disabled={!props.canWrapBox} onSelect={() => props.onAction('div')} />
+      <MenuItem label="<a>" shortcut={wrapShortcutLabel('a', platform)} disabled={!props.canWrapLink} onSelect={() => props.onAction('a')} />
+    </Submenu>
+  );
+}
+
+function ConvertMenu(props: MenuProps) {
+  const translate = useTranslate();
+  return (
+    <Submenu label={translate('structure.menu.convertTo')} disabled={!props.canConvertDiv && !props.canConvertSpan}>
+      <MenuItem label="div" disabled={!props.canConvertDiv} onSelect={() => props.onAction('convert-div')} />
+      <MenuItem label="span" disabled={!props.canConvertSpan} onSelect={() => props.onAction('convert-span')} />
+    </Submenu>
+  );
+}
+
+function Submenu({ label, disabled, children }: { readonly label: string; readonly disabled: boolean; readonly children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const submenu = useRef<HTMLDivElement>(null);
-  const disabled = !props.canWrapBox && !props.canWrapLink;
   useSubmenuPosition(submenu, trigger, open ? 'open' : 'closed');
   return (
     <div className="ctx-wrap" onMouseEnter={() => setOpen(!disabled)} onMouseLeave={() => setOpen(false)}>
@@ -126,7 +198,7 @@ function WrapMenu(props: MenuProps) {
           }
         }}
       >
-        <span>Wrap in</span>
+        <span>{label}</span>
         <ChevronRightIcon size={12} />
       </button>
       {open && (
@@ -136,7 +208,7 @@ function WrapMenu(props: MenuProps) {
           onClose={() => setOpen(false)}
           ref={submenu}
           role="menu"
-          label="Wrap in"
+          label={label}
           className="ctx-menu ctx-submenu"
           onKeyDown={(event) => {
             if (event.key === 'ArrowLeft' || event.key === 'Escape') {
@@ -147,8 +219,7 @@ function WrapMenu(props: MenuProps) {
             }
           }}
         >
-          <MenuItem label="div" disabled={!props.canWrapBox} onSelect={() => props.onAction('div')} />
-          <MenuItem label="<a>" disabled={!props.canWrapLink} onSelect={() => props.onAction('a')} />
+          {children}
         </Popup>
       )}
     </div>
@@ -212,7 +283,6 @@ function useMenuPosition(ref: React.RefObject<HTMLDivElement>, position: Context
     const top = Math.min(position.top, window.innerHeight - bounds.height - 8);
     menu.style.left = `${Math.max(8, left)}px`;
     menu.style.top = `${Math.max(8, top)}px`;
-    // Pointer-opened menus receive keys without preselecting an action.
     menu.focus({ preventScroll: true });
   }, [ref, position]);
 }

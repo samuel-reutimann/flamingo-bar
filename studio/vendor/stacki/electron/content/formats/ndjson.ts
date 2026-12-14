@@ -1,10 +1,3 @@
-// One JSON object per line. The format's whole point is that a line is a
-// record, so a record is rewritten by rewriting its line — and every other line
-// comes out byte-identical, which is what keeps a five-record file's diff to
-// the one record that changed.
-//
-// Never pretty-printed: a record spread over several lines is several broken
-// records.
 
 import { LIMITS } from '../../../shared/core/limits';
 import { toRecord, toArray } from '../../../shared/core/record';
@@ -46,8 +39,6 @@ export interface Edit {
 }
 
 const setIn = (target: unknown, path: readonly (string | number)[], value: unknown, depth = 0): unknown => {
-  // The path arrives with an edit from the renderer. One deeper than any value that crosses a
-  // boundary names nothing a record can hold, so the edit fails rather than the stack.
   if (depth > LIMITS.ipcDepthMax) {
     throw new Error('The edit path is nested too deeply.');
   }
@@ -56,18 +47,14 @@ const setIn = (target: unknown, path: readonly (string | number)[], value: unkno
   }
   const [key, ...rest] = path;
   if (key === undefined) {
-    return value; // unreachable: path is non-empty here
+    return value;
   }
   const isIndex = typeof key === 'number';
-  // JSON's null is a value in the file, but there is nothing inside it to write into: like an
-  // absent member, it becomes the container the path asks for.
   const absent = target === undefined || target === null;
   const next = absent ? (isIndex ? [] : {}) : target;
   const list = toArray(next);
   const record = toRecord(next);
   if (!list && !record) {
-    // A primitive where the path says container: the untyped write was a
-    // silent no-op in sloppy mode; keeping it a no-op keeps this total.
     return next;
   }
   if (rest.length === 0) {
@@ -96,10 +83,6 @@ const setIn = (target: unknown, path: readonly (string | number)[], value: unkno
   return next;
 };
 
-/**
- * Edits are { path: [recordIndex, ...rest], value }, indexed over the records
- * the file holds rather than its lines — blank lines and comments are neither.
- */
 function applyEdits(text: string, edits: readonly Edit[]): string {
   if (!edits.length) {
     return text;

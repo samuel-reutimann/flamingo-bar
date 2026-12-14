@@ -1,30 +1,22 @@
-// Clip path: the row's glyph for the shape in use, and the modal the shape
-// editor opens in, loaded only when it is (EffectsSection.tsx).
+import { centralIcon } from '../../ui/central/CentralIcon';
+import { edit as centralEdit } from '../../ui/central/centralGeometry';
 
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import LayerPopover from './LayerPopover';
 import { displayOf } from './model/styleDisplay';
 import { type Props, EffLabel } from './EffectsKit';
+import { SkeletonRows } from '../../ui/Skeleton';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { MessageKey } from '../../lib/i18n/localeContext';
 
-// ─────────────────────────── Section ───────────────────────────
 
-// ─────────────────────────── Clip path ───────────────────────────
 
-// The full clip-path editor is large (~340 KB); lazy-load it so it only enters the
-// bundle when the popup opens. It's fully self-contained (reads the selected element
-// and writes `clip-path` to its native class style itself — no props).
 export const ClipPathEditor = lazy(() => import('./clipPath/ClipPath'));
 
-export const ClipEditIcon = () => (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="M10.5 2.5 13.5 5.5 6 13l-3.5.5L3 10l7.5-7.5Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-  </svg>
-);
+export const ClipEditIcon = centralIcon(centralEdit);
 
 export const CLIP_GLYPH_SHAPE_PATH = 'M8 .5c.4 4.3 2.8 6.8 7.5 7.5-4.7.7-7.1 3.2-7.5 7.5-.4-4.3-2.8-6.8-7.5-7.5' + 'C5.2 7.3 7.6 4.8 8 .5Z';
 
-// Canonical shape glyphs mirroring the editor's preset picker, so the trigger reads at
-// a glance. Local (not imported from the editor) to keep that module out of the bundle.
 export function ClipGlyph({ type }: { type: string }) {
   const cls = 'embed-editor_clip-trigger-glyph';
   switch (type) {
@@ -73,8 +65,18 @@ export function ClipGlyph({ type }: { type: string }) {
   }
 }
 
-// A cheap classifier for the trigger label — names the shape without pulling the huge
-// editor module (and its full parser) into the main bundle.
+const CLIP_TYPE_KEYS: Readonly<Record<string, MessageKey>> = {
+  None: 'style.clipPathRow.typeNone',
+  Polygon: 'style.clipPathRow.typePolygon',
+  Circle: 'style.clipPathRow.typeCircle',
+  Ellipse: 'style.clipPathRow.typeEllipse',
+  Inset: 'style.clipPathRow.typeInset',
+  Path: 'style.clipPathRow.typePath',
+  Shape: 'style.clipPathRow.typeShape',
+  Variable: 'style.clipPathRow.typeVariable',
+  Custom: 'style.clipPathRow.typeCustom',
+};
+
 export function clipPathType(value: string): string {
   const normalized = value.trim().toLowerCase();
   if (!normalized || normalized === 'none') {
@@ -107,35 +109,33 @@ export function clipPathType(value: string): string {
   return 'Custom';
 }
 
-// The editor in the panel's own layer popover, under its row, as Transform and
-// Transitions open: over the right panel, which greys behind it, never over the
-// canvas (a centred window-wide modal, it covered the page being clipped). The
-// editor's clip-path writes are routed to the panel's selected selector via
-// setProp/clearProp (so its own class picker is hidden).
 export function ClipPathModal({ props, anchor, onClose }: { props: Props; anchor: HTMLElement; onClose: () => void }) {
-  // The shape editor has no text to delete `!important` from, so its writes keep
-  // the flag the property already has; the hook writes plain, and this says which.
+  const translate = useTranslate();
   const { important } = displayOf(props.read('clip-path'));
   const { onApply, onClear } = useSettledClipPath({
     clearProp: props.clearProp,
     setProp: (prop, value) => props.setProp(prop, value, important),
     liveSetProp: (prop, value) => props.liveSetProp(prop, value, important),
   });
-  // What the panel shows now, read once: the editor opens on it (ClipPathProps.initialValue).
   const [initialValue] = useState(() => clipPathValueOf(props));
   return (
-    <LayerPopover anchorEl={anchor} onClose={onClose} ariaLabel="Clip path">
+    <LayerPopover anchorEl={anchor} onClose={onClose} ariaLabel={translate('style.clipPathRow.clipPath')}>
       <div className="embed-editor_clip-modal-head">
-        <span className="embed-editor_clip-modal-title">Clip path</span>
+        <span className="embed-editor_clip-modal-title">{translate('style.clipPathRow.clipPath')}</span>
         <div className="embed-editor_clip-modal-actions">
-          {/* Portal target for the editor's shortcut-help control (it renders nothing
-            when this is absent). Provided here since it's no longer a hosted tool. */}
+          {}
           <div id="clip-path_header-shortcuts" />
-          {/* No close button: the popover closes on a click outside it or Escape, as Transform's does. */}
+          {}
         </div>
       </div>
       <div className="embed-editor_clip-modal-body">
-        <Suspense fallback={<div className="embed-editor_clip-loading">Loading editor…</div>}>
+        <Suspense
+          fallback={
+            <div className="embed-editor_clip-loading">
+              <SkeletonRows count={4} />
+            </div>
+          }
+        >
           <ClipPathEditor onApply={onApply} onClear={onClear} hideClassPicker initialValue={initialValue} />
         </Suspense>
       </div>
@@ -143,9 +143,6 @@ export function ClipPathModal({ props, anchor, onClose }: { props: Props; anchor
   );
 }
 
-// Stream fast previews as the shape is dragged; commit authoritatively (with the
-// panel's native→embed fallback) once edits settle, so a drag doesn't fire a read-back
-// per frame. Any un-committed edit is flushed when the popup closes before it settles.
 export function useSettledClipPath({ setProp, liveSetProp, clearProp }: Pick<Props, 'setProp' | 'liveSetProp' | 'clearProp'>) {
   const pending = useRef<string | undefined>(undefined);
   const timer = useRef<number | undefined>(undefined);
@@ -159,8 +156,6 @@ export function useSettledClipPath({ setProp, liveSetProp, clearProp }: Pick<Pro
       pending.current = undefined;
     }
   };
-  // The unmount flush calls the latest render's commit, through a ref, so the effect
-  // runs once.
   const commitRef = useRef(commit);
   useEffect(() => {
     commitRef.current = commit;
@@ -185,23 +180,20 @@ export function useSettledClipPath({ setProp, liveSetProp, clearProp }: Pick<Pro
   return { onApply, onClear };
 }
 
-// The clip-path the panel reads for its selected selector, or the prefixed one.
 function clipPathValueOf({ read }: Pick<Props, 'read'>): string {
   const display = displayOf(read('clip-path'));
   return display.present ? display.value : displayOf(read('-webkit-clip-path')).value;
 }
 
-// The Clip row: the label (blue/clear/provenance like every other prop) + a button
-// showing the current clip-path type. Clicking opens the visual editor popup.
 export function ClipPathRow({ props }: { props: Props }) {
   const { busy } = props;
+  const translate = useTranslate();
   const raw = clipPathValueOf(props);
-  // The trigger the editor opens under, as the element itself once clicked.
   const [open, setOpen] = useState<HTMLElement | undefined>(undefined);
   const type = clipPathType(raw);
   return (
     <div className="embed-editor_size-row">
-      <EffLabel label="Clip" prop="clip-path" props={props} />
+      <EffLabel label={translate('style.clipPathRow.clip')} prop="clip-path" props={props} />
       <button
         type="button"
         className="embed-editor_clip-trigger"
@@ -214,7 +206,7 @@ export function ClipPathRow({ props }: { props: Props }) {
       >
         <span className="embed-editor_clip-trigger-type">
           <ClipGlyph type={type} />
-          <span className="embed-editor_clip-trigger-label">{type}</span>
+          <span className="embed-editor_clip-trigger-label">{CLIP_TYPE_KEYS[type] === undefined ? type : translate(CLIP_TYPE_KEYS[type])}</span>
         </span>
         <ClipEditIcon />
       </button>

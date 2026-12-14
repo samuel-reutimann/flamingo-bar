@@ -17,9 +17,12 @@ export function HistorySection({
   return (
     <div className={`history-section ${open ? 'open' : ''}`}>
       <button className="history-section-head" onClick={onToggle} aria-expanded={open}>
-        {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
         <span className="history-section-title">{title}</span>
         {count !== undefined && <span className="history-section-count">{count}</span>}
+        {}
+        <span className="history-section-chevron" aria-hidden="true">
+          {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+        </span>
       </button>
       {open && children}
     </div>

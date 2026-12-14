@@ -1,8 +1,10 @@
+import { useTranslate } from '../../../lib/i18n/useTranslate';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Popup from '../../../ui/Popup';
 import { colorMode, formatColor, formatHex, hsvaToRgba, parseColor, rgbaToHsl, rgbaToHsva, type ColorMode, type HSVA, type RGBA } from '../model/colorSpace';
 import { dragNote, endDragNotes } from '../../../ui/sound';
 import type { CSSProperties, RefObject } from 'react';
+import { commitInPlace } from '../model/commitStyleInPlace';
 
 type EyeDropperConstructor = new () => { open: () => Promise<{ sRGBHex: string }> };
 
@@ -16,17 +18,10 @@ function readEyeDropper(): EyeDropperConstructor | undefined {
   return isEyeDropperConstructor(candidate) ? candidate : undefined;
 }
 
-// A Webflow-style color chooser popover: a saturation/brightness square, hue and
-// alpha sliders, an eyedropper, and hex / RGB / HSB inputs. Portaled to <body> and
-// anchored under the swatch that opened it, so it clears the panel and any scroll.
-// HSVA is the canonical internal state; output notation follows the input's (hex /
-// rgb / hsl), with alpha forcing the alpha form.
 
 type Props = {
   value: string;
   anchor: DOMRect;
-  /** The swatch that opened the picker — excluded from the outside-close so clicking
-   *  it again toggles closed instead of closing-then-reopening. */
   trigger?: HTMLElement | undefined;
   onChange: (color: string, live: boolean) => void;
   onClose: () => void;
@@ -40,25 +35,14 @@ function checkerStyle(): CSSProperties & { readonly '--picker-checker': string }
   return { '--picker-checker': CHECKER };
 }
 
-/** Whether a report is mid-drag (live) or the release that commits it (final). */
 type DragPhase = 'live' | 'final';
 
-// Track the pointer across a drag on an element, reporting a 0..1 fraction of its
-// width (and, for the 2D square, height). Live during the drag; committed on release.
-// `tall` says the vertical is worth hearing: the saturation square is a surface
-// you drag around in, the hue and alpha bars are a few pixels high, where a
-// fraction of the height is noise rather than intent.
 function useDrag({ tall = false, onMove }: { readonly tall?: boolean; readonly onMove: (fx: number, fy: number, phase: DragPhase) => void }) {
   return (element: HTMLElement, event: React.PointerEvent) => {
     const rect = element.getBoundingClientRect();
     const report = (event: PointerEvent | React.PointerEvent, phase: DragPhase) => {
       const fx = clamp((event.clientX - rect.left) / rect.width, 0, 1);
       const fy = clamp((event.clientY - rect.top) / rect.height, 0, 1);
-      // A note as the value moves: pitched by where along the track it is —
-      // right higher, left lower — and, on the square, played harder the higher
-      // up it is. The same on all three of these, because they are one gesture
-      // wearing three shapes. Silent unless the setting is on, and it decides
-      // for itself which moves are worth a sound.
       if (phase === 'live') {
         dragNote(fx, tall ? fy : undefined);
       }
@@ -70,7 +54,6 @@ function useDrag({ tall = false, onMove }: { readonly tall?: boolean; readonly o
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       report(event, 'final');
-      // The next drag sounds its first step, wherever it starts.
       endDragNotes();
     };
     window.addEventListener('pointermove', move);
@@ -106,14 +89,12 @@ function Field({ label, value, onChange, wide }: { label: string; value: string;
         }}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
-            event.currentTarget.blur();
+            commitInPlace(event.currentTarget);
             return;
           }
           if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
             return;
           }
-          // Step numeric fields (R/G/B, H/S/L/B, A) by 1 (10 with Shift). A non-numeric
-          // value like a hex string parses to NaN → left to the browser's default.
           const parsed = parseFloat(text);
           if (Number.isNaN(parsed)) {
             return;
@@ -138,6 +119,7 @@ const EyedropperIcon = () => (
 );
 
 export default function ColorPicker({ value, anchor, trigger, onChange, onClose }: Props) {
+  const translate = useTranslate();
   const initial = useRef<RGBA>(parseColor(value) ?? { r: 0, g: 0, b: 0, a: value.trim() ? 1 : 0 });
   const [hsva, setHsva] = useState<HSVA>(() => rgbaToHsva(initial.current));
   const notation = useNotation(value, hsva, onChange);
@@ -154,10 +136,8 @@ export default function ColorPicker({ value, anchor, trigger, onChange, onClose 
     if (!picked) {
       return;
     }
-    // A value typed or picked whole says what its own alpha is.
     alpha.choose();
     const next = rgbaToHsva(picked);
-    // Preserve hue/sat when picking a greyscale value so the square doesn't jump.
     if (next.s === 0) {
       next.h = hsva.h;
     }
@@ -191,7 +171,7 @@ export default function ColorPicker({ value, anchor, trigger, onChange, onClose 
       className="u-color-picker"
       style={position ? { top: position.top, left: position.left } : { visibility: 'hidden' }}
       role="dialog"
-      label="Color picker"
+      label={translate('styleModel.components.colorPicker.title')}
     >
       <PickerSurfaces hsva={hsva} alpha={alpha} emit={emit} onPicked={setFromColor} />
       <PickerInputs hsva={hsva} channel={notation.channel} onColor={setFromColor} onNumber={setNumber} />
@@ -203,47 +183,15 @@ export default function ColorPicker({ value, anchor, trigger, onChange, onClose 
 type Notation = ReturnType<typeof useNotation>;
 type AlphaChoice = ReturnType<typeof useAlphaChoice>;
 
-// HEX is ALWAYS visible (its own field); the toggle only cycles the channel
-// notation shown in the middle three fields (RGB → HSL → HSB). Output notation
-// follows the active channel — hsb has no CSS form, so it emits rgb.
-// What the picker WRITES. It opens on whatever notation the value is already
-// in, so opening a picker on a colour never rewrites it.
-//
-// HSB used to be the third: it is what Figma and Photoshop show, but CSS has
-// no `hsb()`, so choosing it wrote rgb() and the toggle looked broken — the
-// numbers changed and the declaration didn't. The three here are the three
-// CSS can actually spell.
-// Two separate questions, because they have two separate buttons. `channel` is
-// what the three number fields show — the pill under them toggles it. `asHex`
-// is whether the colour is WRITTEN as hex — the HEX button turns that on, and
-// pressing the pill turns it off, since the pill's letters then describe the
-// notation as well as the numbers.
-//
-// Hex doesn't belong in the pill's cycle: it isn't a third kind of channel,
-// it is R/G/B spelled differently, and it has a label of its own sitting right
-// beside them.
 function useNotation(value: string, hsva: HSVA, onChange: Props['onChange']) {
   const [channel, setChannel] = useState<'rgb' | 'hsl'>(() => (colorMode(value) === 'hsl' ? 'hsl' : 'rgb'));
-  // Nothing set yet is no notation to preserve, and a colour written for the
-  // first time should come out the way this panel has always written one.
   const [asHex, setAsHex] = useState(() => !!value.trim() && colorMode(value) === 'hex');
-  // What a write is formatted as.
   const mode: ColorMode = asHex ? 'hex' : channel;
-  // Choosing a notation rewrites the declaration in it. Without that the toggle
-  // changed only the three fields, leaving the CSS as whatever it was last
-  // written in: picking HSL showed H/S/L and left `rgb(224, 4, 4)` in the file,
-  // which is the toggle appearing to do nothing to the thing it is about.
-  //
-  // Nothing to rewrite when nothing is set: a colour nobody has chosen should
-  // not become one because a notation was picked.
   const writeAs = (next: ColorMode) => {
     if (value.trim()) {
       onChange(formatColor(hsvaToRgba(hsva), next), false);
     }
   };
-  // The pill: rgb ↔ hsl. From hex it comes back to whichever of the two its
-  // letters are already showing, rather than flipping to the other one — the
-  // letters are what was pressed.
   const toggleChannel = () => {
     const next = asHex ? channel : channel === 'rgb' ? 'hsl' : 'rgb';
     setAsHex(false);
@@ -257,7 +205,6 @@ function useNotation(value: string, hsva: HSVA, onChange: Props['onChange']) {
   return { channel, asHex, mode, toggleChannel, chooseHex };
 }
 
-// Position under the swatch, clamped to the viewport.
 function usePickerPosition(rootRef: RefObject<HTMLDivElement>, anchor: DOMRect) {
   const [position, setPosition] = useState<{ top: number; left: number } | undefined>(undefined);
   useLayoutEffect(() => {
@@ -275,28 +222,12 @@ function usePickerPosition(rootRef: RefObject<HTMLDivElement>, anchor: DOMRect) 
   return position;
 }
 
-// A colour nobody has set yet opens at alpha 0 — there is no colour, and
-// `transparent` is the honest way to show that. But it makes the first drag
-// useless: the square picks a hue that renders as nothing, so the field fills
-// in and the page doesn't change. So while the alpha is 0 and nobody has said
-// it should be, the first drag means "this colour, visible", and the alpha
-// comes up with it.
-//
-// Keyed on the alpha rather than on whether the property was set, because the
-// two are the same thing to look at: an unset colour and one set to
-// `transparent` both read as "transparent" in the field, and a drag on either
-// is somebody asking for a colour they can see.
-//
-// Only until the alpha is somebody's choice. Move the slider, type in A, paste
-// a hex with alpha in it, and that is the opacity — including 0, which is then
-// a decision rather than a starting point.
 function useAlphaChoice() {
   const alphaChosen = useRef(false);
   return {
     choose: () => {
       alphaChosen.current = true;
     },
-    // The alpha a drag on hue or saturation should carry.
     carry: (next: HSVA): HSVA => (alphaChosen.current || next.a > 0 ? next : { ...next, a: 1 }),
   };
 }
@@ -349,6 +280,7 @@ function PickerSurfaces({
 type DragStart = (element: HTMLElement, event: React.PointerEvent) => void;
 
 function PickerSliders({ hsva, dragHue, dragAlpha, onPicked }: { hsva: HSVA; dragHue: DragStart; dragAlpha: DragStart; onPicked: (color: string) => void }) {
+  const translate = useTranslate();
   const eyedrop = () => {
     const EyeDropper = readEyeDropper();
     if (!EyeDropper) {
@@ -358,8 +290,6 @@ function PickerSliders({ hsva, dragHue, dragAlpha, onPicked }: { hsva: HSVA; dra
       .open()
       .then((result) => onPicked(result.sRGBHex))
       .catch(() => {
-        // Escape dismisses the eyedropper by rejecting: nothing was picked, so there
-        // is nothing to apply and nothing to report.
       });
   };
   return (
@@ -368,8 +298,8 @@ function PickerSliders({ hsva, dragHue, dragAlpha, onPicked }: { hsva: HSVA; dra
         type="button"
         className={`u-color-eyedrop ${readEyeDropper() ? '' : 'is-hidden'}`}
         onClick={eyedrop}
-        title="Pick a color from the screen"
-        aria-label="Eyedropper"
+        data-tooltip={translate('styleModel.components.colorPicker.eyedropperTitle')}
+        aria-label={translate('styleModel.components.colorPicker.eyedropper')}
       >
         <EyedropperIcon />
       </button>
@@ -405,9 +335,6 @@ function PickerSliders({ hsva, dragHue, dragAlpha, onPicked }: { hsva: HSVA; dra
   );
 }
 
-// The three middle channel fields. Hex is rgb in another spelling, so those two
-// share R/G/B — what changes between them is how the value is written out, and
-// the label row below says which.
 function channelLabels(channel: 'rgb' | 'hsl'): string[] {
   return channel === 'hsl' ? ['H', 'S', 'L'] : ['R', 'G', 'B'];
 }
@@ -434,7 +361,6 @@ function PickerInputs({
       onColor(`rgba(${i === 0 ? value : rgba.r}, ${i === 1 ? value : rgba.g}, ` + `${i === 2 ? value : rgba.b}, ${rgba.a})`);
     }
   };
-  // HEX is always present; the middle three fields follow the channel notation.
   return (
     <div className="u-color-inputs">
       <Field label="HEX" wide value={formatHex(rgba)} onChange={onColor} />
@@ -448,12 +374,8 @@ function PickerInputs({
   );
 }
 
-// Column labels and the notation, in one row. The letters say what the numbers above
-// them ARE; the highlight says how the colour is written into the CSS. Those are the
-// same thing for RGB and HSL and not for HEX, where the numbers are still R/G/B — so
-// in hex the HEX label lights and the letters stay honest. Two buttons, two jobs: HEX
-// picks hex, the pill toggles rgb and hsl.
 function NotationRow({ notation }: { notation: Notation }) {
+  const translate = useTranslate();
   const { asHex, channel, mode } = notation;
   return (
     <div className="u-color-modes">
@@ -462,7 +384,7 @@ function NotationRow({ notation }: { notation: Notation }) {
         className={`u-color-mode is-hex ${asHex ? 'is-on' : ''}`}
         onClick={notation.chooseHex}
         aria-pressed={asHex}
-        title="Write this colour as hex"
+        data-tooltip={translate('styleModel.components.colorPicker.hexTitle')}
       >
         HEX
       </button>
@@ -471,8 +393,8 @@ function NotationRow({ notation }: { notation: Notation }) {
         className={`u-color-mode is-channel ${asHex ? 'is-off' : ''}`}
         onClick={notation.toggleChannel}
         aria-pressed={!asHex}
-        aria-label={`Written as ${mode}. Press for ${channel === 'rgb' ? 'hsl' : 'rgb'}`}
-        title="Toggle rgb() / hsl()"
+        aria-label={translate('styleModel.components.colorPicker.channelLabel', { mode, other: channel === 'rgb' ? 'hsl' : 'rgb' })}
+        data-tooltip={translate('styleModel.components.colorPicker.channelTitle')}
       >
         {channelLabels(channel).map((lab, i) => (
           <span key={i}>{lab}</span>

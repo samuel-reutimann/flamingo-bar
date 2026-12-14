@@ -1,5 +1,3 @@
-// Resolve only statically owned string literals. Never evaluate project JavaScript
-// or replace an expression with its rendered result: that would sever its binding.
 import { parser } from '@lezer/javascript';
 import type { SyntaxNode } from '@lezer/common';
 import type { CanvasSourceNode } from './canvasTextSource';
@@ -10,6 +8,15 @@ interface StringBinding {
   readonly value: string;
 }
 const typescript = parser.configure({ dialect: 'ts' });
+
+let lastParse: { readonly code: string; readonly tree: ReturnType<typeof typescript.parse> } | undefined;
+
+export function frontmatterTree(code: string): ReturnType<typeof typescript.parse> {
+  if (lastParse?.code !== code) {
+    lastParse = { code, tree: typescript.parse(code) };
+  }
+  return lastParse.tree;
+}
 
 export function canvasTextBinding(source: string, node: CanvasSourceNode): StringBinding | undefined {
   if (node.start === undefined || node.end === undefined) {
@@ -25,11 +32,11 @@ export function canvasTextBinding(source: string, node: CanvasSourceNode): Strin
   }
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source);
   const code = frontmatter?.[1];
-  if (!code || code.length > 100_000) {
+  if (!code) {
     return undefined;
   }
   const offset = source.indexOf(code);
-  const tree = typescript.parse(code);
+  const tree = frontmatterTree(code);
   let definitions = 0;
   let invalid = false;
   let result: StringBinding | undefined;
@@ -66,7 +73,6 @@ function declarationString(code: string, declaration: SyntaxNode, offset: number
 }
 
 function readString(raw: string, start: number): StringBinding | undefined {
-  // JSON strings cover escaped double quotes; simple single quotes need no evaluation.
   if (/^"(?:[^"\\\r\n]|\\.)*"$/.test(raw)) {
     try {
       const value: unknown = JSON.parse(raw);

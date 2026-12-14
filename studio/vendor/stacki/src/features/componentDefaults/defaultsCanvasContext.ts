@@ -12,7 +12,6 @@ export interface DefaultsContext {
   readonly path: string;
 }
 
-// Copy the current context and splice just the instance. The authored file is never written.
 export function prepareDefaultsCanvas(
   file: string,
   snapshot: DefaultsSnapshot,

@@ -81,8 +81,6 @@ export function editConflictDraft(draft: ConflictDraft, changes: ChangeSet): Con
     to: changes.mapPos(region.to, 1),
     choice: touched.has(index) ? 'custom' : region.choice,
     review: touched.has(index) ? 'done' : region.review,
-    // A rewrite across multiple decisions has no unambiguous individual range.
-    // Keep the user's result, but never let a branch toggle overwrite other edits.
     selectable: region.selectable && !detached.has(index),
   }));
   return {
@@ -152,8 +150,6 @@ function createConflictRegions(clash: Clash, offset: number, choice: ConflictCho
     ...ours.map((change) => ({ change, source: 'theirs' as const, other: clash.ours })),
     ...theirs.map((change) => ({ change, source: 'ours' as const, other: clash.theirs })),
   ].sort((left, right) => left.change.from - right.change.from);
-  // Ambiguous alignments stay one combined decision. The result is always the
-  // engine's original text, and only provably separate ranges get separate toggles.
   let end = -1;
   for (const { change } of regions) {
     if (change.from <= end) {
@@ -183,8 +179,6 @@ function createConflictRegions(clash: Clash, offset: number, choice: ConflictCho
   });
 }
 
-// Words within one attribute value or text node form one useful choice. Keep
-// markup boundaries separate so changing the words cannot replace a class or id.
 function conflictChoiceChanges(source: string, target: string) {
   const changes = conflictTextChanges(source, target);
   if (changes === undefined) {

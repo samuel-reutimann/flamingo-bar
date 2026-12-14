@@ -1,25 +1,23 @@
-// Sample data as the pickers show it: a value at a path, its kind and a short
-// preview, the references it needs loaded, and the tree of its fields
-// (dataSuggest.ts).
 
+import { LIMITS } from '../../shared/core/limits';
 import { toRecord, toArray } from '../../shared/core/record';
+import { ENGLISH_TRANSLATE } from '../../shared/properties/i18n/englishTranslator';
+import { englishText, messageRef, type MessageKey, type Translator, type TypedMessageRef } from '../../shared/properties/i18n/messageRef';
+import type { FrontmatterPart } from './dataParts';
+import { isImageMetadata } from './imageValue';
 import { parseDeclarations, firstObjectIn, objectEntries, kindOf, parseDestructures, referenceCallIn } from './dataSource';
 
-/** One step of a data path, and where in the path's text it ends. */
 export interface PathStep {
   readonly key: string | number;
   readonly end: number;
 }
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-// `.name`, `[0]`, or `["name"]` (a field a dot can't reach: `campus-description`).
 const STEP = /^(?:\.?([A-Za-z_$][\w$]*)|\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\])/;
 
-/** A data path's steps: `post.data["campus-name"][0]` → post, data, campus-name, 0. */
 export function pathSteps(path: string): readonly PathStep[] | undefined {
   const steps: PathStep[] = [];
   let at = 0;
-  // Each step consumes at least one character, so the text's length bounds the loop.
   while (at < path.length) {
     const match = STEP.exec(path.slice(at));
     if (match === null || (steps.length === 0 && path.charAt(at) === '.')) {
@@ -36,12 +34,10 @@ export function pathSteps(path: string): readonly PathStep[] | undefined {
   return steps;
 }
 
-/** A field's path under its parent's: `.title`, or `["campus-name"]` when a dot can't reach it. */
 export function childPath(base: string, key: string): string {
   return IDENTIFIER.test(key) ? `${base}.${key}` : `${base}[${JSON.stringify(key)}]`;
 }
 
-/** The value at a path inside sampled data: `post.data.author` → {id, collection}. */
 export function sampleAt(sample: unknown, path: unknown): unknown {
   const steps = pathSteps(String(path || ''));
   if (steps === undefined) {
@@ -61,21 +57,13 @@ export function sampleAt(sample: unknown, path: unknown): unknown {
   return current;
 }
 
-// What an Astro reference looks like once it is data: the entry it points to,
-// named by collection and id, with nothing loaded yet.
 export const isRef = (candidate: unknown): candidate is { id: string; collection: string } => {
   const record = toRecord(candidate);
   return record !== undefined && typeof record['id'] === 'string' && typeof record['collection'] === 'string' && record['data'] === undefined;
 };
 
-/** How a fetched entry is keyed. One per collection+id, so refs to the same entry share. */
 export const sampleKey = (collection: string, id?: string): string => (id ? `${collection}#${id}` : collection);
 
-/**
- * How the entry at a position in a collection is keyed: `stats[2]`, written as
- * the page's code would index it. A collection name is a bare word (the data
- * route refuses anything else), so this never collides with `sampleKey`.
- */
 export const entrySampleKey = (collection: string, index: number): string => `${collection}[${index}]`;
 
 export interface ReferenceNeed {
@@ -84,11 +72,6 @@ export interface ReferenceNeed {
   readonly id: string;
 }
 
-/**
- * The entries this file resolves by reference — `const author = await
- * getEntry(post.data.author)` — as {key, collection, id} to fetch. Needs the
- * props sample, since the reference's target is in the data, not the source.
- */
 export function referencesInScope(frontmatter: string | undefined, propsSample: unknown): ReferenceNeed[] {
   if (!propsSample) {
     return [];
@@ -122,19 +105,13 @@ export function referencesInScope(frontmatter: string | undefined, propsSample: 
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// Sampled data, as something to show: what a value IS, and what is inside it.
-// ---------------------------------------------------------------------------
 
-// The markers the dev-server sampler leaves behind for what JSON can't hold.
-// See PATHS_ENDPOINT in electron/preview/markerConfig.ts.
 export const marker = (value: unknown): string | undefined => {
   const tag = toRecord(value)?.['__stacki'];
   return typeof tag === 'string' ? tag : undefined;
 };
 
 export function sampleKind(sample: unknown): string {
-  // A sampled JSON `null` is data the dev server sent; it reads as empty.
   if (sample === null || sample === undefined) {
     return 'empty';
   }
@@ -156,9 +133,6 @@ export function sampleKind(sample: unknown): string {
   return 'empty';
 }
 
-// Bookkeeping Astro puts on a content entry: where the file is, what its hash
-// is, the rendered HTML. Real keys, and never what anyone means to bind — they
-// would sit at the top of every entry, above the fields that matter.
 export const ENTRY_INTERNALS = new Set(['filePath', 'digest', 'rendered', 'deferredRender', 'legacyId', 'assetImports']);
 export const isEntry = (entry: Record<string, unknown>): boolean => 'collection' in entry && 'data' in entry;
 export const shownKeys = (sample: unknown): string[] => {
@@ -168,11 +142,14 @@ export const shownKeys = (sample: unknown): string[] => {
 
 export const clip = (text: unknown, max: number): string => (String(text).length > max ? `${String(text).slice(0, max)}…` : String(text));
 
-// One line saying what a value IS — the thing a designer reads down the right
-// of the picker to find the field they mean. A container says how much is in
-// it rather than showing a wall of JSON; that's what expanding it is for.
 export function samplePreview(sample: unknown): string {
   const kind = sampleKind(sample);
+  if (kind === IMAGE_MARKER) {
+    return imageMarkerOf(sample)?.file ?? '';
+  }
+  if (kind === CODE_MARKER) {
+    return '';
+  }
   if (kind === 'date') {
     const value = toRecord(sample)?.['value'];
     return value ? String(value).slice(0, 10) : 'date';
@@ -198,40 +175,106 @@ export function samplePreview(sample: unknown): string {
     const shown = list.length - (more ? 1 : 0);
     const count = toRecord(more)?.['count'];
     const total = more ? shown + (typeof count === 'number' ? count : 0) : shown;
-    return `${total} ${total === 1 ? 'item' : 'items'}`;
+    return englishText(messageRef('editor.dataTree.items', { count: total }));
   }
   const keys = shownKeys(sample);
-  return keys.length ? `${keys.length} ${keys.length === 1 ? 'field' : 'fields'}` : '{}';
+  return keys.length ? englishText(messageRef('editor.dataTree.fields', { count: keys.length })) : '{}';
 }
 
-export const TREE_DEPTH_MAX = 6;
+export function samplePreviewRef(sample: unknown): TypedMessageRef | undefined {
+  const kind = sampleKind(sample);
+  if (kind === 'date') {
+    return toRecord(sample)?.['value'] ? undefined : messageRef('editor.dataTree.kind.date');
+  }
+  if (kind === 'deep') {
+    return messageRef('editor.dataTree.deeper');
+  }
+  if (kind === 'more') {
+    return messageRef('editor.dataTree.more', { count: Number(toRecord(sample)?.['count']) });
+  }
+  if (kind === 'list') {
+    const list = toArray(sample) ?? [];
+    const more = list.find((x) => marker(x) === 'more');
+    const shown = list.length - (more ? 1 : 0);
+    const count = toRecord(more)?.['count'];
+    return messageRef('editor.dataTree.items', { count: more ? shown + (typeof count === 'number' ? count : 0) : shown });
+  }
+  if (kind === 'object') {
+    const count = shownKeys(sample).length;
+    return count > 0 ? messageRef('editor.dataTree.fields', { count }) : undefined;
+  }
+  return undefined;
+}
+
+export function previewText(node: Pick<TreeNode, 'preview' | 'previewRef'>, translate: Translator = ENGLISH_TRANSLATE): string {
+  if (node.previewRef === undefined) {
+    return node.preview;
+  }
+  return node.previewRef.params === undefined ? translate(node.previewRef.key) : translate(node.previewRef.key, node.previewRef.params);
+}
+
+export function previewFields(ref: TypedMessageRef): { readonly preview: string; readonly previewRef: TypedMessageRef } {
+  return { preview: englishText(ref), previewRef: ref };
+}
+
+const TREE_KIND_KEYS: Readonly<Record<string, MessageKey>> = {
+  text: 'editor.dataTree.kind.text',
+  number: 'editor.dataTree.kind.number',
+  boolean: 'editor.dataTree.kind.boolean',
+  list: 'editor.dataTree.kind.list',
+  object: 'editor.dataTree.kind.object',
+  date: 'editor.dataTree.kind.date',
+  image: 'editor.dataTree.kind.image',
+  'image url': 'editor.dataTree.kind.imageUrl',
+  imported: 'editor.dataTree.kind.imported',
+  function: 'editor.dataTree.kind.function',
+  value: 'editor.dataTree.kind.value',
+  empty: 'editor.dataTree.kind.empty',
+  'loop item': 'editor.dataTree.kind.loopItem',
+};
+
+export function treeKindLabel(kind: string, translate: Translator = ENGLISH_TRANSLATE): string {
+  const key = Object.hasOwn(TREE_KIND_KEYS, kind) ? TREE_KIND_KEYS[kind] : undefined;
+  return key === undefined ? kind : translate(key);
+}
+
+export const TREE_DEPTH_MAX = LIMITS.treeDepthMax;
+
+export interface ImportNeed {
+  readonly spec: string;
+  readonly exported: string;
+  readonly name: string;
+}
 
 export interface TreeNode {
   path: string;
   key: string;
   kind: string;
   preview: string;
+  previewRef?: TypedMessageRef | undefined;
   children: TreeNode[] | undefined;
   section?: string;
   nav?: { index: number; count: number };
-  /**
-   * A list whose children are its entries (`[0]`, `[1]`, …): how many there
-   * are, so the picker can show one at a time behind a pager rather than a
-   * column of numbers. Counts the entries the picker can reach — a sampled
-   * list's sampled ones, or a project collection's real total.
-   */
   entryCount?: number;
   query?: { collection: string; name: string };
+  importNeed?: ImportNeed;
+  unbindable?: string;
+  unbindableRef?: TypedMessageRef | undefined;
+  declaredType?: string;
+  code?: string;
+  note?: string;
+  noteRef?: TypedMessageRef | undefined;
+  detailRef?: TypedMessageRef | undefined;
+  computedList?: boolean;
   lazy?: boolean;
-  /** The whole address of an image the value names: the preview is clipped. */
   image?: string;
+  importSpec?: string;
+  imageAddress?: string;
+  part?: FrontmatterPart;
 }
 
-// A web address that names an image by its extension, or Sanity's image CDN.
 const IMAGE_URL = /^https:\/\/(?:cdn\.sanity\.io\/images\/\S+|\S+\.(?:avif|gif|jpe?g|png|svg|webp)(?:[?#]\S*)?)$/i;
 
-// A value the app has actually seen — every key is real, so the tree is the
-// data rather than a guess at it.
 export function fromSample(value: unknown, base: string, depth: number): TreeNode[] | undefined {
   if (depth >= TREE_DEPTH_MAX) {
     return undefined;
@@ -239,18 +282,35 @@ export function fromSample(value: unknown, base: string, depth: number): TreeNod
   const kind = sampleKind(value);
   if (kind === 'object') {
     const record = toRecord(value) ?? {};
-    return shownKeys(value).map((key) => sampleNode(childPath(base, key), key, record[key], depth + 1));
+    const isImage = isImageMetadata(value);
+    return shownKeys(value).map((key) => {
+      const node = sampleNode(childPath(base, key), key, record[key], depth + 1);
+      return isImage && key === 'src' && node.kind === 'text' ? imageAddressNode(node, record[key]) : node;
+    });
   }
   if (kind === 'list') {
     return (toArray(value) ?? [])
-      .map((entry, i) => (marker(entry) === 'more' ? undefined : sampleNode(`${base}[${i}]`, String(i), entry, depth + 1)))
+      .map((entry, i) => (marker(entry) === 'more' ? undefined : labelled(sampleNode(`${base}[${i}]`, String(i), entry, depth + 1), entry)))
       .filter((node): node is TreeNode => node !== undefined);
   }
   return undefined;
 }
 
 export function sampleNode(path: string, key: string, value: unknown, depth: number): TreeNode {
+  const picture = imageMarkerOf(value);
+  if (picture !== undefined) {
+    return { path, key, kind: 'image', preview: picture.file, children: undefined, importSpec: picture.spec };
+  }
+  const code = codeMarkerOf(value);
+  if (code !== undefined) {
+    return { path, key, kind: 'value', preview: '', children: undefined, code, ...previewNote(messageRef('editor.dataTree.setInCode')) };
+  }
   const children = fromSample(value, path, depth);
+  if (isImageMetadata(value)) {
+    const address = toRecord(value)?.['src'];
+    const node: TreeNode = { path, key, kind: 'image', preview: typeof address === 'string' ? fileNameOf(address) : '', children };
+    return typeof address === 'string' ? { ...node, imageAddress: address } : node;
+  }
   const image = typeof value === 'string' && IMAGE_URL.test(value) ? value : undefined;
   const kind = sampleKind(value);
   const entryCount = kind === 'list' ? entryCountOf(children) : undefined;
@@ -259,14 +319,13 @@ export function sampleNode(path: string, key: string, value: unknown, depth: num
     key,
     kind,
     preview: samplePreview(value),
+    ...(samplePreviewRef(value) === undefined ? {} : { previewRef: samplePreviewRef(value) }),
     children: children && children.length ? children : undefined,
     ...(image === undefined ? {} : { image }),
     ...(entryCount === undefined ? {} : { entryCount }),
   };
 }
 
-// A list of records is a list of entries, browsed one at a time; a list of
-// words or numbers reads best as it is, every value in a column.
 function entryCountOf(children: readonly TreeNode[] | undefined): number | undefined {
   if (children === undefined) {
     return undefined;
@@ -277,13 +336,8 @@ function entryCountOf(children: readonly TreeNode[] | undefined): number | undef
   return children.every((child) => child.children !== undefined) ? children.length : undefined;
 }
 
-export const LITERAL_DEPTH_MAX = 4;
-
-// No live data, but the source says the shape outright: `const site = { … }`.
-// A list contributes its FIRST item, which is the only one whose shape is
-// knowable — and the one a loop over it will be handed.
 export function fromLiteral(text: unknown, base: string, depth: number): TreeNode[] | undefined {
-  if (depth >= LITERAL_DEPTH_MAX) {
+  if (depth >= TREE_DEPTH_MAX) {
     return undefined;
   }
   const trimmed = String(text || '').trim();
@@ -310,10 +364,93 @@ export function literalNode(path: string, key: string, valueText: unknown, depth
     path,
     key,
     kind,
-    // A literal IS its value, so it shows it. Anything else is an expression
-    // — `await getEntry(post.data.author)` — and putting that in the value
-    // column is showing a designer the code the picker exists to avoid.
     preview: kind === 'text' || kind === 'number' || kind === 'boolean' ? clip(trimmed, 42) : '',
     children: children && children.length ? children : undefined,
   };
+}
+
+export const IMAGE_MARKER = 'image';
+export const CODE_MARKER = 'code';
+
+export function imageMarker(spec: string): Readonly<Record<string, string>> {
+  const file = spec.split('?')[0]?.split('/').pop() ?? spec;
+  return { __stacki: IMAGE_MARKER, spec, file };
+}
+
+export function codeMarker(text: string): Readonly<Record<string, string>> {
+  return { __stacki: CODE_MARKER, text: clip(text, CODE_TEXT_CHARS_MAX) };
+}
+
+const CODE_TEXT_CHARS_MAX = 200;
+
+function imageMarkerOf(value: unknown): { readonly spec: string; readonly file: string } | undefined {
+  if (marker(value) !== IMAGE_MARKER) {
+    return undefined;
+  }
+  const record = toRecord(value);
+  const spec = record?.['spec'];
+  const file = record?.['file'];
+  if (typeof spec === 'string') {
+    if (typeof file === 'string') {
+      return { spec, file };
+    }
+  }
+  return undefined;
+}
+
+function codeMarkerOf(value: unknown): string | undefined {
+  if (marker(value) !== CODE_MARKER) {
+    return undefined;
+  }
+  const text = toRecord(value)?.['text'];
+  return typeof text === 'string' ? text : undefined;
+}
+
+function previewNote(ref: TypedMessageRef): { readonly note: string; readonly noteRef: TypedMessageRef } {
+  return { note: englishText(ref), noteRef: ref };
+}
+
+const LABEL_KEYS = ['label', 'title', 'name', 'heading', 'text'] as const;
+
+function labelled(node: TreeNode, entry: unknown): TreeNode {
+  const record = toRecord(entry);
+  if (record === undefined) {
+    return node;
+  }
+  if (sampleKind(entry) !== 'object') {
+    return node;
+  }
+  if (isEntry(record)) {
+    return node;
+  }
+  for (const key of LABEL_KEYS) {
+    const value = record[key];
+    if (typeof value === 'string') {
+      if (value !== '') {
+        return { ...node, preview: clip(`"${value}"`, 42), previewRef: undefined };
+      }
+    }
+  }
+  return node;
+}
+
+export function fileNameOf(address: string): string {
+  const bare = address.split(/[?#]/)[0] ?? address;
+  const name = bare.slice(bare.lastIndexOf('/') + 1);
+  return name === '' ? address : decodeURIComponentSafe(name);
+}
+
+function decodeURIComponentSafe(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+function imageAddressNode(node: TreeNode, address: unknown): TreeNode {
+  if (typeof address !== 'string') {
+    return { ...node, kind: 'image url' };
+  }
+  return { ...node, kind: 'image url', preview: `"${fileNameOf(address)}"`, imageAddress: address };
 }

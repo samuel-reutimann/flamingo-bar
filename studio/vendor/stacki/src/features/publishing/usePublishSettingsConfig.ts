@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Hosting, PublishConfig } from '../../../shared/properties/publishConfig';
+import { withHosting, type Hosting, type PublishConfig } from '../../../shared/properties/publishConfig';
 import { cachedPublishingDiscovery } from './publishDiscoveryCache';
 
 export function usePublishSettingsConfig(projectPath: string, stored: { readonly config: PublishConfig; readonly base: string | undefined }) {
@@ -16,7 +16,6 @@ export function usePublishSettingsConfig(projectPath: string, stored: { readonly
       return;
     }
     let active = true;
-    // GitHub and the editable form can load while the existing hosting link is resolved.
     void cachedPublishingDiscovery(projectPath, { provider: 'linked', account: '' }, 'reuse')
       .then((result) => {
         if (active) {
@@ -42,9 +41,8 @@ export function usePublishSettingsConfig(projectPath: string, stored: { readonly
     };
   }, [projectPath, hostingOrigin]);
   function changeHosting(hosting: Hosting) {
-    // An explicit choice, including None, cancels automatic prefilling.
     setState((previous) => ({
-      config: { ...previous.config, hosting },
+      config: withHosting(previous.config, hosting),
       hostingOrigin: 'settled',
     }));
   }

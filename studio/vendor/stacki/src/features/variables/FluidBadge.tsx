@@ -2,29 +2,8 @@ import { ErrorToast } from '../../ui/ErrorToast';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { RefCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 
-// What a fluid clamp() costs a reader who zooms.
-//
-// The maths is in electron/project/cssVars.ts; this is what it looks like. Two states,
-// never both — a value that fails the ratio test shows only that, because
-// fixing it is the same edit either way.
-//
-//   error    the value never reaches twice its size at 500% zoom (WCAG 1.4.4)
-//   warning  the value ignores the reader's font size, or shrinks as it grows
-//
-// The error links to the article the rule comes from, so the badge is also the
-// explanation. Both are reachable from the keyboard and say what they are to a
-// screen reader — the message shows on focus as well as hover, since a
-// hover-only warning is one more thing a keyboard reader cannot read.
-//
-// The message is drawn in a portal, not inside the badge. The badge sits in a
-// scrolling column of values, and anything drawn inside that column is cropped
-// by it — which is exactly what a message wider than the column would be.
-
-const COPY = {
-  error: 'Does not reach 2x of its original size at a 500% zoom. ' + 'Reduce difference between max and min variable size.',
-  warning: 'Shrinks when increasing zoom. Increase difference between max and min viewport size.',
-};
 
 const TIP_WIDTH = 260;
 const TIP_MARGIN = 10;
@@ -64,8 +43,6 @@ const WarningIcon = () => (
   </svg>
 );
 
-// Beside the badge, on whichever side has room, and never off the top or
-// bottom of the window.
 interface TipProps {
   readonly anchor: DOMRect;
   readonly error: boolean;
@@ -73,6 +50,7 @@ interface TipProps {
   readonly link: string | undefined;
 }
 function Tip({ anchor, error, message, link }: TipProps) {
+  const translate = useTranslate();
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ readonly left: number; readonly top: number } | undefined>(undefined);
 
@@ -94,7 +72,7 @@ function Tip({ anchor, error, message, link }: TipProps) {
       style={{ left: position?.left ?? -9999, top: position?.top ?? 0, width: TIP_WIDTH }}
     >
       {message}
-      {error && link && <span className="fluid-tip-more">Read why</span>}
+      {error && link && <span className="fluid-tip-more">{translate('variables.fluid.readWhy')}</span>}
     </div>,
     document.body,
   );
@@ -104,6 +82,7 @@ interface FluidBadgeProps {
   readonly fluid?: { readonly status: string; readonly link?: string } | undefined;
 }
 export default function FluidBadge({ fluid }: FluidBadgeProps) {
+  const translate = useTranslate();
   const ref = useRef<HTMLElement | undefined>(undefined);
   const [anchor, setAnchor] = useState<DOMRect | undefined>(undefined);
 
@@ -111,11 +90,11 @@ export default function FluidBadge({ fluid }: FluidBadgeProps) {
     return undefined;
   }
   const error = fluid.status === 'error';
-  const message = fluid.status === 'error' ? COPY.error : fluid.status === 'warning' ? COPY.warning : undefined;
-  const label = `${error ? 'Accessibility error' : 'Accessibility warning'}: ${message}`;
+  const message = fluid.status === 'error' ? translate('variables.fluid.error') : fluid.status === 'warning' ? translate('variables.fluid.warning') : undefined;
+  const label = error
+    ? translate('variables.fluid.labelError', { message: message ?? '' })
+    : translate('variables.fluid.labelWarning', { message: message ?? '' });
 
-  // No `title`: the browser's own tooltip would say the same thing again, a
-  // second later, somewhere else.
   const props = {
     ref: ((element) => {
       ref.current = element ?? undefined;
@@ -149,7 +128,7 @@ export default function FluidBadge({ fluid }: FluidBadgeProps) {
               fluid.link
                 ? [
                     {
-                      label: 'Read why',
+                      label: translate('variables.fluid.readWhy'),
                       run: () => {
                         window.open(fluid.link, '_blank', 'noopener,noreferrer');
                       },

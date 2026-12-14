@@ -1,40 +1,25 @@
-// The page save contract (plan §11 step 0; since step 10 every page save is an
-// edit). A page read carries the checksum of the exact bytes it returned; an
-// edit names the checksum it was authored against, and main refuses it when
-// it cannot be placed on the bytes the file holds now. That refusal is an
-// expected operating failure, so it arrives as a Result value. A reply that
-// breaks this shape is a programmer error and throws here.
 import { toDigest, type Digest } from '../core/brand';
-import { parseRejectionReason, type RejectionReason, type SourceEdit } from '../engine/intent';
 import { LIMITS } from '../core/limits';
+import { parseRejectionReason, type RejectionReason, type SourceEdit } from '../engine/intent';
 import { parsePageReadResult, type ParsePageResult } from '../page/pageNode';
 import { toArray, toRecord } from '../core/record';
 import { err, ok, type Result } from '../core/result';
 import { parseByteSpan, spansAscending } from '../core/span';
 
-/** A page as read from (or just written to) disk. */
 export type PageDiskRead = ParsePageResult & {
   readonly source: string;
   readonly checksum: Digest;
 };
 
-/** A write that did not happen, or may have: none of these is a refusal of
- * the edit's content, which is `rejected` (PageEditError). */
 export type PageWriteFailure =
   | { readonly code: 'missing'; readonly message: string }
   | { readonly code: 'filesystem'; readonly message: string }
   | { readonly code: 'write-race'; readonly message: string }
-  /** The write may have landed; the file's actor could not verify it (§3.5). */
   | { readonly code: 'uncertain'; readonly message: string }
-  /** The file's actor queue was full; the edit was never accepted (§7). */
   | { readonly code: 'backpressured'; readonly message: string };
 
-/** An applied visual edit (step 6): the page as written, and the inverse
- * hunks Undo submits against its checksum. */
 export type PageEdited = PageDiskRead & { readonly inverse: readonly SourceEdit[] };
 
-/** Why a visual edit did not apply. A refusal names the actor's reason, for
- * the notice (plan §7), and what is on disk when it could be read. */
 export type PageEditError =
   | {
       readonly code: 'rejected';
@@ -63,9 +48,6 @@ function parseInverse(input: unknown): readonly SourceEdit[] {
   if (hunks === undefined) {
     throw new Error('PageEdited.inverse: expected array');
   }
-  if (hunks.length > LIMITS.splicesPerIntentMax) {
-    throw new Error('PageEdited.inverse: exceeds limit');
-  }
   const parsed = hunks.map((hunk, index) => {
     const record = toRecord(hunk);
     if (record === undefined) {
@@ -74,9 +56,6 @@ function parseInverse(input: unknown): readonly SourceEdit[] {
     const text = record['text'];
     if (typeof text !== 'string') {
       throw new Error(`PageEdited.inverse[${index}].text: expected string`);
-    }
-    if (text.length > LIMITS.intentPayloadBytesMax) {
-      throw new Error(`PageEdited.inverse[${index}].text: exceeds limit`);
     }
     return { span: parseByteSpan(record['span'], `PageEdited.inverse[${index}].span`), text };
   });

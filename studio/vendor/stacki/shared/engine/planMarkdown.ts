@@ -1,23 +1,3 @@
-// The tree operations on Markdown (plan §11 step 10): what separates a block
-// from its siblings, what a removal takes, and how a moved block's lines are
-// re-prefixed for the container it lands in. planTree.ts owns the control
-// flow and every rejection; these helpers compute, and say `undefined` where
-// the bytes offer no Markdown answer.
-//
-// In markup, siblings are set apart by whitespace. In Markdown the bytes
-// between two blocks are syntax: a blank line ends a paragraph, and inside a
-// quote or a list item every line carries the container's prefix. So a new
-// block is separated as its neighbours are — the bytes between them, copied —
-// when those hold a blank line (between blocks) or any line break (between
-// items); otherwise by a blank line written with the container's prefix.
-//
-// Blocks are never left touching a block they did not touch before. Two
-// blocks one line break apart (a heading above a paragraph) stay apart only
-// because the first ends itself; a paragraph put between them, or left beside
-// a paragraph by a removal, would run into it as one. There the gap itself is
-// rewritten, a blank line on each side. A removal otherwise takes the block
-// and the gap on the side that keeps a separating one; the only item of a
-// list takes the list with it, since an empty list is no list at all.
 import { assert } from '../core/assert';
 import { blankLinePrefix, markdownPrefix } from './markdownLayout';
 import type { Placement } from './intent';
@@ -28,19 +8,15 @@ import type { ProjectedNode } from '../page/sourceProjection';
 const NEWLINE = 0x0a;
 const CARRIAGE = 0x0d;
 
-/** Bytes a Markdown edit replaces, and what it writes there. */
 export interface MarkdownSplice {
   readonly range: ByteSpan;
   readonly text: string;
 }
 
-/** An insertion's splice; `anchorPath` is where the anchor sits once it is in. */
 export interface MarkdownInsertion extends MarkdownSplice {
   readonly anchorPath: readonly number[];
 }
 
-/** What a removal of `node` takes out of the tree: the node, or — the only
- * item of a list — the list. */
 export function markdownRemoved(projection: ValidProjection, node: ProjectedNode): ProjectedNode {
   if (node.list === 'items') {
     if (siblingsOf(projection, node).length === 1) {
@@ -53,10 +29,6 @@ export function markdownRemoved(projection: ValidProjection, node: ProjectedNode
   return node;
 }
 
-/** What removing a Markdown block or item writes: the node and the gap before
- * it, or the gap after it, whichever leaves its neighbours separated; between
- * two blocks that no remaining gap separates, a blank line in their place.
- * Undefined when that blank line has no prefix to be written with. */
 export function markdownRemoval(bytes: ByteString, projection: ValidProjection, node: ProjectedNode): MarkdownSplice | undefined {
   assert(node.list === 'blocks' || node.list === 'items', 'Only blocks and items are removed');
   const { previous, next } = neighboursOf(projection, node);
@@ -74,7 +46,6 @@ export function markdownRemoval(bytes: ByteString, projection: ValidProjection, 
   return { range: node.span, text: '' };
 }
 
-// A block between two others: keep whichever gap separates them.
 function blockRemoval(bytes: ByteString, previous: ProjectedNode, node: ProjectedNode, next: ProjectedNode): MarkdownSplice | undefined {
   if (separates('blocks', gapText(bytes, previous, node))) {
     return { range: toByteSpan(node.span.start, next.span.start), text: '' };
@@ -89,10 +60,6 @@ function blockRemoval(bytes: ByteString, previous: ProjectedNode, node: Projecte
   return { range: toByteSpan(previous.span.end, next.span.start), text: blank };
 }
 
-/** The sibling a Markdown insertion stands beside, and on which side: `node`
- * itself, or for an insertion inside it, its first or last child. Undefined
- * when there is none — an empty item or quote gives the new block no line to
- * take its prefix from. */
 export function markdownBeside(
   projection: ValidProjection,
   node: ProjectedNode,
@@ -118,9 +85,6 @@ export function markdownBeside(
   }
 }
 
-/** A block or item beside `beside`, separated as it is from its neighbour:
- * a zero-width splice, or — a block going into a gap that does not separate
- * blocks — the gap rewritten with a blank line on each side of it. */
 export function markdownInsertion(
   bytes: ByteString,
   projection: ValidProjection,
@@ -157,9 +121,6 @@ export function markdownInsertion(
   return { range: at, text: `${text}${separator}`, anchorPath };
 }
 
-// How the node is set apart from its neighbours: a gap that separates as its
-// list needs, copied; else a line break — and between blocks a blank line —
-// with the container's prefix.
 function nearSeparator(
   bytes: ByteString,
   around: {
@@ -185,9 +146,6 @@ function nearSeparator(
   return blankSeparator(bytes, node);
 }
 
-// What separates two siblings of `node`'s list where no gap shows how: a line
-// break, and between blocks a blank line, each line with the prefix read at
-// `node`.
 function blankSeparator(bytes: ByteString, node: ProjectedNode): string | undefined {
   const prefix = markdownPrefix(bytes, node.span.start);
   if (prefix === undefined) {
@@ -215,16 +173,10 @@ function gapText(bytes: ByteString, first: ProjectedNode, second: ProjectedNode)
   return textOf(bytes, toByteSpan(first.span.end, second.span.start));
 }
 
-// Between blocks a gap separates when it holds a blank line (two line
-// breaks); between items any line break separates.
 function separates(list: 'blocks' | 'items', gap: string): boolean {
   return lineBreaks(gap) >= (list === 'items' ? 1 : 2);
 }
 
-/** The moved node's text for a new place: its lines after the first carry the
- * destination's prefix instead of its own. Undefined when a line carries
- * neither its container's prefix nor, blank, that prefix's visible part — a
- * lazy continuation line, whose meaning is its place. */
 export function reprefixed(bytes: ByteString, node: ProjectedNode, destination: string): string | undefined {
   const source = markdownPrefix(bytes, node.span.start);
   if (source === undefined) {
@@ -247,7 +199,6 @@ export function reprefixed(bytes: ByteString, node: ProjectedNode, destination: 
   return out.join('\n');
 }
 
-// One continuation line from one container to another; its `\r` stays.
 function movedLine(line: string, source: string, destination: string): string | undefined {
   const crlf = line.endsWith('\r');
   const body = crlf ? line.slice(0, -1) : line;
@@ -266,9 +217,6 @@ function movedLine(line: string, source: string, destination: string): string | 
   return undefined;
 }
 
-/** How an item's marker is written: its bullet character, or the character
- * closing its number. Items of one list share it; an item carrying another
- * starts a new list. */
 export function itemMarker(bytes: ByteString, item: ProjectedNode): string {
   assert(item.list === 'items', 'Only an item has a marker');
   let at = item.span.start;
@@ -283,7 +231,6 @@ export function itemMarker(bytes: ByteString, item: ProjectedNode): string {
   throw new Error('Assertion failed: an item starts with its marker');
 }
 
-/** The file's line break, as its first line ends. */
 export function lineBreakOf(bytes: ByteString): string {
   const first = bytes.indexOf(NEWLINE);
   if (first > 0) {

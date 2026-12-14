@@ -1,23 +1,19 @@
-// An element's Attributes connected to the component's attributes prop (its
-// rest props, attributesBinding.ts), as a builder shows one: the header's
-// purple dot opens "New Attributes property" and the props it can connect
-// to; once connected, a purple chip naming the prop takes the dot's place,
-// and its menu offers Edit settings (the tooltip and the defaults written
-// before the spread), Disconnect, a new prop, and the prop it is connected to,
-// checked. Only in a component: on a page there is no prop to connect.
 
 import { useCallback, useState } from 'react';
 import type { RefCallback } from 'react';
-import { BracesIcon, CheckIcon, ChevronDownIcon, CloseIcon, ComponentIcon, GearIcon, PlusIcon, UnlinkIcon } from '../../ui/Icons';
+import { createPortal } from 'react-dom';
+import { tooltipHost, useDelayedTooltip } from '../../ui/delayedTooltip';
+import FittedTooltip from '../../ui/FittedTooltip';
+import { ErrorToast } from '../../ui/ErrorToast';
+import { BracesIcon, CheckIcon, ChevronDownIcon, CloseIcon, ComponentIcon, GearIcon, HelpCircleIcon, PlusIcon, UnlinkIcon } from '../../ui/Icons';
 import AutoTextarea from '../../ui/AutoTextarea';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 import { assert } from '../../../shared/core/assert';
 import type { Attr } from '../../../shared/page/pageNode';
 import { boundAttributes, readAttributesBinding, unboundAttributes } from '../../editor/attributesBinding';
-import { restTooltip, withRestTooltip, type AttributeDefault } from '../../editor/propDeclaration';
-import { dataPickerPosition } from './dataPickerPosition';
-import { BindHandle, FieldDataPicker, type FieldPosition } from './propBindings';
+import { restTooltip, withRestTooltip } from '../../editor/propDeclaration';
+import { restConnectOffer, type NewPropHost, type RestConnectOffer } from './newPropModel';
 import type { RichContext } from './RichContent';
-import { AttributeDefaultsEditor } from './NewPropForm';
 import { RowPopup } from './LoopRows';
 import './loopSettings.css';
 
@@ -25,57 +21,104 @@ type Props = Readonly<Record<string, Attr | undefined>>;
 
 export interface AttributesPropProps {
   readonly props: Props | undefined;
-  /** The element's tag: an attributes prop is typed by it. */
   readonly tag: string;
   readonly bindContext: RichContext | undefined;
   readonly onReplaceProps: (props: Readonly<Record<string, Attr>>) => void;
   readonly onSetFrontmatter: ((source: string) => void) | undefined;
+  readonly onRenameVariable?: ((rename: { readonly from: string; readonly to: string }) => string | undefined) | undefined;
+}
+
+export function BoundSpreadRow({ local }: { readonly local: string }) {
+  const translate = useTranslate();
+  return (
+    <div className="attr-row attrs-items-row" data-bound-spread={local}>
+      <PlusIcon size={11} />
+      <span className="attrs-items-label">{translate('props.attributesBinding.itemsIn')}</span>
+      <span className="attrs-items-chip">
+        <BracesIcon size={11} />
+        <bdi>{local}</bdi>
+      </span>
+      <span
+        className="attrs-items-help"
+        role="img"
+        aria-label={translate('props.attributesBinding.itemsHelp')}
+        data-tooltip={translate('props.attributesBinding.itemsHelp')}
+      >
+        <HelpCircleIcon size={12} />
+      </span>
+    </div>
+  );
 }
 
 type Panel = 'menu' | 'settings' | 'new' | undefined;
 
-/** The header control: the bind dot, or the chip of the prop the attributes are connected to. */
 export function AttributesPropControl(props: AttributesPropProps) {
   const host = props.bindContext?.newProp;
   const local = host?.restLocal;
   const bound = local !== undefined && readAttributesBinding(props.props, local) !== undefined;
-  const [picker, setPicker] = useState<FieldPosition | undefined>(undefined);
   if (host === undefined) {
     return undefined;
   }
   if (bound) {
     return <BoundChip {...props} local={local} />;
   }
+  const offer = restConnectOffer(host, { tag: props.tag, connected: false });
+  if (offer === undefined) {
+    return undefined;
+  }
+  return <ConnectButton {...props} host={host} offer={offer} />;
+}
+
+function ConnectButton(props: AttributesPropProps & { readonly host: NewPropHost; readonly offer: RestConnectOffer }) {
+  const translate = useTranslate();
+  const tip = useDelayedTooltip();
+  const [problem, setProblem] = useState<string | undefined>(undefined);
+  const { offer, host } = props;
+  const label =
+    offer.kind === 'declare' ? translate('props.attributesBinding.connectNew') : translate('props.attributesBinding.connectTo', { local: offer.local });
+  const connect = (): void => {
+    tip.hide();
+    switch (offer.kind) {
+      case 'declare': {
+        const made = host.create(offer.declaration);
+        if (made.ok) {
+          setProblem(undefined);
+          props.onReplaceProps(boundAttributes(props.props, made.value, []));
+        } else {
+          setProblem(made.error);
+        }
+        return;
+      }
+      case 'spread':
+        props.onReplaceProps(boundAttributes(props.props, offer.local, []));
+        return;
+      default: {
+        const exhaustive: never = offer;
+        return exhaustive;
+      }
+    }
+  };
   return (
     <>
-      <BindHandle
-        active={picker !== undefined}
-        onOpen={(element) => {
-          const bounds = element?.getBoundingClientRect();
-          setPicker(picker !== undefined || bounds === undefined ? undefined : dataPickerPosition(bounds));
-        }}
-      />
-      {picker !== undefined && (
-        <FieldDataPicker
-          pos={picker}
-          bindContext={props.bindContext}
-          seed={{ fit: 'attributes', label: 'Custom attributes', value: '', tag: props.tag }}
-          onBindNew={(path, declaration) => {
-            setPicker(undefined);
-            props.onReplaceProps(boundAttributes(props.props, path, declaration.attributes));
-          }}
-          onPick={(path) => {
-            setPicker(undefined);
-            props.onReplaceProps(boundAttributes(props.props, path, []));
-          }}
-          onClose={() => setPicker(undefined)}
-        />
-      )}
+      {}
+      <button type="button" className="bind-handle attrs-connect" aria-label={label} onMouseEnter={tip.show} onMouseLeave={tip.hide} onClick={connect}>
+        <span className="bind-dot" />
+        <PlusIcon size={10} className="bind-plus" />
+      </button>
+      {tip.value !== undefined &&
+        createPortal(
+          <FittedTooltip role="tooltip" anchor={tip.value}>
+            {label}
+          </FittedTooltip>,
+          tooltipHost(undefined),
+        )}
+      <ErrorToast message={problem} />
     </>
   );
 }
 
 function BoundChip(props: AttributesPropProps & { readonly local: string }) {
+  const translate = useTranslate();
   const [panel, setPanel] = useState<Panel>(undefined);
   const [chip, setChip] = useState<HTMLButtonElement | undefined>(undefined);
   const attach = useCallback<RefCallback<HTMLButtonElement>>((element) => setChip(element ?? undefined), []);
@@ -88,7 +131,7 @@ function BoundChip(props: AttributesPropProps & { readonly local: string }) {
         className="attrs-bound-chip"
         aria-haspopup="menu"
         aria-expanded={panel !== undefined}
-        title={`Instances add attributes through ${props.local}`}
+        data-tooltip={translate('props.attributesBinding.through', { local: props.local })}
         onClick={() => setPanel(panel === undefined ? 'menu' : undefined)}
       >
         <BracesIcon size={11} />
@@ -96,12 +139,12 @@ function BoundChip(props: AttributesPropProps & { readonly local: string }) {
         <ChevronDownIcon size={10} />
       </button>
       {panel === 'menu' && (
-        <RowPopup anchor={chip} label="Attributes property" onClose={close}>
+        <RowPopup anchor={chip} label={translate('props.attributesBinding.property')} onClose={close}>
           <BoundMenu {...props} onPanel={setPanel} />
         </RowPopup>
       )}
       {panel === 'settings' && (
-        <RowPopup anchor={chip} label="Property settings" onClose={close}>
+        <RowPopup anchor={chip} label={translate('props.newProp.form.settings')} onClose={close}>
           <AttributesSettings {...props} onClose={close} />
         </RowPopup>
       )}
@@ -110,13 +153,14 @@ function BoundChip(props: AttributesPropProps & { readonly local: string }) {
 }
 
 function BoundMenu(props: AttributesPropProps & { readonly local: string; readonly onPanel: (panel: Panel) => void }) {
+  const translate = useTranslate();
   const host = props.bindContext?.newProp;
   assert(host !== undefined, 'A connected attributes list is in a component');
   return (
     <div className="loop-linked-menu" role="menu">
       <button type="button" role="menuitem" className="loop-linked-item" onClick={() => props.onPanel('settings')}>
         <GearIcon size={14} />
-        Edit settings
+        {translate('props.attributesBinding.editSettings')}
       </button>
       <button
         type="button"
@@ -124,23 +168,24 @@ function BoundMenu(props: AttributesPropProps & { readonly local: string; readon
         className="loop-linked-item"
         onClick={() => {
           props.onPanel(undefined);
+          host.releaseRest?.(props.local);
           props.onReplaceProps(unboundAttributes(props.props, props.local));
         }}
       >
         <UnlinkIcon size={14} />
-        Disconnect
+        {translate('props.attributesBinding.disconnect')}
       </button>
       <button
         type="button"
         role="menuitem"
         className="loop-linked-item accent"
         disabled={true}
-        title={`A component passes its other attributes on once, as ${props.local}.`}
+        data-tooltip={translate('props.attributesBinding.passesOnce', { local: props.local })}
       >
         <PlusIcon size={14} />
-        New Attributes property
+        {translate('props.attributesBinding.newProperty')}
       </button>
-      <div className="loop-linked-heading">Connect</div>
+      <div className="loop-linked-heading">{translate('props.attributesBinding.connect')}</div>
       <div className="loop-linked-component">
         <ComponentIcon size={13} />
         {host.componentName}
@@ -154,20 +199,17 @@ function BoundMenu(props: AttributesPropProps & { readonly local: string; readon
   );
 }
 
-// The prop's tooltip (above `interface Props`) and this element's defaults
-// (the attributes before its spread), each saved as it is left.
 function AttributesSettings(props: AttributesPropProps & { readonly local: string; readonly onClose: () => void }) {
+  const translate = useTranslate();
   const frontmatter = props.bindContext?.frontmatter ?? '';
   const [tooltip, setTooltip] = useState(() => restTooltip(frontmatter));
+  const [name, setName] = useState(props.local);
   const [problem, setProblem] = useState<string | undefined>(undefined);
-  // The rows as edited, so a row still being named stays on screen while the
-  // file only ever holds named ones.
-  const [rows, setRows] = useState<readonly AttributeDefault[]>(() => readAttributesBinding(props.props, props.local)?.defaults ?? []);
   const saveTooltip = (): void => {
     if (tooltip.trim() === restTooltip(frontmatter) || props.onSetFrontmatter === undefined) {
       return;
     }
-    const next = withRestTooltip(frontmatter, tooltip);
+    const next = withRestTooltip(frontmatter, tooltip, translate);
     if (next.ok) {
       setProblem(undefined);
       props.onSetFrontmatter(next.value);
@@ -175,53 +217,61 @@ function AttributesSettings(props: AttributesPropProps & { readonly local: strin
       setProblem(next.error);
     }
   };
-  const setDefaults = (next: readonly AttributeDefault[]): void => {
-    setRows(next);
-    props.onReplaceProps(
-      boundAttributes(
-        props.props,
-        props.local,
-        next.filter((entry) => entry.name !== ''),
-      ),
-    );
+  const saveName = (): void => {
+    const next = name.trim();
+    if (next === props.local || props.onRenameVariable === undefined) {
+      return;
+    }
+    const refused = props.onRenameVariable({ from: props.local, to: next });
+    setProblem(refused);
+    if (refused !== undefined) {
+      setName(props.local);
+    }
   };
   return (
     <div className="loop-bind-dialog loop-property-settings new-prop-form">
       <div className="loop-property-head">
-        <span className="loop-bind-title">Property settings</span>
-        <button type="button" className="loop-settings-remove" aria-label="Close property settings" title="Close" onClick={props.onClose}>
+        <span className="loop-bind-title">{translate('props.newProp.form.settings')}</span>
+        <button
+          type="button"
+          className="loop-settings-remove"
+          aria-label={translate('props.attributesBinding.closeSettings')}
+          data-tooltip={translate('ui.close')}
+          onClick={props.onClose}
+        >
           <CloseIcon size={12} />
         </button>
       </div>
-      <div className="loop-bind-name">
-        <span className="loop-settings-editor-label">Name</span>
-        <span className="loop-bind-chip">{props.local}</span>
-      </div>
+      <label className="loop-bind-name">
+        <span className="loop-settings-editor-label">{translate('props.newProp.form.name')}</span>
+        {props.onRenameVariable === undefined ? (
+          <span className="loop-bind-chip">{props.local}</span>
+        ) : (
+          <input
+            value={name}
+            spellCheck={false}
+            aria-label={translate('props.newProp.form.name')}
+            onChange={(event) => setName(event.target.value)}
+            onBlur={saveName}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                saveName();
+              }
+            }}
+          />
+        )}
+      </label>
       <label className="loop-bind-name top">
-        <span className="loop-settings-editor-label">Tooltip</span>
+        <span className="loop-settings-editor-label">{translate('props.newProp.form.tooltip')}</span>
         <AutoTextarea
           value={tooltip}
-          aria-label="Tooltip"
-          placeholder="Describe how to use this property…"
+          aria-label={translate('props.newProp.form.tooltip')}
+          placeholder={translate('props.newProp.form.tooltipPlaceholder')}
           onChange={(event) => setTooltip(event.target.value)}
           onBlur={saveTooltip}
         />
       </label>
-      {problem !== undefined && <div className="loop-bind-problem">{problem}</div>}
-      <div className="loop-property-default">
-        <div className="loop-bind-title">Default Attributes</div>
-        <AttributeDefaultsEditor defaults={rows} onChange={setDefaults} />
-      </div>
-    </div>
-  );
-}
-
-/** The line under a connected list: what an instance adds, and where. */
-export function AttributesPropNote({ local }: { readonly local: string }) {
-  return (
-    <div className="attrs-bound-note" title="Each page using this component can add its own attributes here.">
-      <PlusIcon size={10} />
-      items in <span className="loop-bind-chip">{`{${local}}`}</span>
+      <ErrorToast message={problem} />
     </div>
   );
 }

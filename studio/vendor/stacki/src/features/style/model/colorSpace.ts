@@ -1,12 +1,7 @@
-// Color parsing + conversion for the color picker. Parsing leans on a shared
-// canvas 2d context (the browser normalizes ANY CSS color — named, hex, rgb(),
-// hsl(), transparent — to rgb/rgba), so we never ship a 148-name table.
 
-export type RGBA = { r: number; g: number; b: number; a: number }; // r,g,b 0–255, a 0–1
-export type HSVA = { h: number; s: number; v: number; a: number }; // h 0–360, s,v 0–100, a 0–1
+export type RGBA = { r: number; g: number; b: number; a: number };
+export type HSVA = { h: number; s: number; v: number; a: number };
 
-// The canvas is probed once; a failed probe is remembered so the fallback parser is used
-// without retrying the DOM on every call.
 type CanvasProbe = { readonly kind: 'unprobed' } | { readonly kind: 'probed'; readonly context: CanvasRenderingContext2D | undefined };
 
 let canvasProbe: CanvasProbe = { kind: 'unprobed' };
@@ -28,7 +23,6 @@ function canvasContext(): CanvasRenderingContext2D | undefined {
 const clamp = (value: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, value));
 const round = (value: number) => Math.round(value);
 
-/** Parse any CSS color string to RGBA, or undefined when it isn't a valid color. */
 export function parseColor(input: string): RGBA | undefined {
   const value = input.trim();
   if (!value) {
@@ -38,8 +32,6 @@ export function parseColor(input: string): RGBA | undefined {
   if (!context) {
     return parseColorFallback(value);
   }
-  // Invalid values leave fillStyle unchanged, so probe with two different sentinels
-  // — if the readback matches neither-changed, the input was rejected.
   context.fillStyle = '#000000';
   context.fillStyle = value;
   const readbackAfterBlack = context.fillStyle;
@@ -52,7 +44,6 @@ export function parseColor(input: string): RGBA | undefined {
   return parseNormalized(readbackAfterBlack);
 }
 
-/** Parse the browser-normalized output (`#rrggbb` or `rgb[a](…)`). */
 function parseNormalized(normalized: string): RGBA | undefined {
   if (normalized[0] === '#') {
     const hex = normalized.slice(1);
@@ -79,12 +70,7 @@ function parseNormalized(normalized: string): RGBA | undefined {
   };
 }
 
-// A minimal fallback for non-DOM contexts (tests) — hex + rgb/rgba only.
 function parseColorFallback(value: string): RGBA | undefined {
-  // The one keyword worth knowing without a canvas: it is what an unset colour
-  // is written as all over this panel, and a browser normalizes it to exactly
-  // this. Left out, the fallback answers "not a colour" for the value the panel
-  // shows most often.
   if (value.toLowerCase() === 'transparent') {
     return { r: 0, g: 0, b: 0, a: 0 };
   }
@@ -164,13 +150,11 @@ export function hsvaToRgba({ h: hue, s: saturation, v: value, a: alpha }: HSVA):
 
 const hex2 = (channel: number) => clamp(round(channel), 0, 255).toString(16).padStart(2, '0');
 
-/** `#rrggbb`, or `#rrggbbaa` when alpha < 1. */
 export function formatHex({ r: red, g: green, b: blue, a: alpha }: RGBA): string {
   const base = `#${hex2(red)}${hex2(green)}${hex2(blue)}`;
   return alpha < 1 ? `${base}${hex2(alpha * 255)}` : base;
 }
 
-/** `rgb(r, g, b)` or `rgba(r, g, b, a)`. */
 export function formatRgba({ r: red, g: green, b: blue, a: alpha }: RGBA): string {
   const rn = round(red),
     gn = round(green),
@@ -178,8 +162,6 @@ export function formatRgba({ r: red, g: green, b: blue, a: alpha }: RGBA): strin
   return alpha < 1 ? `rgba(${rn}, ${gn}, ${bn}, ${round(alpha * 100) / 100})` : `rgb(${rn}, ${gn}, ${bn})`;
 }
 
-// The picker's four notations. `hsb` (= hue/sat/brightness, the HSVA the picker
-// stores) has no CSS form, so it emits rgb — it's an input representation only.
 export type ColorMode = 'hex' | 'rgb' | 'hsl' | 'hsb';
 
 export function formatColor(color: RGBA, mode: ColorMode): string {
@@ -192,7 +174,6 @@ export function formatColor(color: RGBA, mode: ColorMode): string {
   return formatHex(color);
 }
 
-/** RGBA → HSL channels (h 0–360, s/l 0–100). */
 export function rgbaToHsl({ r: red, g: green, b: blue }: RGBA): {
   h: number;
   s: number;
@@ -226,7 +207,6 @@ function formatHsla(color: RGBA): string {
   return color.a < 1 ? `hsla(${hue}, ${saturation}%, ${lightness}%, ${round(color.a * 100) / 100})` : `hsl(${hue}, ${saturation}%, ${lightness}%)`;
 }
 
-/** Detect the notation a color string is written in (to keep output style stable). */
 export function colorMode(input: string): ColorMode {
   const normalized = input.trim().toLowerCase();
   if (normalized.startsWith('hsl')) {

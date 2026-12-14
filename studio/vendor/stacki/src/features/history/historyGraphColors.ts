@@ -6,8 +6,6 @@ export function historyGraphColors(commits: readonly HistoryCommit[], branches: 
   const byHash = new Map(commits.map((commit) => [commit.hash, commit]));
   const colors = new Map<string, number>();
   assert(byHash.size === commits.length, 'History graph: duplicate commit');
-  // Reserve trunk ancestry first. Then walk feature first parents, stopping at
-  // explicit branch tips so shared history is not claimed by a newer branch.
   for (const phase of ['trunk', 'features']) {
     for (const commit of commits) {
       const seeds = commit.refs.flatMap((reference) => {

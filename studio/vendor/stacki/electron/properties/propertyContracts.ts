@@ -1,6 +1,6 @@
 import ts from 'typescript';
 import { assert } from '../../shared/core/assert';
-import { PROPERTY_LIMITS } from '../../shared/properties/propertyEditing';
+import { described, type Described } from '../../shared/properties/i18n/messageRef';
 import type { PropertyEditing } from '../../shared/properties/propertyEditing';
 import { isAstroProps, propertyKey, syntaxNodes } from './propertySyntax';
 import type { PropertySyntax } from './propertySyntax';
@@ -16,82 +16,80 @@ interface Work {
   readonly path: readonly string[];
 }
 interface Branch {
-  readonly condition: string;
+  readonly condition: { readonly kind: 'named'; readonly label: string } | { readonly kind: 'numbered'; readonly number: number };
   readonly fields: ReadonlyMap<string, ts.PropertySignature>;
 }
 interface Contract {
   readonly members: ReadonlyMap<string, readonly Usage[]>;
   readonly names: ReadonlySet<string>;
   readonly branches: readonly (readonly Branch[])[];
-  readonly complete: boolean;
   readonly inheritedAttributes: boolean;
 }
 export interface PropertyContracts {
   readonly names: ReadonlySet<string>;
-  readonly editable: ReadonlyMap<string, ts.PropertySignature>;
+  readonly primary: ReadonlyMap<string, ts.PropertySignature>;
+  readonly declared: ReadonlyMap<string, readonly ts.PropertySignature[]>;
   readonly editing: (name: string) => PropertyEditing;
-  readonly conditions: (name: string) => readonly string[];
+  readonly conditions: (name: string) => readonly Described[];
 }
 
-// A common member must be the same declaration in both the public contract and
-// the runtime assertion. Editing it then preserves every variant and runtime type.
 export function readPropertyContracts(document: PropertySyntax): PropertyContracts {
   const declarations = new Map<string, Declaration>();
   for (const statement of document.syntax.statements) {
     if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) {
-      if (declarations.has(statement.name.text)) {
-        return unavailableContracts('Duplicate type declarations require editing in source.');
+      if (!declarations.has(statement.name.text)) {
+        declarations.set(statement.name.text, statement);
       }
-      declarations.set(statement.name.text, statement);
     }
   }
-  const assertions = syntaxNodes(document.syntax)
-    .filter(ts.isAsExpression)
-    .filter((node) => isAstroProps(node.expression));
+  const nodes = syntaxNodes(document.syntax);
+  const assertions = nodes.filter(ts.isAsExpression).filter((node) => isAstroProps(node.expression));
   const attributes = htmlAttributeImports(document.syntax);
   const imports = importedTypeNames(document.syntax);
-  const publicContract = readContract(declarations.get('Props'), declarations, attributes, imports);
-  const runtimeContracts = assertions.map((node) => readContract(node.type, declarations, attributes, imports));
+  const scope = { declarations, attributes, imports, nodeCount: nodes.length };
+  const publicContract = readContract(declarations.get('Props'), scope);
+  const annotations = nodes
+    .filter(ts.isVariableDeclaration)
+    .filter((node) => isAstroProps(node.initializer) && node.type !== undefined)
+    .flatMap((node) => (node.type === undefined ? [] : [node.type]));
+  const merged = document.syntax.statements.filter(
+    (statement): statement is Declaration =>
+      (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) &&
+      statement.name.text === 'Props' &&
+      statement !== declarations.get('Props'),
+  );
+  const runtimeContracts = [...assertions.map((node) => node.type), ...annotations, ...merged].map((root) => readContract(root, scope));
   const contracts = [publicContract, ...runtimeContracts];
-  const editable = new Map<string, ts.PropertySignature>();
-  const reasons = new Map<string, string>();
-  for (const [name, usages] of publicContract.members) {
-    const member = usages[0]?.member;
-    assert(member !== undefined, 'Contract field has a declaration');
-    const reason = commonMemberRestriction(name, publicContract, runtimeContracts);
-    if (reason) {
-      reasons.set(name, reason);
-    } else {
-      editable.set(name, member);
-    }
+  const primary = new Map<string, ts.PropertySignature>();
+  const declared = new Map<string, readonly ts.PropertySignature[]>();
+  for (const name of new Set([...publicContract.members.keys(), ...runtimeContracts.flatMap((contract) => [...contract.members.keys()])])) {
+    const members = [...new Set(contracts.flatMap((contract) => (contract.members.get(name) ?? []).map((usage) => usage.member)))];
+    const first = bestPrimary(publicContract.members.get(name) ?? []) ?? members[0];
+    assert(first !== undefined, 'A declared prop has a declaration');
+    primary.set(name, first);
+    declared.set(name, [first, ...members.filter((member) => member !== first)]);
   }
-  assert(editable.size <= PROPERTY_LIMITS.fieldsMax, 'Editable contract fields are bounded');
+  assert(primary.size <= nodes.length, 'Contract fields are frontmatter nodes');
   return {
     names: new Set(contracts.flatMap((contract) => [...contract.names])),
-    editable,
+    primary,
+    declared,
     editing: (name) =>
-      editable.has(name)
-        ? { kind: 'editable' }
-        : inheritedAttributeCanOverride(name, contracts)
-          ? {
-              kind: 'override',
-              reason: 'This HTML attribute will be declared locally when you save it.',
-            }
-          : {
-              kind: 'restricted',
-              reason: reasons.get(name) ?? 'This prop is inherited or imported. Edit its declaration in source.',
-            },
+      !declared.has(name) && inheritedAttributeCanOverride(name, contracts)
+        ? withReason('override', described('props.contract.override'))
+        : { kind: 'editable' },
     conditions: (name) => contractConditions(publicContract, name),
   };
 }
 
-function unavailableContracts(reason: string): PropertyContracts {
-  return {
-    names: new Set(),
-    editable: new Map(),
-    editing: () => ({ kind: 'restricted', reason }),
-    conditions: () => [],
-  };
+function bestPrimary(usages: readonly Usage[]): ts.PropertySignature | undefined {
+  const common = usages.find((usage) => !usage.conditional && usage.member.type?.kind !== ts.SyntaxKind.NeverKeyword);
+  const allowed = usages.find((usage) => usage.member.type?.kind !== ts.SyntaxKind.NeverKeyword);
+  return (common ?? allowed ?? usages[0])?.member;
+}
+
+export function withReason(kind: 'override', reason: Described): PropertyEditing {
+  return { kind, reason: reason.message, reasonRef: reason.messageRef };
 }
 
 function inheritedAttributeCanOverride(name: string, contracts: readonly Contract[]): boolean {
@@ -102,48 +100,36 @@ function inheritedAttributeCanOverride(name: string, contracts: readonly Contrac
   return contracts.every((contract) => contract.inheritedAttributes && !contract.members.has(name));
 }
 
-function commonMemberRestriction(name: string, contract: Contract, runtimeContracts: readonly Contract[]): string | undefined {
-  const usages = contract.members.get(name) ?? [];
-  if (usages.some((usage) => usage.conditional)) {
-    return 'This prop has variant rules. Edit its declaration in source to preserve those rules.';
-  }
-  if (new Set(usages.map((usage) => usage.member)).size !== 1) {
-    return 'This prop combines multiple declarations. Edit those declarations in source.';
-  }
-  if (!contract.complete) {
-    return 'This prop depends on a shared or computed type that must be edited in source.';
-  }
-  const member = usages[0]?.member;
-  for (const runtime of runtimeContracts) {
-    const matches = runtime.members.get(name) ?? [];
-    if (!runtime.complete || matches.length === 0 || matches.some((match) => match.member !== member || match.conditional)) {
-      return 'This prop has a separate runtime type. Edit both declarations together in source.';
-    }
-  }
-  return undefined;
+interface ContractScope {
+  readonly declarations: ReadonlyMap<string, Declaration>;
+  readonly attributes: ReadonlySet<string>;
+  readonly imports: ReadonlySet<string>;
+  readonly nodeCount: number;
 }
 
-function readContract(
-  root: ts.Node | undefined,
-  declarations: ReadonlyMap<string, Declaration>,
-  attributes: ReadonlySet<string>,
-  imports: ReadonlySet<string>,
-): Contract {
+function readContract(root: ts.Node | undefined, scope: ContractScope): Contract {
+  const { declarations, attributes, imports } = scope;
   const work: Work[] = root ? [{ node: root, conditional: false, path: [] }] : [];
   const members = new Map<string, readonly Usage[]>();
   const names = new Set<string>();
   const branches: (readonly Branch[])[] = [];
-  let complete = root !== undefined;
+  const expanded = { common: new Set<ts.Node>(), conditional: new Set<ts.Node>() };
+  const stepsMax = 4 * scope.nodeCount + 1;
   let inheritedAttributes = false;
-  for (let count = 0; count < PROPERTY_LIMITS.nodesMax && work.length > 0; count++) {
+  for (let count = 0; work.length > 0; count++) {
+    assert(count < stepsMax, 'Contract traversal expands each frontmatter node once per state');
     const item = work.pop();
     assert(item !== undefined, 'Contract traversal has a work item');
+    const seen = item.conditional ? expanded.conditional : expanded.common;
+    if (seen.has(item.node)) {
+      continue;
+    }
+    seen.add(item.node);
     inheritedAttributes ||= isInheritedAstroAttributes(item.node, declarations, attributes);
     if (ts.isPropertySignature(item.node)) {
       const name = propertyKey(item.node.name);
       if (name) {
         const usages = members.get(name) ?? [];
-        assert(usages.length < PROPERTY_LIMITS.fieldsMax, 'Contract field usages are bounded');
         members.set(name, [...usages, { member: item.node, conditional: item.conditional }]);
       }
     } else {
@@ -154,17 +140,16 @@ function readContract(
         branches.push(unionBranches(item.node));
       }
       const children = contractChildren(item, declarations, attributes, imports);
-      if (children === undefined) {
-        complete = false;
-      } else {
-        work.push(...children);
+      if (children !== undefined && children !== 'opaque') {
+        for (const child of children) {
+          work.push(child);
+        }
       }
     }
-    assert(work.length <= PROPERTY_LIMITS.nodesMax, 'Contract traversal queue is bounded');
   }
-  assert(work.length === 0, 'Contract traversal completes within its budget');
-  assert(members.size <= PROPERTY_LIMITS.fieldsMax, 'Contract field count is bounded');
-  return { members, names, branches, complete, inheritedAttributes };
+  assert(expanded.common.size <= scope.nodeCount, 'Contract traversal expands frontmatter nodes only');
+  assert(members.size <= scope.nodeCount, 'Contract fields are frontmatter nodes');
+  return { members, names, branches, inheritedAttributes };
 }
 
 function isInheritedAstroAttributes(node: ts.Node, declarations: ReadonlyMap<string, Declaration>, attributes: ReadonlySet<string>): boolean {
@@ -175,19 +160,21 @@ function isInheritedAstroAttributes(node: ts.Node, declarations: ReadonlyMap<str
   return attributes.has(name) && !declarations.has(name);
 }
 
+type ContractChildren = readonly Work[] | 'opaque' | undefined;
+
 function contractChildren(
   item: Work,
   declarations: ReadonlyMap<string, Declaration>,
   attributes: ReadonlySet<string>,
   imports: ReadonlySet<string>,
-): readonly Work[] | undefined {
+): ContractChildren {
   const { node } = item;
   if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) {
-    if (node.typeParameters || item.path.includes(node.name.text) || item.path.length >= 64) {
+    if (item.path.includes(node.name.text)) {
       return undefined;
     }
     if (node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) {
-      return undefined;
+      return 'opaque';
     }
     const next = { ...item, path: [...item.path, node.name.text] };
     if (ts.isTypeAliasDeclaration(node)) {
@@ -213,16 +200,20 @@ function contractChildren(
   }
   if (ts.isTypeReferenceNode(node) || ts.isExpressionWithTypeArguments(node)) {
     const name = ts.isTypeReferenceNode(node) ? node.typeName.getText() : node.expression.getText();
-    // DOM attributes are inherited, but locally authored members remain editable.
     if (attributes.has(name) && !declarations.has(name)) {
       return [];
     }
-    // Omit only narrows known Astro attributes, so it cannot hide another local declaration.
     if (ts.isTypeReferenceNode(node) && isOmittedAstroAttributes(node, declarations, attributes, imports)) {
       return [];
     }
     const declaration = declarations.get(name);
-    return declaration && !node.typeArguments ? [{ ...item, node: declaration }] : undefined;
+    if (declaration === undefined) {
+      return 'opaque';
+    }
+    if (node.typeArguments !== undefined) {
+      return 'opaque';
+    }
+    return [{ ...item, node: declaration }];
   }
   return undefined;
 }
@@ -300,16 +291,16 @@ function unionBranches(node: ts.UnionTypeNode): readonly Branch[] {
   const discriminator = [...(fields[0]?.keys() ?? [])].find((name) => fields.every((branch) => literalBranchValue(branch.get(name)?.type) !== undefined));
   return fields.map((branch, index) => ({
     fields: branch,
-    condition: discriminator ? `${discriminator} = ${literalBranchValue(branch.get(discriminator)?.type)}` : `Variant branch ${index + 1}`,
+    condition: discriminator
+      ? { kind: 'named', label: `${discriminator} = ${literalBranchValue(branch.get(discriminator)?.type)}` }
+      : { kind: 'numbered', number: index + 1 },
   }));
 }
 
 function branchFields(root: ts.TypeNode): ReadonlyMap<string, ts.PropertySignature> {
   const work = [root];
   const fields = new Map<string, ts.PropertySignature>();
-  for (let count = 0; count < PROPERTY_LIMITS.nodesMax && work.length; count++) {
-    const node = work.pop();
-    assert(node !== undefined, 'Variant branch work item exists');
+  for (let node = work.pop(); node !== undefined; node = work.pop()) {
     if (ts.isTypeLiteralNode(node)) {
       for (const member of node.members) {
         if (ts.isPropertySignature(member)) {
@@ -320,12 +311,16 @@ function branchFields(root: ts.TypeNode): ReadonlyMap<string, ts.PropertySignatu
         }
       }
     } else if (ts.isIntersectionTypeNode(node)) {
-      work.push(...node.types);
+      for (const type of node.types) {
+        assert(type.end <= node.end, 'Variant branch parts lie inside their intersection');
+        work.push(type);
+      }
     } else if (ts.isParenthesizedTypeNode(node)) {
+      assert(node.type.end <= node.end, 'Variant branch types lie inside their parentheses');
       work.push(node.type);
     }
   }
-  assert(work.length === 0, 'Variant branch traversal is bounded');
+  assert(work.length === 0, 'Variant branch traversal is complete');
   return fields;
 }
 
@@ -337,23 +332,19 @@ function literalBranchValue(type: ts.TypeNode | undefined): string | undefined {
   return types.every((value) => ts.isLiteralTypeNode(value)) ? type.getText() : undefined;
 }
 
-function contractConditions(contract: Contract, name: string): readonly string[] {
+function contractConditions(contract: Contract, name: string): readonly Described[] {
   const common = contract.members.get(name)?.find((usage) => !usage.conditional)?.member;
   const conditions = contract.branches
     .filter((branches) => branches.some((branch) => branch.fields.has(name)))
     .flatMap((branches) =>
       branches.map((branch) => {
         const member = branch.fields.get(name) ?? common;
-        const state = member
-          ? member.type?.kind === ts.SyntaxKind.NeverKeyword
-            ? 'not allowed'
-            : member.questionToken
-              ? 'optional'
-              : 'required'
-          : 'not declared';
-        return `${branch.condition}: ${state}`;
+        const state = member ? (member.type?.kind === ts.SyntaxKind.NeverKeyword ? 'Never' : member.questionToken ? 'Optional' : 'Required') : 'Undeclared';
+        return branch.condition.kind === 'named'
+          ? described(`props.contract.condition.named${state}`, { branch: branch.condition.label })
+          : described(`props.contract.condition.numbered${state}`, { number: branch.condition.number });
       }),
     );
-  assert(conditions.length <= PROPERTY_LIMITS.fieldsMax, 'Property variant conditions are bounded');
+  assert(conditions.length <= contract.branches.reduce((total, branches) => total + branches.length, 0), 'Property variant conditions are one per branch');
   return conditions;
 }

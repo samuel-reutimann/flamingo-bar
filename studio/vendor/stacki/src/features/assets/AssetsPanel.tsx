@@ -1,10 +1,13 @@
+import { useTranslate, useTranslateDescribed, useTranslateRich } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
+import { messageRef, type TypedMessageRef } from '../../../shared/properties/i18n/messageRef';
 import { createPanelCache, usePanelData, type PanelData } from '../../lib/usePanelData';
+import { assetCache } from './assetListingCache';
 import { PanelReadStatus } from '../../ui/PanelReadStatus';
 import { SelectableAssetTile } from './AssetSelection';
 import { AssetBatchTools, useAssetBatch, convertible, type AssetBatch } from './AssetBatchTools';
-import { assetDropLimit, assetDeletionMessage } from '../../ipc/editorEnvironment';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AssetRequest } from '../../ui/assetPick';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getPendingAsset, type AssetRequest } from '../../ui/assetPick';
 import type { AssetPanelEntry } from './assetPanelBridge';
 import type { Result } from '../../../shared/core/result';
 import { pathText } from '../../../shared/core/boundary';
@@ -16,20 +19,38 @@ import {
   pickUploadAssets,
   readAssetListing,
   renameAsset,
+  replaceAsset,
   uploadAssets,
 } from './assetPanelBridge';
-import { ChevronRightIcon, FolderIcon, FolderPlusIcon, TrashIcon, UploadCloudIcon } from '../../ui/Icons';
+import { ChevronRightIcon, CompressIcon, CopyIcon, FolderIcon, FolderPlusIcon, TrashIcon, UploadCloudIcon, UploadIcon } from '../../ui/Icons';
+import { AssetSources, type SourceNavigation } from './AssetSources';
+import { copyLink, localAssetLink } from './assetLinks';
 import AssetThumb, { TEXT_EXT, preloadFontPreviews } from '../../ui/AssetThumb';
 import MoreMenu from '../../ui/MoreMenu';
 import { confirmDialog } from '../../ui/ConfirmDialog';
 import { allowDragEffect } from '../../editor/dragState';
 import { PICK_HOME, type AssetFile, kindMatches, pickPrompt, buildCrumbs, parentOf, basename, isInPickHome, assetTitle } from './assetPaths';
+import type { AssetView } from './assetOrder';
+import { GRID_OPTIONS_DEFAULT, GRID_TILE_WIDTH_PX_MIN_EXPANDED, VIEW_METRICS, type GridOptions } from './assetLayout';
+import { useAssetViewChoice } from './assetViewPreferences';
+import { AssetFooter } from './AssetFooter';
+import { AssetItems, type ItemSlot } from './AssetItems';
+import { AssetDetail, AssetName, AssetPath, dimensionCacheFor, thumbnailKey, videoSizeRecorder } from './AssetItemParts';
+import { PanelSearch } from '../../ui/PanelSearch';
+import { isSearching } from './assetSearch';
+import type { DimensionCache } from './assetDimensionCache';
+import { PanelHeader } from '../../ui/PanelHeader';
+import type { PanelExpansion } from '../../lib/panelExpansion';
+import { useAssetScopeChoice, type AssetScope, type AssetScopeChoice } from './assetScopePreferences';
+import { AssetKindFilterButton, AssetExpandButton, AssetScopeToggle } from './AssetScopeControls';
+import { useVisibleAssets } from './useVisibleAssets';
+import { FolderOpenIcon } from '../../ui/Icons';
 
-const FILE_DROP_COUNT_MAX = assetDropLimit;
-type Toast = (message: string, kind: 'error') => void;
+type Toast = (message: string, kind: 'error' | 'success') => void;
 
 export interface AssetUndo {
   readonly label: string;
+  readonly labelRef?: TypedMessageRef | undefined;
   readonly undo: () => Promise<void>;
   readonly redo: () => Promise<void>;
 }
@@ -41,6 +62,7 @@ interface AssetsPanelProps {
   readonly pick?: AssetRequest | undefined;
   readonly onPickCancel?: () => void;
   readonly onRecordUndo?: (command: AssetUndo) => void;
+  readonly expansion?: PanelExpansion | undefined;
 }
 
 interface AssetPanelState {
@@ -60,13 +82,24 @@ interface AssetPanelState {
 }
 
 export default function AssetsPanel(props: AssetsPanelProps) {
-  return <ProjectAssets key={props.project.path} {...props} />;
+  return (
+    <AssetSources
+      key={props.project.path}
+      projectPath={props.project.path}
+      pick={props.pick}
+      onPickCancel={props.onPickCancel}
+      showToast={props.showToast}
+      renderProject={(navigation) => <ProjectAssets {...props} navigation={navigation} />}
+    />
+  );
 }
-function ProjectAssets(props: AssetsPanelProps) {
+type Navigation = SourceNavigation;
+
+function ProjectAssets(props: AssetsPanelProps & { readonly navigation: Navigation }) {
   const state = useAssetPanelState(props);
   const actions = useAssetActions(props, state);
   if (state.missing && state.entries.length === 0) {
-    return <MissingAssets onUpload={() => void actions.pickUpload('')} />;
+    return <MissingAssets navigation={props.navigation} onUpload={() => void actions.pickUpload('')} />;
   }
   return <AssetPanelBody props={props} state={state} actions={actions} />;
 }
@@ -74,7 +107,6 @@ function ProjectAssets(props: AssetsPanelProps) {
 function useAssetPanelState(props: AssetsPanelProps): AssetPanelState {
   const batch = useAssetBatch(props.project.path, props.showToast);
 
-  // Resolve the preferred folder against the first listing, then preserve navigation.
   const [cwd, setCwd] = useState(() => initialAssetDirectory(props.project.path));
   const [renaming, setRenaming] = useState<string | undefined>(undefined);
   const [newFolder, setNewFolder] = useState(false);
@@ -110,15 +142,20 @@ function useAssetPanelState(props: AssetsPanelProps): AssetPanelState {
   };
 }
 
-const assetCache = createPanelCache<{
-  readonly entries: readonly AssetPanelEntry[];
-  readonly missing: boolean;
-}>();
 const EMPTY_ENTRIES: readonly AssetPanelEntry[] = [];
 const assetDirectories = createPanelCache<string>();
 const ASSET_IMAGES = `${PICK_HOME}/images`;
 function defaultAssetDirectory(entries: readonly AssetPanelEntry[]): string {
-  for (const directory of [ASSET_IMAGES, PICK_HOME]) {
+  return firstDirectory(entries, [ASSET_IMAGES, PICK_HOME]);
+}
+export function uploadDirectory(scope: AssetScope, cwd: string, entries: readonly AssetPanelEntry[]): string {
+  if (scope === 'folders' || cwd !== '') {
+    return cwd;
+  }
+  return firstDirectory(entries, [ASSET_IMAGES, PICK_HOME, 'public']);
+}
+function firstDirectory(entries: readonly AssetPanelEntry[], candidates: readonly string[]): string {
+  for (const directory of candidates) {
     if (entries.some((entry) => entry.isDir && entry.rel === directory)) {
       return directory;
     }
@@ -183,13 +220,17 @@ interface AssetActions {
   readonly makeDirectory: (name: string) => Promise<void>;
   readonly commitRename: (entry: AssetPanelEntry, value: string) => void;
   readonly remove: (file: AssetFile) => void;
-  readonly dropInto: (destinationRel: string) => React.DragEventHandler<HTMLElement>;
+  readonly replace: (file: AssetFile) => void;
+  readonly dropInto: (destinationRel: string, options?: { readonly moves: boolean }) => React.DragEventHandler<HTMLElement>;
   readonly dragOverInto: (destinationRel: string) => React.DragEventHandler<HTMLElement>;
+  readonly dragOverFiles: (destinationRel: string) => React.DragEventHandler<HTMLElement>;
 }
 
 function useAssetActions(props: AssetsPanelProps, state: AssetPanelState): AssetActions {
   const { project, showToast } = props;
   const { cwd, setDragTarget, setRenaming } = state;
+  const translate = useTranslate();
+  const translateDescribed = useTranslateDescribed();
   const pickUpload = useCallback(
     async (destinationRel: string): Promise<void> => {
       reportResult(await pickUploadAssets(project.path, destinationRel), showToast);
@@ -213,47 +254,76 @@ function useAssetActions(props: AssetsPanelProps, state: AssetPanelState): Asset
     [rename, setRenaming],
   );
   const dropInto = useDropInto(project.path, showToast, setDragTarget, move);
-  const dragOverInto = useDragOverInto(setDragTarget);
-  return { pickUpload, makeDirectory, commitRename, remove, dropInto, dragOverInto };
+  const dragOverInto = useDragOverInto(setDragTarget, acceptsDrop);
+  const dragOverFiles = useDragOverInto(setDragTarget, acceptsFiles);
+  const replace = useCallback(
+    (file: AssetFile): void => {
+      void replaceAsset(project.path, file.rel).then((result) => {
+        if (!result.ok) {
+          showToast(translateDescribed({ message: result.error, messageRef: result.messageRef }), 'error');
+        } else if (result.value) {
+          showToast(translate('assets.toast.replaced', { name: file.name }), 'success');
+        }
+      });
+    },
+    [project.path, showToast, translate, translateDescribed],
+  );
+  return { pickUpload, makeDirectory, commitRename, remove, replace, dropInto, dragOverInto, dragOverFiles };
 }
 
 function useAssetMove(props: AssetsPanelProps) {
   const { project, showToast, onRecordUndo } = props;
+  const translate = useTranslate();
   const execute = useCallback(
-    async (fromRel: string, toDirectoryRel: string): Promise<boolean> => {
+    async (fromRel: string, toDirectoryRel: string): Promise<string | undefined> => {
       const result = await moveAsset(project.path, fromRel, toDirectoryRel);
       if (!result.ok) {
         showToast(result.error, 'error');
-        return false;
+        return undefined;
       }
-      if (!result.value) {
-        showToast('That asset was already gone.', 'error');
-        return false;
+      if (result.value === false) {
+        showToast(translate('assets.toast.alreadyGone'), 'error');
+        return undefined;
       }
-      return true;
+      const name = basename(fromRel);
+      return typeof result.value === 'string' ? result.value : toDirectoryRel ? `${toDirectoryRel}/${name}` : name;
     },
+    [project.path, showToast, translate],
+  );
+  const rename = useCallback(
+    async (rel: string, newName: string): Promise<boolean> => reportResult(await renameAsset(project.path, rel, newName), showToast),
     [project.path, showToast],
   );
   return useCallback(
     async (fromRel: string, toDirectoryRel: string): Promise<void> => {
-      if (!(await execute(fromRel, toDirectoryRel))) {
+      const landed = await execute(fromRel, toDirectoryRel);
+      if (landed === undefined) {
         return;
       }
       const fromDirectory = parentOf(fromRel);
       const name = basename(fromRel);
-      const landedRel = toDirectoryRel ? `${toDirectoryRel}/${name}` : name;
+      let movedRel = landed;
       onRecordUndo?.({
-        label: `move ${name}`,
-        undo: async () => void (await execute(landedRel, fromDirectory)),
-        redo: async () => void (await execute(fromRel, toDirectoryRel)),
+        label: translate('assets.undo.move', { name }),
+        labelRef: messageRef('assets.undo.move', { name }),
+        undo: async () => {
+          const back = await execute(movedRel, fromDirectory);
+          if (back !== undefined && basename(back) !== name) {
+            await rename(back, name);
+          }
+        },
+        redo: async () => {
+          movedRel = (await execute(fromRel, toDirectoryRel)) ?? movedRel;
+        },
       });
     },
-    [execute, onRecordUndo],
+    [execute, onRecordUndo, rename, translate],
   );
 }
 
 function useAssetRename(props: AssetsPanelProps) {
   const { project, showToast, onRecordUndo } = props;
+  const translate = useTranslate();
   const execute = useCallback(
     async (rel: string, newName: string): Promise<boolean> => {
       const result = await renameAsset(project.path, rel, newName);
@@ -270,30 +340,32 @@ function useAssetRename(props: AssetsPanelProps) {
       const directory = parentOf(entry.rel);
       const renamedRel = directory ? `${directory}/${clean}` : clean;
       onRecordUndo?.({
-        label: `rename to ${clean}`,
+        label: translate('assets.undo.rename', { name: clean }),
+        labelRef: messageRef('assets.undo.rename', { name: clean }),
         undo: async () => void (await execute(renamedRel, entry.name)),
         redo: async () => void (await execute(entry.rel, clean)),
       });
     },
-    [execute, onRecordUndo],
+    [execute, onRecordUndo, translate],
   );
 }
 
 function useAssetRemove(props: AssetsPanelProps) {
   const { project, showToast } = props;
+  const translate = useTranslate();
   return useCallback(
     (file: AssetFile): void => {
-      void removeAsset(file, project.path, showToast);
+      void removeAsset(file, project.path, showToast, translate);
     },
-    [project.path, showToast],
+    [project.path, showToast, translate],
   );
 }
 
-async function removeAsset(file: AssetFile, projectPath: string, showToast: Toast): Promise<void> {
+async function removeAsset(file: AssetFile, projectPath: string, showToast: Toast, translate: Translator): Promise<void> {
   const confirmed = await confirmDialog({
-    title: `Delete ${file.name}?`,
-    body: assetDeletionMessage + ' Anything on the site still pointing at ' + `/${file.rel} will stop finding it.`,
-    confirmLabel: 'Delete',
+    title: translate('assets.delete.title', { name: file.name }),
+    body: translate('assets.delete.body', { path: `/${file.rel}` }),
+    confirmLabel: translate('assets.delete.action'),
     danger: true,
   });
   if (!confirmed) {
@@ -305,7 +377,7 @@ async function removeAsset(file: AssetFile, projectPath: string, showToast: Toas
     return;
   }
   if (!result.value) {
-    showToast(`${file.name} was already gone.`, 'error');
+    showToast(translate('assets.toast.nameGone', { name: file.name }), 'error');
   }
 }
 
@@ -316,11 +388,17 @@ function useDropInto(
   move: (fromRel: string, destinationRel: string) => Promise<void>,
 ) {
   return useCallback(
-    (destinationRel: string): React.DragEventHandler<HTMLElement> =>
+    (destinationRel: string, options: { readonly moves: boolean } = { moves: true }): React.DragEventHandler<HTMLElement> =>
       (event): void => {
         event.preventDefault();
         event.stopPropagation();
         setDragTarget(undefined);
+        if (!options.moves && !acceptsFiles(event.dataTransfer)) {
+          return;
+        }
+        if (destinationRel === '' && !options.moves) {
+          return;
+        }
         const payload = dropPayload(event.dataTransfer);
         if (!payload.ok) {
           showToast(payload.error, 'error');
@@ -330,6 +408,9 @@ function useDropInto(
           return;
         }
         if (payload.value.kind === 'asset') {
+          if (!options.moves) {
+            return;
+          }
           if (payload.value.rel === destinationRel || parentOf(payload.value.rel) === destinationRel) {
             return;
           }
@@ -342,17 +423,17 @@ function useDropInto(
   );
 }
 
-function useDragOverInto(setDragTarget: AssetPanelState['setDragTarget']) {
+function useDragOverInto(setDragTarget: AssetPanelState['setDragTarget'], accepts: (transfer: DataTransfer) => boolean) {
   return useCallback(
     (destinationRel: string): React.DragEventHandler<HTMLElement> =>
       (event): void => {
-        if (acceptsDrop(event.dataTransfer)) {
+        if (accepts(event.dataTransfer)) {
           event.preventDefault();
           event.stopPropagation();
           setDragTarget(destinationRel);
         }
       },
-    [setDragTarget],
+    [setDragTarget, accepts],
   );
 }
 
@@ -362,7 +443,6 @@ async function uploadDropped(projectPath: string, showToast: Toast, destinationR
 
 type DropPayload = { readonly kind: 'asset'; readonly rel: string } | { readonly kind: 'os'; readonly paths: readonly File[] };
 
-// A drop carrying nothing usable is ok with no payload, not an error.
 function dropPayload(transfer: DataTransfer): Result<DropPayload | undefined, string> {
   const rel = transfer.getData('avb/asset');
   if (rel) {
@@ -371,9 +451,6 @@ function dropPayload(transfer: DataTransfer): Result<DropPayload | undefined, st
     } catch (error: unknown) {
       return { ok: false, error: String(error) };
     }
-  }
-  if (transfer.files.length > FILE_DROP_COUNT_MAX) {
-    return { ok: false, error: `Drop at most ${FILE_DROP_COUNT_MAX} files at once.` };
   }
   const paths = [...transfer.files];
   return paths.length === 0 ? { ok: true, value: undefined } : { ok: true, value: { kind: 'os', paths } };
@@ -391,6 +468,10 @@ function acceptsDrop(transfer: DataTransfer): boolean {
   return transfer.types.includes('avb/asset') || transfer.types.includes('Files');
 }
 
+function acceptsFiles(transfer: DataTransfer): boolean {
+  return transfer.types.includes('Files') && !transfer.types.includes('avb/asset');
+}
+
 function reportResult<Value>(result: Result<Value, string>, showToast: Toast): boolean {
   if (!result.ok) {
     showToast(result.error, 'error');
@@ -399,18 +480,78 @@ function reportResult<Value>(result: Result<Value, string>, showToast: Toast): b
   return true;
 }
 
-function AssetPanelBody({ props, state, actions }: { readonly props: AssetsPanelProps; readonly state: AssetPanelState; readonly actions: AssetActions }) {
-  const folders = state.entries.filter((entry) => entry.isDir && entry.parent === state.cwd);
-  const files = state.entries.filter(
-    (entry): entry is AssetFile => !entry.isDir && entry.parent === state.cwd && (!props.pick || kindMatches(props.pick.mediaKind, entry.name)),
-  );
+interface AssetLook {
+  readonly scope: AssetScopeChoice;
+  readonly setScope: (next: AssetScopeChoice) => void;
+  readonly grid: GridOptions;
+}
+
+function AssetPanelBody({
+  props,
+  state,
+  actions,
+}: {
+  readonly props: AssetsPanelProps & { readonly navigation: Navigation };
+  readonly state: AssetPanelState;
+  readonly actions: AssetActions;
+}) {
+  const translate = useTranslate();
+  const [choice, setChoice] = useAssetViewChoice(props.project.path);
+  const [scope, setScope] = useAssetScopeChoice(props.project.path);
+  const [query, setQuery] = useState('');
+  const searching = isSearching(query);
+  const flatScope = scope.scope === 'all';
+  const visible = useVisibleAssets({
+    projectPath: props.project.path,
+    entries: state.entries,
+    cwd: state.cwd,
+    query,
+    pickKind: props.pick?.mediaKind,
+    sort: choice.sort,
+    scope,
+  });
+  const expanded = props.expansion?.expanded === true;
+  const look: AssetLook = {
+    scope,
+    setScope,
+    grid: { tileWidthPxMin: expanded ? GRID_TILE_WIDTH_PX_MIN_EXPANDED : GRID_OPTIONS_DEFAULT.tileWidthPxMin, pathLine: visible.acrossFolders },
+  };
   return (
-    <div className="panel-section grow">
-      {(props.pick || !state.batch.selecting) && <AssetHeader cwd={state.cwd} actions={actions} state={state} picking={Boolean(props.pick)} />}
+    <div className={`panel-section grow ${expanded ? 'asset-panel-expanded' : ''}`} role="region" aria-label={translate('assets.title')}>
+      {(props.pick || !state.batch.selecting) && (
+        <AssetHeader
+          cwd={state.cwd}
+          actions={actions}
+          state={state}
+          picking={Boolean(props.pick)}
+          source={props.navigation.picker}
+          scope={scope.scope}
+          expansion={props.pick ? undefined : props.expansion}
+        />
+      )}
       <PickBanner {...(props.pick === undefined ? {} : { pick: props.pick })} {...(props.onPickCancel === undefined ? {} : { onCancel: props.onPickCancel })} />
-      {!props.pick && <AssetBatchTools batch={state.batch} files={files} />}
-      <AssetBreadcrumbs state={state} actions={actions} />
-      <AssetContents props={props} state={state} actions={actions} folders={folders} files={files} />
+      {!props.pick && <AssetBatchTools batch={state.batch} files={visible.files} />}
+      <div className="asset-search-row">
+        <PanelSearch value={query} placeholder={translate('assets.search.placeholder')} onChange={setQuery} />
+        <AssetScopeToggle scope={scope.scope} onChange={(next) => setScope({ ...scope, scope: next })} />
+      </div>
+      {!searching && !flatScope && <AssetBreadcrumbs state={state} actions={actions} />}
+      <AssetContents
+        props={props}
+        state={state}
+        actions={actions}
+        look={look}
+        folders={visible.folders}
+        files={visible.files}
+        view={choice.view}
+        search={{ searching, query, acrossFolders: visible.acrossFolders }}
+      />
+      <AssetFooter
+        choice={choice}
+        scope={scope.scope}
+        filter={flatScope ? <AssetKindFilterButton kind={scope.kind} onChange={(kind) => setScope({ ...scope, kind })} /> : undefined}
+        onChange={setChoice}
+      />
     </div>
   );
 }
@@ -420,66 +561,116 @@ function AssetHeader({
   actions,
   state,
   picking,
+  source,
+  scope,
+  expansion,
 }: {
   readonly cwd: string;
   readonly actions: AssetActions;
   readonly state: AssetPanelState;
   readonly picking: boolean;
+  readonly source: React.ReactNode;
+  readonly scope: AssetScope;
+  readonly expansion: PanelExpansion | undefined;
 }) {
+  const translate = useTranslate();
+  const uploadTarget = uploadDirectory(scope, cwd, state.entries);
   return (
-    <div className="panel-header">
-      <h2>Assets</h2>
-      <div style={{ display: 'flex', gap: 2 }}>
-        {!picking && (
+    <PanelHeader
+      title={source}
+      titleClassName="asset-source-heading"
+      actions={
+        <>
+          {!picking && (
+            <button
+              className="asset-select-link"
+              aria-label={translate('assets.header.select')}
+              data-tooltip={translate('assets.header.selectTitle')}
+              onClick={() => {
+                state.batch.setSelected(new Set());
+                state.batch.setSelecting(true);
+              }}
+            >
+              {translate('assets.header.select')}
+            </button>
+          )}
           <button
-            className="asset-select-link"
-            onClick={() => {
-              state.batch.setSelected(new Set());
-              state.batch.setSelecting(true);
-            }}
+            className="ghost"
+            data-tooltip={newFolderTitle(scope, cwd, translate)}
+            aria-label={translate('assets.header.newFolder')}
+            disabled={scope === 'all' || !cwd}
+            onClick={() => state.setNewFolder(true)}
           >
-            Select assets
+            <FolderPlusIcon size={14} />
           </button>
-        )}
-        <button
-          className="ghost"
-          title={cwd ? 'New folder' : 'Open public/ or src/ first'}
-          aria-label="New folder"
-          disabled={!cwd}
-          onClick={() => state.setNewFolder(true)}
-        >
-          <FolderPlusIcon size={14} />
-        </button>
-        <button
-          className="ghost"
-          title={cwd ? 'Upload assets' : 'Open public/ or src/ first'}
-          aria-label="Upload assets"
-          disabled={!cwd}
-          onClick={() => void actions.pickUpload(cwd)}
-        >
-          <UploadCloudIcon size={14} />
-        </button>
-      </div>
-    </div>
+          <button
+            className="ghost"
+            data-tooltip={uploadTitle(scope, uploadTarget, translate)}
+            aria-label={translate('assets.header.upload')}
+            disabled={!uploadTarget}
+            onClick={() => void actions.pickUpload(uploadTarget)}
+          >
+            <UploadCloudIcon size={14} />
+          </button>
+          <AssetExpandButton expansion={expansion} />
+        </>
+      }
+    />
   );
 }
 
+function newFolderTitle(scope: AssetScope, cwd: string, translate: Translator): string {
+  if (scope === 'all') {
+    return translate('assets.header.newFolderFlat');
+  }
+  return cwd ? translate('assets.header.newFolder') : translate('assets.header.openFirst');
+}
+
+function uploadTitle(scope: AssetScope, target: string, translate: Translator): string {
+  if (!target) {
+    return translate('assets.header.openFirst');
+  }
+  return scope === 'all' ? translate('assets.header.uploadTo', { folder: `/${target}` }) : translate('assets.header.upload');
+}
+
 function PickBanner({ pick, onCancel }: { readonly pick?: AssetRequest | undefined; readonly onCancel?: () => void }) {
+  const translate = useTranslate();
+  const picking = pick !== undefined;
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  useEffect(() => {
+    if (!picking) {
+      return undefined;
+    }
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        cancel.current?.();
+      }
+    };
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      if (getPendingAsset() !== undefined) {
+        cancel.current?.();
+      }
+    };
+  }, [picking]);
   if (!pick) {
     return undefined;
   }
   return (
-    <div className="asset-picking">
-      <span>{pickPrompt(pick.mediaKind)}</span>
+    <div className="asset-picking" role="status">
+      <span>{pick.replacing === undefined ? pickPrompt(pick.mediaKind, translate) : translate('assets.pick.replacing', { name: pick.replacing })}</span>
       <button className="ghost" onClick={onCancel}>
-        Cancel
+        {translate('ui.cancel')}
       </button>
     </div>
   );
 }
 
 function AssetBreadcrumbs({ state, actions }: { readonly state: AssetPanelState; readonly actions: AssetActions }) {
-  const crumbs = useMemo(() => buildCrumbs(state.cwd), [state.cwd]);
+  const translate = useTranslate();
+  const crumbs = useMemo(() => buildCrumbs(state.cwd, translate), [state.cwd, translate]);
   return (
     <div className="asset-crumbs">
       {crumbs.map((crumb, index) => (
@@ -508,50 +699,128 @@ function AssetContents({
   props,
   state,
   actions,
+  look,
   folders,
   files,
+  view,
+  search,
 }: {
   readonly props: AssetsPanelProps;
   readonly state: AssetPanelState;
   readonly actions: AssetActions;
+  readonly look: AssetLook;
   readonly folders: readonly AssetPanelEntry[];
   readonly files: readonly AssetFile[];
+  readonly view: AssetView;
+  readonly search: { readonly searching: boolean; readonly query: string; readonly acrossFolders: boolean };
 }) {
+  const translate = useTranslate();
+  const [scroller, setScroller] = useState<HTMLDivElement | undefined>(undefined);
+  const scrollerRef = useRef<HTMLDivElement | undefined>(undefined);
+  const attachScroller = useCallback<React.RefCallback<HTMLDivElement>>((element) => {
+    scrollerRef.current = element ?? undefined;
+    setScroller(element ?? undefined);
+  }, []);
+  useSearchScroll(scrollerRef, search);
+  const dimensions = dimensionCacheFor(props.project.path);
+  const flatScope = look.scope.scope === 'all';
+  const showInFolder = useCallback(
+    (file: AssetFile): void => {
+      state.setCwd(file.parent);
+      look.setScope({ ...look.scope, scope: 'folders' });
+    },
+    [state, look],
+  );
+  const onItemKey = useCallback(
+    (file: AssetFile, event: React.KeyboardEvent<HTMLElement>): boolean =>
+      itemKey(file, event.key, { props, state, showInFolder: flatScope ? showInFolder : undefined }),
+    [props, state, flatScope, showInFolder],
+  );
+  const dropTarget = flatScope ? uploadDirectory('all', state.cwd, state.entries) : state.cwd;
   return (
     <div
-      className={`panel-body asset-body ${state.dragTarget === state.cwd ? 'drop' : ''}`}
-      onDragOver={actions.dragOverInto(state.cwd)}
+      ref={attachScroller}
+      className={`panel-body asset-body ${state.dragTarget === dropTarget && dropTarget !== '' ? 'drop' : ''}`}
+      onDragOver={flatScope ? actions.dragOverFiles(dropTarget) : actions.dragOverInto(dropTarget)}
       onDragLeave={(event) => {
         if (event.target === event.currentTarget) {
           state.setDragTarget(undefined);
         }
       }}
-      onDrop={actions.dropInto(state.cwd)}
+      onDrop={actions.dropInto(dropTarget, { moves: !flatScope })}
     >
-      {state.newFolder && <NewFolderRow state={state} actions={actions} />}
+      {state.newFolder && !search.searching && !flatScope && <NewFolderRow state={state} actions={actions} />}
       {folders.map((folder) => (
         <AssetFolder key={folder.rel} folder={folder} state={state} actions={actions} />
       ))}
-      <div className="asset-grid">
-        {files.map((file) => (
-          <AssetTile key={file.rel} file={file} props={props} state={state} actions={actions} />
-        ))}
-      </div>
-      <PanelReadStatus state={state.listing} label="assets" layout="assets" retry={state.refresh} />
+      <AssetItems
+        view={view}
+        items={files}
+        label={translate('assets.items.label')}
+        grid={look.grid}
+        scroller={scroller}
+        onItemKey={onItemKey}
+        renderItem={(file, slot) => (
+          <AssetTile
+            file={file}
+            view={view}
+            slot={slot}
+            dimensions={dimensions}
+            props={props}
+            state={state}
+            actions={actions}
+            showPath={search.acrossFolders}
+            onShowInFolder={flatScope ? showInFolder : undefined}
+          />
+        )}
+      />
+      <PanelReadStatus state={state.listing} label={translate('assets.listing.label')} layout="assets" retry={state.refresh} />
       {state.listing.kind === 'ready' && folders.length === 0 && files.length === 0 && !state.newFolder && (
-        <div className="props-empty">Empty folder. Drop files here or use the upload button.</div>
+        <div className="props-empty">{translate(search.searching || flatScope ? 'assets.search.noMatch' : 'assets.empty')}</div>
       )}
     </div>
   );
 }
 
+function useSearchScroll(scrollerRef: React.MutableRefObject<HTMLElement | undefined>, search: { readonly searching: boolean; readonly query: string }): void {
+  const folderScrollTop = useRef(0);
+  const searchingRef = useRef(false);
+  const wasSearching = useRef(false);
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (scroller === undefined) {
+      return undefined;
+    }
+    const note = (): void => {
+      if (!searchingRef.current) {
+        folderScrollTop.current = scroller.scrollTop;
+      }
+    };
+    scroller.addEventListener('scroll', note, { passive: true });
+    return () => scroller.removeEventListener('scroll', note);
+  }, [scrollerRef]);
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    searchingRef.current = search.searching;
+    if (scroller !== undefined) {
+      if (search.searching) {
+        scroller.scrollTop = 0;
+      } else if (wasSearching.current) {
+        scroller.scrollTop = folderScrollTop.current;
+      }
+    }
+    wasSearching.current = search.searching;
+  }, [scrollerRef, search.searching, search.query]);
+}
+
 function NewFolderRow({ state, actions }: { readonly state: AssetPanelState; readonly actions: AssetActions }) {
+  const translate = useTranslate();
   return (
     <div className="asset-folder">
       <FolderIcon size={14} />
       <input
         autoFocus
-        placeholder="Folder name"
+        placeholder={translate('assets.folderName')}
         onBlur={(event) => {
           state.setNewFolder(false);
           const name = event.currentTarget.value.trim();
@@ -597,53 +866,121 @@ function AssetFolder({ folder, state, actions }: { readonly folder: AssetPanelEn
   );
 }
 
+function itemKey(
+  file: AssetFile,
+  key: string,
+  context: { readonly props: AssetsPanelProps; readonly state: AssetPanelState; readonly showInFolder: ((file: AssetFile) => void) | undefined },
+): boolean {
+  const { props, state } = context;
+  if (props.pick) {
+    if (key === 'Enter' || key === ' ') {
+      props.pick.onPick(file.rel, file);
+      return true;
+    }
+    return false;
+  }
+  if (state.batch.selecting) {
+    if ((key === 'Enter' || key === ' ') && state.batch.progress === undefined) {
+      state.batch.toggle(file.rel);
+      return true;
+    }
+    return false;
+  }
+  if (key === 'F2') {
+    state.setRenaming(file.rel);
+    return true;
+  }
+  if (key === ' ' && state.batch.progress === undefined) {
+    state.batch.setSelected(new Set([file.rel]));
+    state.batch.setSelecting(true);
+    return true;
+  }
+  if (key !== 'Enter') {
+    return false;
+  }
+  if (TEXT_EXT.test(file.name)) {
+    props.onOpenFile?.({ rel: file.rel, name: file.name });
+    return true;
+  }
+  if (context.showInFolder !== undefined) {
+    context.showInFolder(file);
+    return true;
+  }
+  return false;
+}
+
 function AssetTile({
   file,
+  view,
+  slot,
+  dimensions,
   props,
   state,
   actions,
+  showPath,
+  onShowInFolder,
 }: {
   readonly file: AssetFile;
+  readonly view: AssetView;
+  readonly slot: ItemSlot;
+  readonly dimensions: DimensionCache;
   readonly props: AssetsPanelProps;
   readonly state: AssetPanelState;
   readonly actions: AssetActions;
+  readonly showPath: boolean;
+  readonly onShowInFolder: ((file: AssetFile) => void) | undefined;
 }) {
+  const translate = useTranslate();
   if (!props.pick && state.batch.selecting) {
-    return <SelectableAssetTile file={file} batch={state.batch} />;
+    return <SelectableAssetTile file={file} batch={state.batch} view={view} slot={slot} dimensions={dimensions} showPath={showPath} />;
   }
   const editable = TEXT_EXT.test(file.name);
   return (
     <div
-      className={`asset-tile ${props.pick ? 'pickable' : ''} ${props.pick?.current === file.rel ? 'selected' : ''}`}
+      {...slot}
+      className={`asset-tile asset-tile-${view} ${props.pick ? 'pickable' : ''} ${props.pick?.current === file.rel ? 'selected' : ''}`}
       draggable={state.renaming !== file.rel}
       onDragStart={(event) => startAssetDrag(event, file.rel)}
-      title={assetTitle(file, { editable, picking: Boolean(props.pick) })}
+      data-tooltip={assetTitle(file, { editable, picking: Boolean(props.pick) }, translate)}
       onClick={props.pick ? () => props.pick?.onPick(file.rel, file) : undefined}
     >
       <AssetThumb
         file={file}
         className={editable && !props.pick ? 'editable' : ''}
+        onImageLoad={videoSizeRecorder(file, dimensions)}
+        downscale={{ key: thumbnailKey(file) }}
         onClick={() => {
           if (!props.pick && editable) {
             props.onOpenFile?.({ rel: file.rel, name: file.name });
           }
         }}
       />
-      {state.renaming === file.rel ? (
-        <RenameInput entry={file} onCommit={actions.commitRename} />
-      ) : (
-        <div className="asset-name" onDoubleClick={() => state.setRenaming(file.rel)}>
-          {file.name}
-        </div>
-      )}
+      <div className="asset-tile-text">
+        {state.renaming === file.rel ? (
+          <RenameInput entry={file} onCommit={actions.commitRename} />
+        ) : (
+          <AssetName name={file.name} tailChars={VIEW_METRICS[view].nameTailChars} onDoubleClick={() => state.setRenaming(file.rel)} />
+        )}
+        {showPath && <AssetPath file={file} title={onShowInFolder === undefined ? undefined : translate('assets.flat.pathTitle', { path: `/${file.rel}` })} />}
+        {view === 'list' && <AssetDetail file={file} cache={dimensions} />}
+      </div>
       {!props.pick && (
         <MoreMenu
           className="asset-tile-menu"
-          title={`Options for ${file.name}`}
+          title={translate('assets.tile.options', { name: file.name })}
           items={[
-            ...(convertible(file) ? conversionMenu(file, state.batch) : []),
             {
-              label: 'Delete',
+              label: translate('assets.tile.copyLink'),
+              icon: <CopyIcon size={13} />,
+              onSelect: () => void copyLink(localAssetLink(file.rel), translate, props.showToast),
+            },
+            ...(onShowInFolder === undefined
+              ? []
+              : [{ label: translate('assets.tile.showInFolder'), icon: <FolderOpenIcon size={13} />, onSelect: () => onShowInFolder(file) }]),
+            ...(convertible(file) ? conversionMenu(file, state.batch, translate) : []),
+            { label: translate('assets.tile.replace'), icon: <UploadIcon size={13} />, onSelect: () => actions.replace(file) },
+            {
+              label: translate('assets.delete.action'),
               icon: <TrashIcon size={13} />,
               danger: true,
               onSelect: () => actions.remove(file),
@@ -655,17 +992,17 @@ function AssetTile({
   );
 }
 
-function MissingAssets({ onUpload }: { readonly onUpload: () => void }) {
+function MissingAssets({ navigation, onUpload }: { readonly navigation: Navigation; readonly onUpload: () => void }) {
+  const translate = useTranslate();
+  const translateRich = useTranslateRich();
   return (
-    <div className="panel-section grow">
-      <div className="panel-header">
-        <h2>Assets</h2>
-      </div>
+    <div className="panel-section grow" role="region" aria-label={translate('assets.title')}>
+      <PanelHeader title={navigation.picker} titleClassName="asset-source-heading" />
       <div className="props-empty">
-        This project has no <code>public/</code> folder yet.
+        {translateRich('assets.missing.message', { folder: <code>public/</code> })}
         <div style={{ marginTop: 10 }}>
           <button className="primary" onClick={onUpload}>
-            Upload an asset
+            {translate('assets.missing.upload')}
           </button>
         </div>
       </div>
@@ -715,11 +1052,10 @@ function blurRenameInput(event: React.KeyboardEvent<HTMLInputElement>): void {
   }
 }
 
-// An uncontrolled input's text is the element's own state, cleared in place.
 function clearInput(inputElement: HTMLInputElement): void {
   inputElement.value = '';
 }
 
-function conversionMenu(file: AssetFile, batch: AssetBatch) {
-  return [{ label: 'Compress…', onSelect: () => batch.setCompression([file]) }];
+function conversionMenu(file: AssetFile, batch: AssetBatch, translate: Translator) {
+  return [{ label: translate('assets.tile.compress'), icon: <CompressIcon size={13} />, onSelect: () => batch.setCompression([file]) }];
 }

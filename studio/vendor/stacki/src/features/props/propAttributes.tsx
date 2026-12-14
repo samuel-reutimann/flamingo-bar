@@ -1,4 +1,7 @@
 import { useCodeAccess } from '../../ui/CodeAccess';
+import type { PropPlacements } from '../../editor/editGestures';
+import PropTip from '../../ui/PropTip';
+import { ErrorToast } from '../../ui/ErrorToast';
 import { dataPickerPosition } from './dataPickerPosition';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
@@ -9,15 +12,36 @@ import type { SourceContext, FieldPosition, FieldPickerAt, InsertAPI } from './p
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
 import { scopeChips, scopeCompletions } from '../../editor/dataSuggest';
-import StyleEditor, { collapseDeclarations } from './StyleEditor';
+import StyleEditor from './StyleEditor';
 import AssetField from '../../ui/AssetField';
 import { looksLikeAssetPath, mediaKindFor } from '../../ui/AssetThumb';
 import { BindField, BindHandle, FieldDataPicker, ValueCodeEditor } from './propBindings';
 import { BracesIcon, PlusIcon, TrashIcon, ElementImageIcon, MaximizeIcon } from '../../ui/Icons';
-import { AttributesPropControl, AttributesPropNote } from './AttributesPropBinding';
-import { readAttributesBinding, spreadKey } from '../../editor/attributesBinding';
+import { AttributesPropControl, BoundSpreadRow } from './AttributesPropBinding';
+import { CodeInline } from '../../ui/CodeBlock';
+import { ComputedField, ConditionalBadge, ConditionalEditor, ConditionalField, useConditionCatalog } from './ConditionalValue';
+import { useTranslate, useTranslateDescribed } from '../../lib/i18n/useTranslate';
+import type { DescribedTranslator } from '../../lib/i18n/localeContext';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
+import { classListOfAttr, computedOfAttr, conditionalOfAttr, startingConditional, valueLanguageOf } from './conditionalModel';
+import { ClassListField } from './ClassListValue';
+import { CLASS_LIST_ATTRIBUTE, classListAppended, classListOfferOf, type ClassListOffer } from './classListProp';
+import { isReferencePath } from '../../editor/conditionalValue';
+import { readAttributesBinding, withDefaultAttribute } from '../../editor/attributesBinding';
 import { attributeNameNote } from '../../editor/htmlAttributes';
-import { type AttributePair, type ObjectEntry, decodeAttr, attributeDisplayName, encodeAttr, parseAttrPaste, decodeRaw, encodeRaw } from './attributeText';
+import { visibleAttributeNames } from '../../../shared/core/internalAttributes';
+import {
+  type AttributePair,
+  type ObjectEntry,
+  decodeAttr,
+  encodeAttr,
+  parseAttrPaste,
+  decodeRaw,
+  encodeRaw,
+  spreadOfName,
+  typedAttributeName,
+} from './attributeText';
+import { commitInPlace } from '../../ui/commitInPlace';
 export { parseAttrPaste, parseObjectLiteral, serializeObjectLiteral } from './attributeText';
 
 interface AttributeNode {
@@ -30,8 +54,8 @@ interface AttributeEditor extends FieldPosition {
 interface ObjectEditor extends FieldPosition {
   readonly index: number | undefined;
 }
-export type SetProp = (name: string, value: Attr | undefined, immediate?: boolean) => void;
-export type SetProps = (nodeId: string, values: PropValues) => void;
+export type SetProp = (name: string, value: Attr | undefined, immediate?: boolean, placements?: PropPlacements) => void;
+export type SetProps = (nodeId: string, values: PropValues, placements?: PropPlacements) => void;
 interface ContextProps {
   readonly projectPath?: string | undefined;
   readonly bindContext?: RichContext | undefined;
@@ -42,28 +66,34 @@ interface AttributesSectionProps extends ContextProps {
   readonly onSetProp: SetProp;
   readonly onSetProps?: SetProps | undefined;
   readonly onRenameProp: (previous: string, next: string) => void;
-  /** The element's tag, when it is an HTML element: its attributes prop is typed by it, and names are checked against it. */
   readonly tag?: string | undefined;
-  /** The names an attribute here would collide with: an instance's component props. */
   readonly reservedNames?: readonly string[] | undefined;
-  /** Writes the whole attribute list in order, for connecting it to an attributes prop. */
+  readonly passedTo?: string | undefined;
+  readonly onRenameVariable?: ((rename: { readonly from: string; readonly to: string }) => string | undefined) | undefined;
   readonly onReplaceProps?: ((props: Readonly<Record<string, Attr>>) => void) | undefined;
+  readonly onReplaceAttributes?: ((props: Readonly<Record<string, Attr>>) => void) | undefined;
   readonly onSetFrontmatter?: ((source: string) => void) | undefined;
 }
 interface AttrEditorProps extends ContextProps {
   readonly tag?: string | undefined;
+  readonly passedTo?: string | undefined;
   readonly reservedNames?: readonly string[] | undefined;
   readonly pos: FieldPosition;
   readonly triggerRootRef: RefObject<HTMLElement>;
   readonly name: string;
   readonly value: string;
-  readonly syntax: 'pair' | 'spread';
   readonly isNew: boolean;
+  readonly takenNames: readonly string[];
   readonly dataContext?: SourceContext | undefined;
   readonly onCommitName: (name: string) => void;
+  readonly onCommitSpread?: ((path: string) => void) | undefined;
+  readonly spreadPath?: string | undefined;
+  readonly onRenameSpread?: ((path: string) => void) | undefined;
   readonly onCommitPair: (name: string, value: string) => void;
   readonly onCommitMany: (pairs: readonly AttributePair[]) => void;
   readonly onChangeValue: (value: string) => void;
+  readonly onApplyValue: (value: Attr | undefined) => void;
+  readonly classList?: ClassListOffer | undefined;
   readonly onClose: () => void;
 }
 interface ObjectAttrsFieldProps extends ContextProps {
@@ -74,27 +104,22 @@ interface ObjectAttrsFieldProps extends ContextProps {
 }
 
 export function AttributesSection(props: AttributesSectionProps) {
+  const translate = useTranslate();
   const state = useAttributesSection(props);
   const { node, onSetProp, editor, setEditor, listRef, openEditor, tag, onReplaceProps, bindContext } = state;
-  // Connected to the component's attributes prop: the spread and the defaults
-  // before it are the prop's, edited from its settings; the rows are the
-  // element's own.
   const restLocal = bindContext?.newProp?.restLocal;
   const binding = restLocal === undefined ? undefined : readAttributesBinding(node.props, restLocal);
-  const names =
-    binding === undefined || restLocal === undefined
-      ? state.names
-      : state.names.filter((name) => name !== spreadKey(restLocal) && !binding.defaults.some((entry) => entry.name === name));
+  const names = visibleAttributeNames(state.names);
 
   return (
     <div className="props-field" ref={listRef}>
-      {/* A label activates its control on any click, including blank space.
-          A plain row keeps the add button as the only activation target. */}
-      <div className="props-label-row">
+      {}
+      <div className="props-label-row attrs-label-row">
         <span className="prop-label">
           <BracesIcon size={12} className="prop-label-icon" />
-          Attributes
+          {translate('props.attributes.title')}
         </span>
+        {state.passedTo !== undefined && <span className="attrs-tag-type">{translate('props.attributes.tagType', { tag: state.passedTo })}</span>}
         {tag !== undefined && onReplaceProps !== undefined && (
           <AttributesPropControl
             props={node.props}
@@ -102,9 +127,16 @@ export function AttributesSection(props: AttributesSectionProps) {
             bindContext={bindContext}
             onReplaceProps={onReplaceProps}
             onSetFrontmatter={state.onSetFrontmatter}
+            onRenameVariable={state.onRenameVariable}
           />
         )}
-        <button className="ghost" title="Add attribute" data-attribute-editor-trigger onClick={() => openEditor(undefined)}>
+        <button
+          className="ghost"
+          data-tooltip={translate('props.attributes.add')}
+          aria-label={translate('props.attributes.add')}
+          data-attribute-editor-trigger
+          onClick={() => openEditor(undefined)}
+        >
           <PlusIcon size={12} />
         </button>
       </div>
@@ -113,24 +145,26 @@ export function AttributesSection(props: AttributesSectionProps) {
         <div className="attrs-list">
           {names.map((name) => {
             const value = node.props?.[name];
-            const syntax = value?.type === 'spread' ? 'spread' : 'pair';
+            if (value?.type === 'spread' && binding !== undefined && value.value === restLocal) {
+              return <BoundSpreadRow key={name} local={value.value} />;
+            }
+            if (value?.type === 'spread') {
+              return <SpreadRow key={name} name={name} spread={value.value} state={state} />;
+            }
             return (
               <div
                 key={name}
-                className={`attr-row ${syntax} ${editor?.attr === name ? 'editing' : ''}`}
+                className={`attr-row pair ${editor?.attr === name ? 'editing' : ''}`}
                 data-attribute-editor-trigger
                 onClick={() => openEditor(name)}
               >
-                <span className="attr-name">{attributeDisplayName(name, value)}</span>
-                {syntax === 'pair' && (
-                  <>
-                    <span className="attr-eq">=</span>
-                    <span className="attr-value">{decodeAttr(value)}</span>
-                  </>
-                )}
+                <span className="attr-name">{name}</span>
+                <span className="attr-eq">=</span>
+                <AttributeRowValue name={name} value={value} />
                 <button
                   className="row-action"
-                  title="Delete attribute"
+                  data-tooltip={translate('props.attributes.delete')}
+                  aria-label={translate('props.attributes.delete')}
                   onClick={(event) => {
                     event.stopPropagation();
                     if (editor?.attr === name) {
@@ -147,15 +181,125 @@ export function AttributesSection(props: AttributesSectionProps) {
         </div>
       )}
 
-      {binding !== undefined && restLocal !== undefined && <AttributesPropNote local={restLocal} />}
       <AttributesSectionPopup state={state} />
     </div>
   );
 }
 
+function AttributeRowValue({ name, value }: { readonly name: string; readonly value: Attr | undefined }) {
+  const translate = useTranslate();
+  if (conditionalOfAttr(value) !== undefined) {
+    return (
+      <span className="attr-value">
+        <ConditionalBadge />
+      </span>
+    );
+  }
+  if (name === 'class:list' && classListOfAttr(value) !== undefined) {
+    return (
+      <span className="attr-value">
+        <ConditionalBadge label={translate('props.classList.title')} />
+      </span>
+    );
+  }
+  if (computedOfAttr(value) !== undefined) {
+    return (
+      <span className="attr-value">
+        <ConditionalBadge label={translate('props.conditional.computed')} tone="computed" />
+      </span>
+    );
+  }
+  return <span className="attr-value">{decodeAttr(value)}</span>;
+}
+
+function SpreadRow({ name, spread, state }: { readonly name: string; readonly spread: string; readonly state: AttributesState }) {
+  const translate = useTranslate();
+  const { node, onReplaceAttributes, editor, openEditor } = state;
+  assert(name.startsWith('...'), 'SpreadRow: a spread is keyed by its source');
+  return (
+    <div
+      className={`attr-row spread ${editor?.attr === name ? 'editing' : ''}`}
+      data-tooltip={translate('props.attributes.spreadTitle')}
+      data-attribute-editor-trigger
+      onClick={() => openEditor(name)}
+    >
+      <span className="attr-name">
+        <CodeInline text={`{...${spread}}`} language="javascript" />
+      </span>
+      {onReplaceAttributes !== undefined && (
+        <button
+          className="row-action"
+          data-tooltip={translate('props.attributes.deleteSpread')}
+          aria-label={translate('props.attributes.deleteSpreadNamed', { spread: `{...${spread}}` })}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (editor?.attr === name) {
+              state.setEditor(undefined);
+            }
+            onReplaceAttributes(withoutAttribute(node.props, name));
+          }}
+        >
+          <TrashIcon size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function withSpreadAdded(props: PropValues | undefined, path: string): Readonly<Record<string, Attr>> {
+  const key = `...${path}`;
+  const out: Record<string, Attr> = {};
+  for (const [name, value] of Object.entries(props ?? {})) {
+    if (value !== undefined) {
+      Object.defineProperty(out, name, { value, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  if (!Object.hasOwn(out, key)) {
+    Object.defineProperty(out, key, { value: { type: 'spread', value: path }, enumerable: true, writable: true, configurable: true });
+  }
+  assert(out[key]?.type === 'spread', 'withSpreadAdded: the spread is there');
+  assert(Object.keys(out).length <= LIMITS.attrsPerNodeMax + 1, 'withSpreadAdded: attribute limit exceeded');
+  return out;
+}
+
+export function withSpreadRenamed(props: PropValues | undefined, from: string, path: string): Readonly<Record<string, Attr>> {
+  const key = `...${path}`;
+  assert(Object.hasOwn(props ?? {}, from), 'withSpreadRenamed: the spread is there');
+  const out: Record<string, Attr> = {};
+  for (const [name, value] of Object.entries(props ?? {})) {
+    const [slot, entry]: readonly [string, Attr | undefined] = name === from ? [key, { type: 'spread', value: path }] : [name, value];
+    if (entry !== undefined) {
+      Object.defineProperty(out, slot, { value: entry, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  assert(Object.keys(out).indexOf(key) === Object.keys(props ?? {}).indexOf(from), 'withSpreadRenamed: the spread keeps its place');
+  return out;
+}
+
+export function withoutAttribute(props: PropValues | undefined, name: string): Readonly<Record<string, Attr>> {
+  const out: Record<string, Attr> = {};
+  const entries = Object.entries(props ?? {});
+  assert(entries.length <= LIMITS.attrsPerNodeMax, 'withoutAttribute: attribute limit exceeded');
+  for (const [key, value] of entries) {
+    if (key !== name && value !== undefined) {
+      Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  assert(!Object.hasOwn(out, name), 'withoutAttribute: the attribute is gone');
+  return out;
+}
+
 function useAttributesSection(props: AttributesSectionProps) {
   const { names } = props;
   assert(names.length <= LIMITS.attrsPerNodeMax, 'Attributes: name limit exceeded');
+  const onSetProp: SetProp = (name, value, immediate) => {
+    const placed = value === undefined ? undefined : defaultPlacement(props, name, value);
+    if (placed === undefined) {
+      props.onSetProp(name, value, immediate);
+    } else {
+      props.onReplaceProps?.(placed);
+    }
+  };
   const [editor, setEditor] = useState<AttributeEditor | undefined>(undefined);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -173,16 +317,33 @@ function useAttributesSection(props: AttributesSectionProps) {
     );
   };
 
-  return { ...props, editor, setEditor, listRef, openEditor };
+  return { ...props, onSetProp, editor, setEditor, listRef, openEditor };
 }
 type AttributesState = ReturnType<typeof useAttributesSection>;
+
+function defaultPlacement(props: AttributesSectionProps, name: string, value: Attr): Readonly<Record<string, Attr>> | undefined {
+  const local = props.bindContext?.newProp?.restLocal;
+  if (local === undefined || props.onReplaceProps === undefined || name.startsWith('...')) {
+    return undefined;
+  }
+  if (Object.hasOwn(props.node.props ?? {}, name)) {
+    return undefined;
+  }
+  if (readAttributesBinding(props.node.props, local) === undefined) {
+    return undefined;
+  }
+  const out = withDefaultAttribute(props.node.props, local, name, value);
+  assert(Object.keys(out).indexOf(name) < Object.keys(out).indexOf(`...${local}`), 'defaultPlacement: the new attribute is before the spread');
+  return out;
+}
 function AttributesSectionPopup({ state }: { readonly state: AttributesState }) {
   const { node, projectPath, bindContext, onSetProp, onRenameProp, editor, setEditor } = state;
   if (!editor) {
     return undefined;
   }
   const value = editor.attr ? node.props?.[editor.attr] : undefined;
-  const syntax = value?.type === 'spread' ? 'spread' : 'pair';
+  const spreadPath = value?.type === 'spread' ? value.value : undefined;
+  const onReplaceAttributes = state.onReplaceAttributes;
   return (
     <AttrEditor
       key={editor.attr ?? '__new'}
@@ -192,15 +353,50 @@ function AttributesSectionPopup({ state }: { readonly state: AttributesState }) 
       bindContext={bindContext}
       dataContext={bindContext}
       tag={state.tag}
+      passedTo={state.passedTo}
       reservedNames={state.reservedNames}
-      name={attributeDisplayName(editor.attr ?? '', value)}
-      value={syntax === 'pair' ? decodeAttr(value) : ''}
-      syntax={syntax}
+      name={spreadPath === undefined ? (editor.attr ?? '') : `{...${spreadPath}}`}
+      value={spreadPath === undefined ? decodeAttr(value) : ''}
+      spreadPath={spreadPath}
+      classList={
+        editor.attr === CLASS_LIST_ATTRIBUTE
+          ? classListOfferOf(
+              { kind: state.tag === undefined ? 'component' : 'element', name: state.tag ?? '', props: node.props },
+              bindContext?.newProp,
+              onReplaceAttributes === undefined
+                ? undefined
+                : (props) => {
+                    setEditor(undefined);
+                    onReplaceAttributes(props);
+                  },
+            )
+          : undefined
+      }
+      onRenameSpread={
+        onReplaceAttributes === undefined || editor.attr === undefined
+          ? undefined
+          : (path) => {
+              const from = editor.attr;
+              if (from === undefined) {
+                return;
+              }
+              onReplaceAttributes(withSpreadRenamed(node.props, from, path));
+              setEditor((current) => (current ? { ...current, attr: `...${path}` } : undefined));
+            }
+      }
       isNew={editor.attr === undefined}
+      takenNames={Object.keys(node.props ?? {}).filter((key) => key !== editor.attr)}
+      onCommitSpread={
+        onReplaceAttributes === undefined
+          ? undefined
+          : (path) => {
+              setEditor(undefined);
+              onReplaceAttributes(withSpreadAdded(node.props, path));
+            }
+      }
       onCommitName={(newName) => {
         const clean = newName.trim();
         if (editor.attr === undefined) {
-          // New attribute: created once a valid name exists.
           if (clean && !node.props?.[clean]) {
             onSetProp(clean, { type: 'bare' }, true);
             setEditor((current) => (current ? { ...current, attr: clean } : undefined));
@@ -215,9 +411,14 @@ function AttributesSectionPopup({ state }: { readonly state: AttributesState }) 
           onSetProp(editor.attr, encodeAttr(text));
         }
       }}
-      // Pasting `id="hero"` fills both boxes at once — the attribute is
-      // created and given its value in one go rather than needing the
-      // name committed first.
+      onApplyValue={(next) => {
+        if (editor.attr) {
+          onSetProp(editor.attr, next, true);
+          if (next === undefined) {
+            setEditor(undefined);
+          }
+        }
+      }}
       onCommitPair={(attrName, text) => {
         const clean = attrName.trim();
         if (!clean) {
@@ -229,9 +430,6 @@ function AttributesSectionPopup({ state }: { readonly state: AttributesState }) 
         onSetProp(clean, encodeAttr(text), true);
         setEditor((current) => (current ? { ...current, attr: clean } : undefined));
       }}
-      // Several pairs pasted at once — written together so it is one undo,
-      // and the editor closes because there is no single attribute left
-      // for it to be editing.
       onCommitMany={(pairs) => attributesCommitMany(state, pairs)}
       onClose={() => setEditor(undefined)}
     />
@@ -262,24 +460,23 @@ function attributesCommitMany(state: AttributesState, pairs: readonly AttributeP
 }
 
 function AttrEditor(props: AttrEditorProps) {
+  const translate = useTranslate();
   const state = useAttrEditor(props);
-  const { ref, pos: position, syntax, isStyleValue, assetMode, setAssetMode } = state;
+  const { ref, pos: position, isStyleValue, assetMode, setAssetMode, spreadName } = state;
 
   return (
     <div ref={ref} className="attr-editor" style={{ top: position.top, left: position.left, width: position.width }}>
       <AttributeName state={state} />
-      <AttributeNameNote name={state.draftName} tag={state.tag} reserved={state.reservedNames ?? []} syntax={state.syntax} />
-      {/* The field sits beside its label like the name row, whichever kind it
-          is; `top` just stops the label and toggle from centring against a
-          tall field. */}
-      {syntax === 'pair' && (
-        <div className={`attr-editor-row ${isStyleValue || assetMode ? 'top' : ''}`}>
-          <span>Value</span>
+      {}
+      {spreadName.kind === 'none' && state.spreadPath === undefined && (
+        <div className={`attr-editor-row ${isStyleValue || assetMode ? 'top' : ''}`} ref={state.valueRowRef}>
+          <span>{translate('props.attributes.value')}</span>
           <AttributeValue state={state} />
           <AttributePopups state={state} />
           <button
             className={`attr-asset-toggle ${assetMode ? 'on' : ''}`}
-            title={assetMode ? 'Edit as a plain value' : 'Choose a file from public/'}
+            data-tooltip={assetMode ? translate('props.attributes.plainValue') : translate('props.attributes.chooseFile')}
+            aria-label={assetMode ? translate('props.attributes.plainValue') : translate('props.attributes.chooseFile')}
             onClick={() => setAssetMode((previous) => !previous)}
           >
             <ElementImageIcon size={12} />
@@ -291,54 +488,69 @@ function AttrEditor(props: AttrEditorProps) {
 }
 
 function useAttrEditor(props: AttrEditorProps) {
-  const { name, value, syntax, isNew, bindContext, onCommitName, onClose, triggerRootRef } = props;
+  const { value, isNew, bindContext, onCommitName, onCommitSpread, onClose, triggerRootRef } = props;
+  const { name } = props;
   const [draftName, setDraftName] = useState(name);
   const [draftValue, setDraftValue] = useState(value);
   const ref = useRef<HTMLDivElement>(null);
-  // Where the purple dot's picker sits, and the field's own insert-at-the-caret
-  // handle — the same pair every schema-driven field uses (see PropField).
   const [insertAt, setInsertAt] = useState<FieldPickerAt | undefined>(undefined);
-  // Where the bigger value editor sits, when `=` has asked for one.
   const [bigAt, setBigAt] = useState<FieldPosition | undefined>(undefined);
-  // What this value can name, for the completions and the chips — the same list
-  // the picker beside the field offers.
   const scope = scopeCompletions(bindContext || {});
   const scopeNames = new Set(scope.map((completion) => completion.label.split('.')[0] ?? ''));
   const chipsInScope = (text: string) => scopeChips(text, scopeNames);
   const bindApiRef = useRef<InsertAPI | undefined>(undefined);
+  const valueRowRef = useRef<HTMLDivElement>(null);
+  const [conditionalOpen, setConditionalOpen] = useState(false);
 
-  // Whether the value is an {expression} is settled when the popover opens,
-  // so the field can't change shape halfway through typing one. The name is
-  // read as typed: renaming style → styles turns the CSS editor back into a
-  // plain input right away.
   const [isExpr] = useState(() => /^\{[\s\S]*\}$/.test(value));
   const isStyleName = draftName.trim().toLowerCase() === 'style';
 
-  // The asset picker is always one click away, and starts on when the value
-  // already names a file in public/ — that's the case where the plain text
-  // field is never what you wanted.
   const [assetMode, setAssetMode] = useState(() => !isStyleName && looksLikeAssetPath(value));
 
   const isStyleValue = isStyleName && !isExpr && !assetMode;
 
-  // Only the field that mounts with the popover takes focus. Renaming swaps
-  // the value field, and a freshly mounted one grabbing focus there would
-  // pull the caret out of the name box mid-word.
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
   }, []);
   const focusValue = !isNew && !mounted.current;
 
+  const spreadName = spreadOfName(draftName);
+  const commitSpread = (path: string): void => {
+    if (props.takenNames.includes(`...${path}`)) {
+      return;
+    }
+    if (isNew && onCommitSpread !== undefined) {
+      onCommitSpread(path);
+    } else if (props.spreadPath !== undefined && props.spreadPath !== path && props.onRenameSpread !== undefined) {
+      props.onRenameSpread(path);
+    }
+  };
   const commitName = () => {
-    if (syntax === 'pair') {
-      onCommitName(draftName);
+    switch (spreadName.kind) {
+      case 'none':
+        if (props.spreadPath === undefined) {
+          onCommitName(draftName);
+        }
+        return;
+      case 'spread':
+        commitSpread(spreadName.path);
+        return;
+      case 'invalid':
+        return;
+      default: {
+        const exhaustive: never = spreadName;
+        return exhaustive;
+      }
     }
   };
 
   useAttrEditorDismiss(ref, triggerRootRef, onClose);
   return {
     ...props,
+    name,
+    spreadName,
+    commitSpread,
     draftName,
     setDraftName,
     draftValue,
@@ -351,6 +563,9 @@ function useAttrEditor(props: AttrEditorProps) {
     scope,
     chipsInScope,
     bindApiRef,
+    valueRowRef,
+    conditionalOpen,
+    setConditionalOpen,
     assetMode,
     setAssetMode,
     isStyleValue,
@@ -369,6 +584,9 @@ function useAttrEditorDismiss(ref: RefObject<HTMLElement>, triggerRootRef: RefOb
       if (ref.current?.contains(target)) {
         return;
       }
+      if (target instanceof window.Element && target.closest('[data-popup-phase]') !== null) {
+        return;
+      }
       const trigger = target instanceof window.Element ? target.closest('[data-attribute-editor-trigger]') : undefined;
       if (trigger && triggerRootRef.current?.contains(trigger)) {
         return;
@@ -376,7 +594,7 @@ function useAttrEditorDismiss(ref: RefObject<HTMLElement>, triggerRootRef: RefOb
       onClose();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && document.querySelector('[data-popup-phase]') === null) {
         onClose();
       }
     };
@@ -388,76 +606,140 @@ function useAttrEditorDismiss(ref: RefObject<HTMLElement>, triggerRootRef: RefOb
     };
   }, [onClose, ref, triggerRootRef]);
 }
-// Advice under the Name, never a refusal: a name this tag does not take, or
-// one the component already means something by, still saves (htmlAttributes.ts).
-export function AttributeNameNote(props: {
-  readonly name: string;
-  readonly tag: string | undefined;
-  readonly reserved: readonly string[];
-  readonly syntax: 'pair' | 'spread';
-}) {
-  const note = props.syntax === 'spread' ? undefined : attributeNameNote(props.name, props.tag, props.reserved);
-  return note === undefined ? undefined : (
-    <div className="attr-name-note" role="note">
-      {note}
-    </div>
+type NameWords = { readonly kind: 'advice' | 'refusal'; readonly text: string } | undefined;
+function nameWords(state: AttributeState, translate: Translator, translateDescribed: DescribedTranslator): NameWords {
+  const { spreadName } = state;
+  if (spreadName.kind === 'invalid') {
+    return { kind: 'refusal', text: translateDescribed(spreadName) };
+  }
+  if (spreadName.kind === 'spread') {
+    const available = state.spreadPath !== undefined || state.onCommitSpread !== undefined;
+    return {
+      kind: 'advice',
+      text: available
+        ? `{...${spreadName.path}} ${translate('props.attributes.spreadPasses', { path: spreadName.path })}`
+        : translate('props.attributes.spreadAdded'),
+    };
+  }
+  if (state.spreadPath !== undefined) {
+    return { kind: 'refusal', text: translate('props.attributes.spreadName') };
+  }
+  const advice = attributeNameNote(
+    state.draftName,
+    {
+      tag: state.tag,
+      passedTo: state.passedTo,
+      reserved: state.reservedNames ?? [],
+      own: state.isNew ? undefined : state.name,
+      taken: state.takenNames,
+    },
+    translate,
   );
+  return advice === undefined ? undefined : { kind: 'advice', text: advice };
 }
 function AttributeName({ state }: { readonly state: AttributeState }) {
-  const { syntax, isNew, draftName, setDraftName, setDraftValue, onCommitPair, onCommitMany, commitName } = state;
+  const translate = useTranslate();
+  const translateDescribed = useTranslateDescribed();
+  const { isNew, draftName, setDraftName, setDraftValue, onCommitPair, onCommitMany } = state;
+  const words = nameWords(state, translate, translateDescribed);
+  const [refused, setRefused] = useState<string | undefined>(undefined);
+  const commitName = (): void => {
+    setRefused(words?.kind === 'refusal' ? words.text : undefined);
+    state.commitName();
+  };
+  const nameRef = useRef<HTMLDivElement>(null);
+  const [picker, setPicker] = useState<FieldPosition | undefined>(undefined);
+  const spreading = state.spreadPath !== undefined || state.spreadName.kind !== 'none';
   return (
     <div className="attr-editor-row">
-      <span>Name</span>
-      <input
-        autoFocus={isNew}
-        value={draftName}
-        readOnly={syntax === 'spread'}
-        placeholder="data-attribute"
-        spellCheck={false}
-        onPaste={(event) => {
-          if (syntax === 'spread') {
-            return;
-          }
-          const text = event.clipboardData.getData('text');
-          // Only when it actually looks like markup — a plain name paste
-          // must keep behaving like a paste into a text box.
-          if (!text || !/=/.test(text)) {
-            return;
-          }
-          const pairs = parseAttrPaste(text);
-          if (!pairs.length) {
-            return;
-          }
-          event.preventDefault();
-          const pair = pairs[0];
-          if (pairs.length === 1 && pair) {
-            setDraftName(pair.name);
-            setDraftValue(pair.value);
-            onCommitPair(pair.name, pair.value);
-          } else {
-            onCommitMany(pairs);
-          }
-        }}
-        onChange={(event) => setDraftName(event.target.value.replace(/[^\w@:.-]/g, ''))}
-        onBlur={commitName}
-        onKeyDown={(event) => event.key === 'Enter' && (commitName(), event.currentTarget.blur())}
-      />
+      <span>
+        {translate('props.attributes.name')}
+        <PropTip text={words?.text} />
+      </span>
+      <ErrorToast message={refused} />
+      <div className="attr-name-field" ref={nameRef}>
+        <input
+          autoFocus={isNew}
+          value={draftName}
+          placeholder="data-attribute"
+          aria-invalid={words?.kind === 'refusal'}
+          spellCheck={false}
+          onPaste={(event) => {
+            const text = event.clipboardData.getData('text');
+            if (!text || !/=/.test(text)) {
+              return;
+            }
+            const pairs = parseAttrPaste(text);
+            if (!pairs.length) {
+              return;
+            }
+            event.preventDefault();
+            const pair = pairs[0];
+            if (pairs.length === 1 && pair) {
+              setDraftName(pair.name);
+              setDraftValue(pair.value);
+              onCommitPair(pair.name, pair.value);
+            } else {
+              onCommitMany(pairs);
+            }
+          }}
+          onChange={(event) => {
+            setRefused(undefined);
+            setDraftName(typedAttributeName(event.target.value));
+          }}
+          onBlur={commitName}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              commitName();
+              if (isNew) {
+                event.currentTarget.blur();
+              } else {
+                commitInPlace(event.currentTarget);
+              }
+            }
+          }}
+        />
+        {spreading && (
+          <BindHandle
+            active={picker !== undefined}
+            onOpen={() => {
+              const bounds = nameRef.current?.getBoundingClientRect();
+              setPicker(picker !== undefined || bounds === undefined ? undefined : dataPickerPosition(bounds));
+            }}
+          />
+        )}
+      </div>
+      {picker !== undefined && (
+        <FieldDataPicker
+          pos={picker}
+          bindContext={state.bindContext}
+          current={state.spreadName.kind === 'spread' ? state.spreadName.path : undefined}
+          onPick={(path) => {
+            setPicker(undefined);
+            if (isReferencePath(path)) {
+              setDraftName(`{...${path}}`);
+              state.commitSpread(path);
+            }
+          }}
+          onClose={() => setPicker(undefined)}
+        />
+      )}
     </div>
   );
 }
 function AttributeValue({ state }: { readonly state: AttributeState }) {
   const { isStyleValue, draftValue, focusValue, setDraftValue, onChangeValue, assetMode, projectPath } = state;
+  const conditional = conditionalOfAttr(encodeAttr(draftValue));
+  const classList = state.draftName === 'class:list' ? classListOfAttr(encodeAttr(draftValue)) : undefined;
+  const computed = computedOfAttr(encodeAttr(draftValue));
+  const [codeShown, setCodeShown] = useState(false);
   return isStyleValue ? (
-    // A style attribute is CSS, so edit it as CSS — one declaration per
-    // line, highlighted. An {expression} value stays a plain field:
-    // it's JavaScript, and the CSS mode would mangle it.
     <StyleEditor
       value={draftValue}
       autoFocus={focusValue}
-      onChange={(text) => {
-        const flat = collapseDeclarations(text);
-        setDraftValue(flat);
-        onChangeValue(flat);
+      onChange={(next) => {
+        setDraftValue(next);
+        onChangeValue(next);
       }}
     />
   ) : assetMode ? (
@@ -474,17 +756,27 @@ function AttributeValue({ state }: { readonly state: AttributeState }) {
         }}
       />
     </div>
+  ) : classList !== undefined ? (
+    <div className="attr-value-field">
+      <ClassListField model={classList} value={encodeAttr(draftValue)} bindContext={state.bindContext} onApply={(next) => applyValue(state, next)} />
+      {state.classList !== undefined && <ClassListHandle state={state} />}
+    </div>
+  ) : conditional !== undefined ? (
+    <ConditionalField
+      model={conditional}
+      value={encodeAttr(draftValue)}
+      bindContext={state.bindContext}
+      language={valueLanguageOf(state.draftName)}
+      onApply={(next) => applyValue(state, next)}
+    />
+  ) : computed !== undefined && !codeShown ? (
+    <ComputedField code={computed} onEditCode={() => setCodeShown(true)} />
   ) : (
-    // The same field a schema-driven prop gets: text with data in it shown
-    // as chips, and real code edited as code — JavaScript, highlighted. A
-    // hand-added attribute used to be the one value in the panel typed into
-    // a bare box, with `{expression}` as a placeholder and no way to reach
-    // the data it would name. The editor round-trips text, so the value
-    // object is made on the way in and unmade on the way out.
     <AttributeBinding state={state} />
   );
 }
 function AttributeBinding({ state }: { readonly state: AttributeState }) {
+  const translate = useTranslate();
   const allowCode = useCodeAccess();
   const { draftValue, setDraftValue, onChangeValue, bindContext, dataContext, bindApiRef, insertAt, setInsertAt, ref, setBigAt } = state;
   const valueRef = useRef<HTMLDivElement>(null);
@@ -492,14 +784,12 @@ function AttributeBinding({ state }: { readonly state: AttributeState }) {
     <>
       <div ref={valueRef} className="attr-value-field">
         <BindField
-          // An empty attribute is `{type:'bare'}`, which as a VALUE reads as no
-          // value at all rather than an empty one — the field would show the word
-          // "undefined". Empty text is an empty string here; encodeAttr still
-          // stores it as bare on the way out.
           value={draftValue === '' ? { type: 'string', value: '' } : encodeAttr(draftValue)}
-          placeholder="Type, or insert data"
+          placeholder={translate('props.attributes.typeOrInsert')}
           bindContext={bindContext}
           dataContext={dataContext}
+          attributeName={state.draftName}
+          elementName={state.tag}
           wrapCode
           apiRef={bindApiRef}
           onChange={(next) => {
@@ -508,10 +798,7 @@ function AttributeBinding({ state }: { readonly state: AttributeState }) {
             onChangeValue(text);
           }}
         />
-        {/* The dot belongs to the FIELD, and lives inside its box: hanging it off
-                the row put it above the row's own edge, so hovering it left the row —
-                which hid it, which put the pointer back on the row, which showed it
-                again. A dot that flickers under the pointer. */}
+        {}
         <BindHandle
           active={!!insertAt}
           onOpen={(host, focus) => {
@@ -531,8 +818,8 @@ function AttributeBinding({ state }: { readonly state: AttributeState }) {
         <button
           type="button"
           className="attr-expand-toggle"
-          title="Expand value"
-          aria-label="Expand value"
+          data-tooltip={translate('props.attributes.expand')}
+          aria-label={translate('props.attributes.expand')}
           onClick={() => openExpandedAttribute(valueRef.current ?? undefined, setBigAt)}
         >
           <MaximizeIcon size={12} />
@@ -554,8 +841,23 @@ function expandedAttributeEditorPosition(host: HTMLElement): FieldPosition {
 }
 function AttributePopups({ state }: { readonly state: AttributeState }) {
   const { bigAt, draftName, draftValue, scope, chipsInScope, bindContext, setDraftValue, onChangeValue, setBigAt, insertAt, setInsertAt, bindApiRef } = state;
+  const catalog = useConditionCatalog(bindContext);
+  const start = bindContext?.newProp === undefined ? undefined : startingConditional(encodeAttr(draftValue), catalog);
   return (
     <>
+      {state.conditionalOpen && start !== undefined && (
+        <ConditionalEditor
+          anchorRef={state.valueRowRef}
+          start={start}
+          model={undefined}
+          value={encodeAttr(draftValue)}
+          bindContext={bindContext}
+          language={valueLanguageOf(draftName)}
+          shapes="rich"
+          onApply={(next) => applyValue(state, next)}
+          onClose={() => state.setConditionalOpen(false)}
+        />
+      )}
       {bigAt ? (
         <ValueCodeEditor
           pos={bigAt}
@@ -576,6 +878,7 @@ function AttributePopups({ state }: { readonly state: AttributeState }) {
           pos={insertAt}
           bindContext={bindContext}
           seed={{ fit: 'text', label: draftName || 'value', value: draftValue.startsWith('{') ? '' : draftValue }}
+          classList={draftName === CLASS_LIST_ATTRIBUTE ? state.classList : undefined}
           onBindNew={(path) => {
             setInsertAt(undefined);
             setDraftValue(`{${path}}`);
@@ -583,17 +886,27 @@ function AttributePopups({ state }: { readonly state: AttributeState }) {
           }}
           onPick={(path) => {
             setInsertAt(undefined);
-            // At the caret while the value is being typed, so a chip lands
-            // beside what is already there; the dot pressed outside the field
-            // connects the whole value (fieldFocus.ts).
             if (insertAt.focus.kind === 'focused' && bindApiRef.current?.insert) {
               bindApiRef.current.insert(path);
+              return;
+            }
+            const appended = draftName === CLASS_LIST_ATTRIBUTE && draftValue !== '' ? classListAppended(encodeAttr(draftValue), path) : undefined;
+            if (appended !== undefined) {
+              applyValue(state, appended);
               return;
             }
             const text = `{${path}}`;
             setDraftValue(text);
             onChangeValue(text);
           }}
+          onConditional={
+            start === undefined
+              ? undefined
+              : () => {
+                  setInsertAt(undefined);
+                  state.setConditionalOpen(true);
+                }
+          }
           onClose={() => setInsertAt(undefined)}
         />
       ) : undefined}
@@ -601,7 +914,32 @@ function AttributePopups({ state }: { readonly state: AttributeState }) {
   );
 }
 
+function ClassListHandle({ state }: { readonly state: AttributeState }) {
+  const { insertAt, setInsertAt, ref } = state;
+  return (
+    <BindHandle
+      active={insertAt !== undefined}
+      onOpen={(host, focus) => {
+        if (insertAt !== undefined) {
+          setInsertAt(undefined);
+          return;
+        }
+        const rectangle = (host ?? ref.current)?.getBoundingClientRect();
+        if (rectangle !== undefined) {
+          setInsertAt({ ...dataPickerPosition(rectangle), focus });
+        }
+      }}
+    />
+  );
+}
+
+function applyValue(state: AttributeState, next: Attr | undefined): void {
+  state.setDraftValue(decodeAttr(next));
+  state.onApplyValue(next);
+}
+
 export function ObjectAttrsField(props: ObjectAttrsFieldProps) {
+  const translate = useTranslate();
   const state = useObjectAttrsField(props);
   const { pill, menu, entries, onCommit, editor, setEditor, listRef, openEditor } = state;
 
@@ -609,7 +947,13 @@ export function ObjectAttrsField(props: ObjectAttrsFieldProps) {
     <div className="props-field" ref={listRef}>
       <div className="props-label-row">
         {pill}
-        <button className="ghost" title="Add attribute" data-attribute-editor-trigger onClick={() => openEditor(undefined)}>
+        <button
+          className="ghost"
+          data-tooltip={translate('props.attributes.add')}
+          aria-label={translate('props.attributes.add')}
+          data-attribute-editor-trigger
+          onClick={() => openEditor(undefined)}
+        >
           <PlusIcon size={12} />
         </button>
         {menu}
@@ -629,7 +973,8 @@ export function ObjectAttrsField(props: ObjectAttrsFieldProps) {
               <span className="attr-value">{decodeRaw(en.raw)}</span>
               <button
                 className="row-action"
-                title="Delete attribute"
+                data-tooltip={translate('props.attributes.delete')}
+                aria-label={translate('props.attributes.delete')}
                 onClick={(event) => {
                   event.stopPropagation();
                   if (editor?.index === i) {
@@ -688,7 +1033,7 @@ function ObjectAttrsFieldPopup({ state }: { readonly state: ObjectAttributesStat
       dataContext={bindContext}
       name={editor.index !== undefined ? (entries[editor.index]?.key ?? '') : ''}
       value={editor.index !== undefined ? decodeRaw(entries[editor.index]?.raw ?? '') : ''}
-      syntax="pair"
+      takenNames={entries.filter((_, index) => index !== editor.index).map((entry) => entry.key)}
       isNew={editor.index === undefined}
       onCommitName={(newName) => {
         const clean = newName.trim();
@@ -709,6 +1054,18 @@ function ObjectAttrsFieldPopup({ state }: { readonly state: ObjectAttributesStat
         if (editor.index !== undefined) {
           onCommit(entries.map((en, i) => (i === editor.index ? { ...en, raw: encodeRaw(text) } : en)));
         }
+      }}
+      onApplyValue={(next) => {
+        if (editor.index === undefined) {
+          return;
+        }
+        if (next === undefined) {
+          onCommit(entries.filter((_, i) => i !== editor.index));
+          setEditor(undefined);
+          return;
+        }
+        const text = decodeAttr(next);
+        onCommit(entries.map((en, i) => (i === editor.index ? { ...en, raw: encodeRaw(text) } : en)));
       }}
       onCommitPair={(name, value) => {
         const entry = { key: name.trim(), raw: encodeRaw(value) };

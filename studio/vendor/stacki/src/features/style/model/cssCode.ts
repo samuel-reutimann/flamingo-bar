@@ -1,15 +1,7 @@
-// A CSS value field that behaves like a code editor: the value is coloured as
-// you type, and the number under the caret answers to the arrow keys.
-//
-// Deliberately not CodeMirror. The variables sheet renders every value in the
-// file at once — hundreds of fields — and an editor instance per cell is orders
-// of magnitude more than the job needs. A value is one line of CSS with no
-// nesting to track, so a regex tokeniser and the browser's own caret are
-// enough, and the field stays a contentEditable that chips can live inside.
 
+import { assert } from '../../../../shared/core/assert';
 import { LIMITS } from '../../../../shared/core/limits';
 
-/** One coloured run of the value. `text` is raw (unescaped) source. */
 export type CssToken = { kind: string; text: string };
 
 const COMMENT = /^\/\*[\s\S]*?(?:\*\/|$)/;
@@ -17,23 +9,14 @@ const STRING = /^"[^"]*"?|^'[^']*'?/;
 const CUSTOM_PROP = /^--[\w-]+/;
 const FUNCTION = /^[A-Za-z_][\w-]*(?=\()/;
 const HEX = /^#[0-9a-fA-F]{3,8}/;
-// A number, and the unit stuck to it: `16`, `1.5rem`, `.5e2%`, `-3px`.
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/;
 const UNIT = /^(?:[A-Za-z]+|%)/;
 const IDENT = /^[A-Za-z_][\w-]*/;
-// The flag after a value. It gets its own run so a field can draw it quieter
-// than the value it qualifies, and so it never reads as a stray `!` and an ident.
 const IMPORTANT = /^!\s*important\b/i;
 
-/**
- * Split a CSS value into coloured runs. Unknown characters (punctuation,
- * whitespace, operators) come back as `plain` so joining the texts back
- * together always reproduces the input exactly.
- */
 export function cssTokens(value: string): CssToken[] {
   const out: CssToken[] = [];
   const push = (kind: string, text: string) => {
-    // Runs of the same kind merge, so `((` is one span rather than two.
     const last = out[out.length - 1];
     if (last && last.kind === kind) {
       last.text += text;
@@ -88,17 +71,28 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** The value as coloured HTML. `plain` runs stay bare text so the markup — and
- *  the DOM the caret walks — is no deeper than it needs to be. */
 export function highlightCss(value: string): string {
   return cssTokens(value)
-    .map((token) => (token.kind === 'plain' ? escapeHtml(token.text) : `<span class="cx-${token.kind}">${escapeHtml(token.text)}</span>`))
+    .map((token) => (token.kind === 'plain' ? plainHtml(token.text) : `<span class="cx-${token.kind}">${escapeHtml(token.text)}</span>`))
     .join('');
 }
 
-// ───────────────────────────── Arrow-key stepping ─────────────────────────────
+const WHITESPACE_RUN = /(\s+)/;
+const WHITESPACE = /\s/;
+function plainHtml(text: string): string {
+  if (WHITESPACE.test(text)) {
+    return text.split(WHITESPACE_RUN).map(plainPartHtml).join('');
+  }
+  return escapeHtml(text);
+}
+function plainPartHtml(part: string): string {
+  if (part.trim() === '') {
+    return part === '' ? '' : `<span class="cx-space">${part}</span>`;
+  }
+  return escapeHtml(part);
+}
 
-/** How much one press moves the number: a tenth with alt, ten with shift. */
+
 export function stepSize(event: { altKey?: boolean; shiftKey?: boolean }): number {
   if (event.altKey) {
     return 0.1;
@@ -109,53 +103,36 @@ export function stepSize(event: { altKey?: boolean; shiftKey?: boolean }): numbe
   return 1;
 }
 
-// Every number in the value, with where it sits. The sign is deliberately NOT
-// part of the match: in `calc(100% - 4px)` the minus is an operator, and
-// stepping `4px` down through zero should read `-1px`, not `- -1px`.
 const NUMBER_AT = /(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
 
-/** Decimal places to keep: whatever the value had, but enough for the step. */
 function precisionOf(text: string, step: number): number {
   const had = text.includes('.') ? (text.split('.')[1] ?? '').length : 0;
   const needed = Number.isInteger(step) ? 0 : (String(step).split('.')[1] ?? '').length;
   return Math.max(had, needed);
 }
 
-/**
- * Step the number the caret is in (or touching) by `delta`.
- *
- * Returns the new text and where the number now ends, so the caller can put the
- * caret back where the user left it, or undefined when there's no number to step —
- * in which case the key should do its normal thing.
- */
 export function stepNumberAt(
   text: string,
   caret: number,
   delta: number,
-  /** Floor for the stepped number — padding stops at 0, a margin doesn't. */
   min?: number,
 ): { text: string; caret: number } | undefined {
   NUMBER_AT.lastIndex = 0;
   let hit: { start: number; end: number; text: string } | undefined;
-  // A global regex advances `lastIndex` on every match, so this visits each number once.
   for (let match = NUMBER_AT.exec(text); match !== null; match = NUMBER_AT.exec(text)) {
     const start = match.index;
     const end = start + match[0].length;
-    // Touching counts: the caret sits at an edge as often as inside, and after
-    // typing a number it is always at its right edge.
-    if (caret >= start && caret <= end) {
+    if (caret >= start && caret <= unitEndAt(text, start, end)) {
       hit = { start, end, text: match[0] };
       break;
     }
     if (start > caret) {
       break;
-    } // numbers only get further away from here
+    }
   }
   if (!hit) {
     return undefined;
   }
-  // A `-` immediately before, and not part of a larger expression, is this
-  // number's sign — `-4px` steps up to `-3px`, not to `-5px`.
   const signed = hit.start > 0 && text[hit.start - 1] === '-' && !/[\d.\w%)]\s*$/.test(text.slice(0, hit.start - 1));
   const start = signed ? hit.start - 1 : hit.start;
   const current = Number((signed ? '-' : '') + hit.text);
@@ -163,28 +140,31 @@ export function stepNumberAt(
     return undefined;
   }
   const next = min === undefined ? current + delta : Math.max(min, current + delta);
-  // Float arithmetic: 0.1 + 0.2 must read 0.3 in a field someone is watching.
   const shown = next
     .toFixed(precisionOf(hit.text, delta))
     .replace(/^(-?)0\./, '$1.')
     .replace(/\.$/, '');
+  const unitOffset = Math.max(0, caret - hit.end);
   return {
     text: text.slice(0, start) + shown + text.slice(hit.end),
-    caret: start + shown.length,
+    caret: start + shown.length + unitOffset,
   };
 }
 
-// ───────────────────────────── Caret in a rich field ─────────────────────────
-//
-// The field is a contentEditable holding coloured spans and, sometimes, a
-// variable chip. Re-colouring rebuilds its markup, so the caret has to be
-// recorded and restored as an offset into the text — the nodes it pointed at
-// are gone by then. A chip counts as one character, matching the placeholder
-// the value serialiser uses.
+function unitEndAt(text: string, start: number, end: number): number {
+  assert(start < end, 'unitEndAt: a number has characters');
+  if (start > 0 && /[\w#]/.test(text.charAt(start - 1))) {
+    return end;
+  }
+  const unit = /^[a-zA-Z%]*/.exec(text.slice(end))?.[0] ?? '';
+  const unitEnd = end + unit.length;
+  assert(unitEnd <= text.length, 'unitEndAt: the unit is inside the text');
+  return unitEnd;
+}
+
 
 const isChip = (node: Node): boolean => node instanceof HTMLElement && node.dataset['chip'] !== undefined;
 
-/** Where the caret is, as an offset into the field's text. */
 export function caretOffset(root: HTMLElement): number | undefined {
   const selection = root.ownerDocument.getSelection();
   if (!selection || selection.rangeCount === 0) {
@@ -194,11 +174,6 @@ export function caretOffset(root: HTMLElement): number | undefined {
   return pointOffset(root, range.endContainer, range.endOffset);
 }
 
-/**
- * The field's selection as offsets into its text, start before end; a caret is
- * a selection whose start and end are the same. Undefined when the selection is
- * not wholly in the field.
- */
 export function selectionOffsets(root: HTMLElement): { readonly start: number; readonly end: number } | undefined {
   const selection = root.ownerDocument.getSelection();
   if (!selection || selection.rangeCount === 0) {
@@ -213,15 +188,12 @@ export function selectionOffsets(root: HTMLElement): { readonly start: number; r
   return start <= end ? { start, end } : { start: end, end: start };
 }
 
-// A DOM position (a container and an offset in it) as characters into the field.
 function pointOffset(root: HTMLElement, container: Node, containerOffset: number): number | undefined {
   if (!root.contains(container)) {
     return undefined;
   }
   let offset = 0;
   let found = false;
-  // The field's markup is spans and chips a level or two deep; the tree bound is a
-  // backstop against a malformed paste, whose deeper content is not counted.
   const walk = (node: Node, depth: number) => {
     if (depth > LIMITS.treeDepthMax) {
       return;
@@ -230,7 +202,6 @@ function pointOffset(root: HTMLElement, container: Node, containerOffset: number
       return;
     }
     if (node === container && node.nodeType !== Node.TEXT_NODE) {
-      // A container-level position counts the children before it.
       let i = 0;
       for (const child of Array.from(node.childNodes)) {
         if (i++ >= containerOffset) {
@@ -264,7 +235,6 @@ function pointOffset(root: HTMLElement, container: Node, containerOffset: number
   return found ? offset : undefined;
 }
 
-/** Put the caret back at `offset` characters into the field. */
 export function setCaretOffset(root: HTMLElement, offset: number): void {
   const ownerDocument = root.ownerDocument;
   const selection = ownerDocument.getSelection();

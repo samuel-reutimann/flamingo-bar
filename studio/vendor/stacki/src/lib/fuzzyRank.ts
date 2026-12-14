@@ -1,28 +1,6 @@
-// Fuzzy matching for class names typed into a suggestion field.
-//
-// A class name is long and made of words — `button-primary`, `hero_title`,
-// `textStyleH1` — and the person typing it remembers the shape, not the
-// spelling. So the query is matched as a subsequence: its characters appear in
-// the name in order, not necessarily side by side. `btnprim` finds
-// `button-primary`, `hrtit` finds `hero_title`. Case never matters.
-//
-// A subsequence matches a lot, so the order is what makes it useful. Best first:
-//
-//   exact        the whole name
-//   prefix       the name starts with the query
-//   boundary     a word inside the name starts with it (after - _ / . : or a
-//                space, or at a camelCase hump)
-//   substring    the query appears whole, somewhere
-//   subsequence  the query's characters appear in order
-//
-// Ties go to the shorter name (closer to what was typed), then alphabetically.
-// Each match carries the positions of the characters it matched, so a row can
-// show why it is there.
-//
-// Shared by the Style panel's selector field and the Settings panel's class box,
-// so the two fields agree on what a query finds.
 
 import { assert } from '../../shared/core/assert';
+import { LIMITS } from '../../shared/core/limits';
 
 export type FuzzyTier = 'exact' | 'prefix' | 'boundary' | 'substring' | 'subsequence';
 
@@ -30,7 +8,6 @@ const TIER_RANK: Readonly<Record<FuzzyTier, number>> = { exact: 0, prefix: 1, bo
 
 export interface FuzzyHit {
   readonly tier: FuzzyTier;
-  /** The matched characters' positions in the text, ascending. */
   readonly indexes: readonly number[];
 }
 
@@ -39,23 +16,17 @@ export interface FuzzyRanked<T> {
   readonly hit: FuzzyHit;
 }
 
-/** A run of text, matched or not, for drawing a highlighted row. */
 export interface FuzzySegment {
   readonly text: string;
   readonly hit: boolean;
 }
 
-// A project's class list is a few thousand names at most; the cap makes a
-// runaway list a loud failure rather than a frozen field.
-export const FUZZY_CANDIDATES_MAX = 100_000;
-// Nobody types a class name longer than this; past it there is nothing to rank.
-const FUZZY_QUERY_LENGTH_MAX = 256;
+export const FUZZY_CANDIDATES_MAX = LIMITS.scanEntriesMax;
 
-/** How `query` lands on `text`, or undefined for not at all. An empty query matches nothing. */
 export function fuzzyMatch(query: string, text: string): FuzzyHit | undefined {
   const needle = query.toLowerCase();
   const haystack = text.toLowerCase();
-  if (needle.length === 0 || needle.length > FUZZY_QUERY_LENGTH_MAX) {
+  if (needle.length === 0) {
     return undefined;
   }
   if (needle.length > haystack.length) {
@@ -83,10 +54,6 @@ export function fuzzyMatch(query: string, text: string): FuzzyHit | undefined {
   return { tier: 'subsequence', indexes };
 }
 
-/**
- * The items `query` finds, best first, at most `limit` of them. `textOf` names
- * the text an item is matched on.
- */
 export function rankFuzzy<T>(query: string, items: readonly T[], options: { readonly limit: number }, textOf: (item: T) => string): readonly FuzzyRanked<T>[] {
   assert(items.length <= FUZZY_CANDIDATES_MAX, 'rankFuzzy: a bounded candidate list');
   assert(Number.isSafeInteger(options.limit), 'rankFuzzy: the limit is a whole number');
@@ -107,7 +74,6 @@ export function rankFuzzy<T>(query: string, items: readonly T[], options: { read
   return shown;
 }
 
-/** `text` cut into matched and unmatched runs, in order, for a highlighted row. */
 export function fuzzySegments(text: string, indexes: readonly number[]): readonly FuzzySegment[] {
   const hits = new Set(indexes);
   const segments: FuzzySegment[] = [];
@@ -129,8 +95,6 @@ export function fuzzySegments(text: string, indexes: readonly number[]): readonl
   return segments;
 }
 
-// Where a word inside `text` starts with `needle`: after a separator, or at a
-// lower-to-upper hump. Position 0 is the prefix tier, so it is skipped here.
 function boundaryStart(text: string, needle: string): number | undefined {
   const haystack = text.toLowerCase();
   for (let index = 1; index + needle.length <= text.length; index++) {
@@ -155,10 +119,6 @@ function isWordStart(text: string, index: number): boolean {
   return /[a-z0-9]/.test(previous) && /[A-Z]/.test(character);
 }
 
-// The query's characters in order, leftmost first — except that a character
-// jumps to a nearby word start holding it (`btn` on `button-tab` lights the `t`
-// of `tab`) when the rest of the query still fits after it, so the highlight
-// falls on the letters a person reads as the name's initials.
 function subsequence(text: string, needle: string): readonly number[] | undefined {
   const haystack = text.toLowerCase();
   const indexes: number[] = [];
@@ -177,9 +137,6 @@ function subsequence(text: string, needle: string): readonly number[] | undefine
   return indexes;
 }
 
-// A word start holding `character`, at or after `from`, in the same word as
-// `from` or the one right after — further than that, skipping ahead would trade
-// a closer match for a prettier one.
 function nextWordStartWith(text: string, character: string, from: number): number | undefined {
   if (isWordStart(text, from)) {
     return undefined;
@@ -199,7 +156,6 @@ function nextWordStartWith(text: string, character: string, from: number): numbe
   return undefined;
 }
 
-// Whether `rest` is still a subsequence of `haystack` from `from` on.
 function fits(haystack: string, rest: string, from: number): boolean {
   let at = from;
   for (const character of rest) {
@@ -214,6 +170,64 @@ function fits(haystack: string, rest: string, from: number): boolean {
 
 function run(start: number, length: number): readonly number[] {
   return Array.from({ length }, (_, offset) => start + offset);
+}
+
+const CLASS_NAME = /^-?[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF-]*$/;
+
+export function isClassName(text: string): boolean {
+  return CLASS_NAME.test(text);
+}
+
+export const CLASS_NAME_REFUSAL = 'Check the class name and retry.';
+
+export type ClassRow<T> = { readonly kind: 'create'; readonly name: string } | { readonly kind: 'match'; readonly item: T };
+
+export interface ClassRowList<T> {
+  readonly rows: readonly ClassRow<T>[];
+  readonly rest: number;
+}
+
+export function classRows<T>(inputs: {
+  readonly name: string | undefined;
+  readonly matches: readonly T[];
+  readonly nameOf: (item: T) => string | undefined;
+  readonly carried: boolean;
+  readonly restPlain: -1 | 0;
+}): ClassRowList<T> {
+  const { name, matches, nameOf, carried, restPlain } = inputs;
+  assert(matches.length <= FUZZY_CANDIDATES_MAX, 'classRows: a bounded list');
+  const rows = matches.map((item): ClassRow<T> => ({ kind: 'match', item }));
+  if (carried) {
+    return { rows, rest: -1 };
+  }
+  if (name === undefined) {
+    return { rows, rest: restPlain };
+  }
+  const exact = matches.findIndex((item) => nameOf(item) === name);
+  if (exact >= 0) {
+    const row = rows[exact];
+    assert(row !== undefined, 'classRows: the exact match has a row');
+    return { rows: [row, ...rows.slice(0, exact), ...rows.slice(exact + 1)], rest: 0 };
+  }
+  if (isClassName(name)) {
+    return { rows: [{ kind: 'create', name }, ...rows], rest: 0 };
+  }
+  return { rows, rest: restPlain };
+}
+
+export function classRowStep(index: number, list: ClassRowList<unknown>): number {
+  assert(list.rest >= -1, 'classRowStep: the resting row is a row or none');
+  assert(list.rest <= 0, 'classRowStep: the list rests at its top');
+  return Math.min(Math.max(index, list.rest), list.rows.length - 1);
+}
+
+export function classRowMatch<T>(list: ClassRowList<T>, selected: number): T | undefined {
+  const row = list.rows[selected];
+  if (row?.kind === 'match') {
+    return row.item;
+  }
+  const first = list.rows.find((candidate) => candidate.kind === 'match');
+  return first?.kind === 'match' ? first.item : undefined;
 }
 
 const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });

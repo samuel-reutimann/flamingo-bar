@@ -1,39 +1,58 @@
+import { translateReference } from '../../lib/i18n/translateErrorText';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
 import type { WireGitInfo } from '../../../shared/ipc/ipcResults';
 import type { GitIncomingState } from './useGitIncoming';
 import { PullIcon } from '../../ui/PullIcon';
 import { GitHubIcon } from '../../ui/Icons';
+import { ariaKeyShortcuts } from '../../lib/shortcutLabel';
+import type { GitHost } from './useGitSession';
 
 export function GitPullControl({
   incoming,
   busy,
   info,
   onPull,
+  pullAccess,
+  shortcut,
 }: {
   readonly incoming: GitIncomingState;
   readonly busy: string | undefined;
   readonly info: WireGitInfo;
   readonly onPull: () => void;
+  readonly pullAccess: GitHost['pullAccess'];
+  readonly shortcut: string | undefined;
 }) {
+  const translate = useTranslate();
   const canPull = incoming.kind === 'ready' && incoming.commits > 0;
-  const description = pullDescription(incoming);
+  const pulling = busy === translate('git.busy.pulling');
+  const words = pullDescription(incoming, translate);
+  const description = shortcut === undefined ? words : translate('ui.shortcutTip', { label: words, shortcut });
+  const refused = pullAccess === 'blocked' || info.branch === 'HEAD' || !info.head;
   return (
-    <div className="dropdown-row git-pull-control" title={description}>
-      <button className="git-pull" disabled={busy !== undefined || !canPull || info.branch === 'HEAD' || !info.head} onClick={onPull} title={description}>
+    <div className="dropdown-row git-pull-control" data-tooltip={description}>
+      <button
+        className="git-pull"
+        disabled={busy !== undefined || !canPull || refused}
+        onClick={onPull}
+        data-tooltip={description}
+        aria-keyshortcuts={shortcut === undefined ? undefined : ariaKeyShortcuts(shortcut)}
+      >
         <GitHubIcon size={14} />
-        <span className="git-pull-label">{busy === 'Pulling…' ? 'Pulling…' : 'Pull from GitHub'}</span>
-        {busy === 'Pulling…' ? <span className="mini-spinner" /> : <PullIcon size={14} />}
+        <span className="git-pull-label">{pulling ? translate('git.busy.pulling') : translate('git.pull.label')}</span>
+        {pulling ? <span className="mini-spinner" /> : <PullIcon size={14} />}
       </button>
     </div>
   );
 }
 
-function pullDescription(incoming: GitIncomingState): string {
+function pullDescription(incoming: GitIncomingState, translate: Translator): string {
   switch (incoming.kind) {
     case 'checking':
-      return 'Checking GitHub for incoming changes…';
+      return translate('git.pull.checking');
     case 'unavailable':
-      return `Could not check GitHub. Retrying automatically. ${incoming.message}`;
+      return translate('git.pull.unavailable', { message: translateReference(incoming.message, incoming.messageRef, translate) });
     case 'ready':
-      return incoming.commits === 0 ? 'No changes to pull' : `${incoming.commits} commit${incoming.commits === 1 ? '' : 's'} to pull`;
+      return incoming.commits === 0 ? translate('git.pull.none') : translate('git.pull.commits', { count: incoming.commits });
   }
 }

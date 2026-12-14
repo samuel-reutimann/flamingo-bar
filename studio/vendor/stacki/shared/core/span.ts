@@ -1,28 +1,19 @@
-// Offsets, spans and exact bytes (plan §3.2). The parser reports positions in
-// UTF-16 code units, because that is how JavaScript indexes a string; splices,
-// witnesses and anchors address the file's UTF-8 bytes, because the file is
-// bytes. The two are different types, and utf16ToByteOffsets is the only place
-// one becomes the other — mixing them anywhere else is a compile error.
 import { assert } from './assert';
 import { toByteOffset, toUtf16Offset, type Brand, type ByteOffset, type Utf16Offset } from './brand';
 import { LIMITS } from './limits';
 import { toRecord } from './record';
 import { err, ok, type Result } from './result';
 
-/** A half-open byte range `[start, end)` in one version of a file. */
 export interface ByteSpan {
   readonly start: ByteOffset;
   readonly end: ByteOffset;
 }
 
-/** A half-open range `[start, end)` in a decoded source string. */
 export interface Utf16Span {
   readonly start: Utf16Offset;
   readonly end: Utf16Offset;
 }
 
-/** A file's exact bytes. Built only by toByteString, which copies its input, so
- * no caller keeps a mutable alias to bytes a snapshot or a witness relies on. */
 export type ByteString = Brand<Uint8Array, 'ByteString'>;
 
 export function toByteSpan(start: number, end: number): ByteSpan {
@@ -41,7 +32,6 @@ export function toUtf16Span(start: number, end: number): Utf16Span {
   return span;
 }
 
-/** Wire parser for a byte span: safe integers, ordered, inside the file bound. */
 export function parseByteSpan(input: unknown, where: string): ByteSpan {
   const record = toRecord(input);
   if (record === undefined) {
@@ -61,7 +51,6 @@ export function parseByteSpan(input: unknown, where: string): ByteSpan {
   return toByteSpan(start, end);
 }
 
-/** Wire parser for a UTF-16 span, bounded by the longest string IPC carries. */
 export function parseUtf16Span(input: unknown, where: string): Utf16Span {
   const record = toRecord(input);
   if (record === undefined) {
@@ -81,7 +70,6 @@ export function parseUtf16Span(input: unknown, where: string): Utf16Span {
   return toUtf16Span(start, end);
 }
 
-/** Whether `inner` lies entirely inside `outer` (both ends inclusive). */
 export function spanContains(outer: ByteSpan | Utf16Span, inner: ByteSpan | Utf16Span): boolean {
   if (outer.start <= inner.start) {
     return inner.end <= outer.end;
@@ -89,7 +77,6 @@ export function spanContains(outer: ByteSpan | Utf16Span, inner: ByteSpan | Utf1
   return false;
 }
 
-/** Whether spans are sorted by start and pairwise disjoint (touching is fine). */
 export function spansAscending(spans: readonly (ByteSpan | Utf16Span)[]): boolean {
   for (let index = 1; index < spans.length; index++) {
     const previous = spans[index - 1];
@@ -104,13 +91,6 @@ export function spansAscending(spans: readonly (ByteSpan | Utf16Span)[]): boolea
   return true;
 }
 
-/** The byte offsets of ascending UTF-16 offsets into `text`, in one pass.
- *
- * This is the single conversion between the two coordinate systems. It counts
- * UTF-8 bytes per code point instead of encoding prefixes, so converting every
- * span of a projection is linear in the file, not quadratic. A lone surrogate
- * counts as the three bytes of U+FFFD, which is what TextEncoder writes for it;
- * an offset that splits a surrogate pair names no byte and is a caller bug. */
 export function utf16ToByteOffsets(text: string, offsets: readonly Utf16Offset[]): readonly ByteOffset[] {
   assert(text.length <= LIMITS.ipcFieldCharsMax, 'Converted text is inside the source bound');
   const result: ByteOffset[] = [];
@@ -122,9 +102,6 @@ export function utf16ToByteOffsets(text: string, offsets: readonly Utf16Offset[]
     if (previous !== undefined) {
       assert(previous <= offset, 'UTF-16 offsets are converted in ascending order');
     }
-    // The hot loop of every projection: one branch per unit, no call for the
-    // one- and two-byte cases. A pair that straddles the offset walks one unit
-    // past it, which the assertion after the loop reports.
     while (unit < offset) {
       const code = text.charCodeAt(unit);
       if (code < 0x800) {
@@ -143,17 +120,12 @@ export function utf16ToByteOffsets(text: string, offsets: readonly Utf16Offset[]
   return result;
 }
 
-/** UTF-8 length of `text`: the byte offset of its end. */
 export function utf8ByteLength(text: string): number {
   const [end] = utf16ToByteOffsets(text, [toUtf16Offset(text.length)]);
   assert(end !== undefined, 'Conversion returns one offset per input');
   return end;
 }
 
-/** A private copy of `bytes`, refused past the source-file bound. Always a
- * plain Uint8Array: `slice` on a Node Buffer returns a view, not a copy, so a
- * byte string built with it from `fs.readFileSync` would alias the caller's
- * buffer (found by the step-3 spike). */
 export function toByteString(bytes: Uint8Array): ByteString {
   if (bytes.length > LIMITS.sourceBytesMax) {
     throw new Error(`ByteString: exceeds ${LIMITS.sourceBytesMax} bytes`);
@@ -170,9 +142,6 @@ export function encodeUtf8(text: string): ByteString {
 
 export type DecodeError = { readonly code: 'invalid-utf8'; readonly message: string };
 
-/** Strict decoding (plan §3.2): invalid UTF-8 is a typed error, never a lossy
- * replacement character. A leading byte-order mark is kept in the text so
- * offsets index the file as read; the parser reads past it. */
 export function decodeUtf8(bytes: ByteString): Result<string, DecodeError> {
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   try {
@@ -182,10 +151,6 @@ export function decodeUtf8(bytes: ByteString): Result<string, DecodeError> {
   }
 }
 
-/** Byte equality. A plain loop, 32 bits at a time where both strings start on
- * a word boundary (toByteString copies into a fresh buffer, so they do): the
- * step-3 spike found `every` with a closure at ~200 ms per 10 MB, most of the
- * identity fast path's cost. */
 export function byteStringsEqual(left: ByteString, right: ByteString): boolean {
   if (left.length === right.length) {
     return sameLengthBytesEqual(left, right);
@@ -218,7 +183,6 @@ function sameLengthBytesEqual(left: ByteString, right: ByteString): boolean {
   return true;
 }
 
-/** Code units of the code point at `unit`: 2 for a surrogate pair, else 1. */
 function utf16PointUnits(text: string, unit: number): 1 | 2 {
   const code = text.charCodeAt(unit);
   if (code >= 0xd800) {

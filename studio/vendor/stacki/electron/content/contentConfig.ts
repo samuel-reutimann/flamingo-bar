@@ -1,44 +1,28 @@
 import fs from 'fs';
-import { once } from 'node:events';
 import path from 'path';
+import { once } from 'node:events';
 import { createRequire } from 'module';
 import { spawn, type ChildProcess } from 'child_process';
 
+import { assert } from '../../shared/core/assert';
 import { toRecord, toArray } from '../../shared/core/record';
 import { MAIN_LIMITS } from '../lib/mainLimits';
 import { contentWorkerPath } from '../../../../src/features/cms/cmsRuntime';
+import { installedAstroVersion } from './sources/astroInstalled';
 
-// Reads a project's Astro content config — src/content.config.ts — and reports
-// what collections it declares.
-//
-// The config is TypeScript, it imports a virtual module Astro provides
-// (`astro:content`), it may import the project's own loaders through its path
-// aliases, and its schemas are real zod objects rather than anything
-// declarative. Parsing that as text would be guesswork; the only way to know
-// what a schema says is to let zod tell us. So the config is bundled with
-// esbuild — the project's own copy, with `astro:content` and `astro/loaders`
-// pointed at the stubs in ./content — and run once in a child process, which
-// prints a manifest and exits.
-//
-// A child process because this executes project code: a config that throws, or
-// a loader factory that hangs, must not take the app with it.
 
 const SENTINEL = '<<<stacki:content-config>>>';
 const RUN_TIMEOUT = 20000;
 
-const CONFIG_FILES = [
-  'src/content.config.ts',
-  'src/content.config.js',
-  'src/content.config.mjs',
-  'src/content.config.mts',
-  // Where the config lived before Astro 5.
-  'src/content/config.ts',
-  'src/content/config.js',
-  'src/content/config.mjs',
-];
+const CONFIG_FILES = ['src/content.config.mjs', 'src/content.config.js', 'src/content.config.mts', 'src/content.config.ts'];
+
+const LEGACY_CONFIG_FILES = ['src/content/config.ts', 'src/content/config.js', 'src/content/config.mjs', 'src/content/config.mts'];
+const LEGACY_CONFIG_MAJOR_MAX = 5;
 
 function configPathOf(projectPath: string): { abs: string; rel: string } | undefined {
-  for (const rel of CONFIG_FILES) {
+  const astro = installedAstroVersion(projectPath);
+  const legacy = astro === undefined || astro.major <= LEGACY_CONFIG_MAJOR_MAX ? LEGACY_CONFIG_FILES : [];
+  for (const rel of [...CONFIG_FILES, ...legacy]) {
     const abs = path.join(projectPath, rel);
     if (fs.existsSync(abs)) {
       return { abs, rel };
@@ -47,67 +31,66 @@ function configPathOf(projectPath: string): { abs: string; rel: string } | undef
   return undefined;
 }
 
-// `esbuild` comes with Vite, which comes with Astro, so any project that can
-// build can do this. Resolving it from the project (rather than shipping our
-// own) keeps us on the version the project already runs. The build surface
-// used here is the one every esbuild version this app supports exposes.
-interface ProjectEsbuild {
-  build(options: Record<string, unknown>): Promise<{ metafile?: { inputs?: Record<string, unknown> } }>;
-}
+type BuildFunction = (options: Record<string, unknown>) => Promise<unknown>;
 
-function isProjectEsbuild(input: unknown): input is ProjectEsbuild {
+export type ProjectBundler = { readonly kind: 'esbuild'; readonly build: BuildFunction } | { readonly kind: 'rolldown'; readonly build: BuildFunction };
+
+const BUNDLER_SPECS = [
+  { kind: 'esbuild', spec: 'esbuild' },
+  { kind: 'esbuild', spec: 'vite/node_modules/esbuild' },
+  { kind: 'rolldown', spec: 'rolldown' },
+  { kind: 'rolldown', spec: 'vite/node_modules/rolldown' },
+] as const;
+
+function buildFunctionOf(input: unknown): BuildFunction | undefined {
   const candidate = toRecord(input);
-  return candidate !== undefined && candidate !== null && typeof candidate['build'] === 'function';
+  const build = candidate?.['build'];
+  if (typeof build !== 'function') {
+    return undefined;
+  }
+  return (options) => Promise.resolve(build.call(candidate, options));
 }
 
-function esbuildOf(projectPath: string): ProjectEsbuild | undefined {
+export function bundlerOf(projectPath: string): ProjectBundler | undefined {
+  assert(path.isAbsolute(projectPath), 'A bundler is resolved from a project by its full path');
   const projectRequire = createRequire(path.join(projectPath, 'package.json'));
-  for (const spec of ['esbuild', 'vite/node_modules/esbuild']) {
+  for (const { kind, spec } of BUNDLER_SPECS) {
+    let mod: unknown;
     try {
-      let mod: unknown;
-      try {
-        mod = projectRequire(spec);
-      } catch {
-        mod = createRequire(import.meta.url)(spec);
-      }
-      if (isProjectEsbuild(mod)) {
-        return mod;
-      }
+      mod = projectRequire(spec);
     } catch {
-      /* try the next */
+      try {
+        mod = createRequire(import.meta.url)(spec);
+      } catch {
+        continue;
+      }
+    }
+    const build = buildFunctionOf(mod);
+    if (build !== undefined) {
+      return { kind, build };
     }
   }
   return undefined;
 }
 
-// The generated bundle lives in the project so that `astro/zod` — left
-// external, so the config and our stubs share one zod instance — resolves
-// against the project's node_modules.
 const workDirectoryOf = (projectPath: string): string => path.join(projectPath, '.studio-cms-runner');
 
-// The stubs are copied into the project rather than bundled from where they
-// sit, because in a packaged build they sit inside app.asar, which esbuild (a
-// separate binary) cannot read.
 function stageRunner(projectPath: string, configAbs: string): { directory: string; entry: string } {
   const directory = workDirectoryOf(projectPath);
   fs.mkdirSync(directory, { recursive: true });
   for (const name of ['stubAstroContent.mjs', 'stubAstroLoaders.mjs', 'schemaTools.mjs', 'introspect.mjs']) {
     fs.writeFileSync(path.join(directory, name), fs.readFileSync(contentWorkerPath(name), 'utf8'), 'utf8');
   }
+  fs.writeFileSync(path.join(directory, ENV_STUB_FILE), ENV_STUB_TEXT, 'utf8');
   const entry = path.join(directory, 'read-config.entry.mjs');
   fs.writeFileSync(
     entry,
     [
-      `import { describe, validate } from ${JSON.stringify('./introspect.mjs')};`,
+      `import { describe, validate, parseFile } from ${JSON.stringify('./introspect.mjs')};`,
       `import * as config from ${JSON.stringify(configAbs)};`,
       `const S = ${JSON.stringify(SENTINEL)};`,
-      // The config, or a loader it calls, may print. Every answer is prefixed,
-      // so nothing the project says can be mistaken for one.
       'const send = (value) => process.stdout.write(S + JSON.stringify(value) + "\\n");',
       'send({ type: "manifest", value: describe(config) });',
-      // The schemas stay loaded, and answer questions about entries until the
-      // app has no more to ask. Re-reading the config for every keystroke would
-      // cost a process spawn each time.
       'let buffer = "";',
       'process.stdin.on("data", (chunk) => {',
       '  buffer += chunk;',
@@ -117,12 +100,12 @@ function stageRunner(projectPath: string, configAbs: string): { directory: strin
       '    if (!line.trim()) continue;',
       '    let request;',
       '    try { request = JSON.parse(line); } catch { continue; }',
-      '    try {',
-      '      const value = request.op === "validate" ? validate(config, request) : ' + '{ error: "unknown request" };',
-      '      send({ type: "reply", id: request.id, value });',
-      '    } catch (err) {',
-      '      send({ type: "reply", id: request.id, value: ' + '{ error: String(err && err.message || err) } });',
-      '    }',
+      '    const answer = request.op === "validate" ? () => validate(config, request) : request.op === "parse" ? () => parseFile(config, request) : () => ({ error: "unknown request" });',
+      '    const id = request.id;',
+      '    Promise.resolve().then(answer).then(',
+      '      (value) => send({ type: "reply", id, value }),',
+      '      (err) => send({ type: "reply", id, value: ' + '{ error: String(err && err.message || err) } }),',
+      '    );',
       '  }',
       '});',
       'process.stdin.resume();',
@@ -133,45 +116,101 @@ function stageRunner(projectPath: string, configAbs: string): { directory: strin
   return { directory, entry };
 }
 
-async function bundle(esbuild: ProjectEsbuild, projectPath: string, directory: string, entry: string): Promise<{ outfile: string; inputs: string[] }> {
+const ENV_STUB_FILE = 'stubAstroEnv.cjs';
+const ENV_STUB_TEXT = 'module.exports = { getSecret: () => undefined };\n';
+
+const IMPORT_META_ENV = JSON.stringify({ MODE: 'production', DEV: false, PROD: true, SSR: true, BASE_URL: '/' });
+
+const REQUIRE_BANNER = ["import { createRequire as __stackiRequire } from 'node:module';", 'const require = __stackiRequire(import.meta.url);'].join('\n');
+
+async function bundle(bundler: ProjectBundler, projectPath: string, directory: string, entry: string): Promise<{ outfile: string; inputs: string[] }> {
   const outfile = path.join(directory, 'read-config.mjs');
   const tsconfig = ['tsconfig.json', 'jsconfig.json'].map((fileName) => path.join(projectPath, fileName)).find((candidate) => fs.existsSync(candidate));
-  const result = await esbuild.build({
-    entryPoints: [entry],
-    outfile,
-    bundle: true,
-    write: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node20',
-    absWorkingDir: projectPath,
-    // The project's aliases (`@/loaders/events.ts`) are how the config reaches
-    // its own code.
-    tsconfig,
-    alias: {
-      'astro:content': path.join(directory, 'stubAstroContent.mjs'),
-      'astro/loaders': path.join(directory, 'stubAstroLoaders.mjs'),
-    },
-    // One zod, resolved from the project — the schemas the config builds have
-    // to be the same objects our introspection walks.
-    external: ['astro/zod', 'astro:*'],
-    // A CommonJS dependency pulled in by a loader still calls require(), which
-    // an ESM bundle has no such thing as. Give it one, resolving from where the
-    // bundle sits — inside the project.
-    banner: {
-      js: ["import { createRequire as __stackiRequire } from 'node:module';", 'const require = __stackiRequire(import.meta.url);'].join('\n'),
-    },
-    logLevel: 'silent',
-    // Which files went in, so the answer can be cached until one of them
-    // changes.
-    metafile: true,
-    sourcemap: false,
-  });
-  return { outfile, inputs: Object.keys(result.metafile?.inputs ?? {}) };
+  const alias = {
+    'astro:content': path.join(directory, 'stubAstroContent.mjs'),
+    'astro/loaders': path.join(directory, 'stubAstroLoaders.mjs'),
+    'astro:env/server': path.join(directory, ENV_STUB_FILE),
+    'astro:env/client': path.join(directory, ENV_STUB_FILE),
+  };
+  switch (bundler.kind) {
+    case 'esbuild':
+      return bundleWithEsbuild(bundler.build, { projectPath, entry, outfile, tsconfig, alias });
+    case 'rolldown':
+      return bundleWithRolldown(bundler.build, { projectPath, entry, outfile, tsconfig, alias });
+    default: {
+      const exhaustive: never = bundler;
+      return exhaustive;
+    }
+  }
 }
 
-// `esbuild` and Node both decorate what they print; the first real lines are the
-// part that names what went wrong.
+interface BundleJob {
+  readonly projectPath: string;
+  readonly entry: string;
+  readonly outfile: string;
+  readonly tsconfig: string | undefined;
+  readonly alias: Readonly<Record<string, string>>;
+}
+
+async function bundleWithEsbuild(build: BuildFunction, job: BundleJob): Promise<{ outfile: string; inputs: string[] }> {
+  const { projectPath, entry, outfile, tsconfig, alias } = job;
+  const result = toRecord(
+    await build({
+      entryPoints: [entry],
+      outfile,
+      bundle: true,
+      write: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node20',
+      absWorkingDir: projectPath,
+      tsconfig,
+      alias,
+      define: { 'import.meta.env': IMPORT_META_ENV },
+      external: ['astro/zod', 'astro:*'],
+      banner: { js: REQUIRE_BANNER },
+      logLevel: 'silent',
+      metafile: true,
+      sourcemap: false,
+    }),
+  );
+  const inputs = Object.keys(toRecord(toRecord(result?.['metafile'])?.['inputs']) ?? {});
+  return { outfile, inputs };
+}
+
+async function bundleWithRolldown(build: BuildFunction, job: BundleJob): Promise<{ outfile: string; inputs: string[] }> {
+  const { projectPath, entry, outfile, tsconfig, alias } = job;
+  const external = (id: string): boolean => {
+    if (id in alias) {
+      return false;
+    }
+    return id === 'astro/zod' || id.startsWith('astro:');
+  };
+  const result = toRecord(
+    await build({
+      input: entry,
+      cwd: projectPath,
+      platform: 'node',
+      ...(tsconfig === undefined ? {} : { tsconfig }),
+      resolve: { alias },
+      external,
+      logLevel: 'silent',
+      transform: { target: 'node20', define: { 'import.meta.env': IMPORT_META_ENV } },
+      write: true,
+      output: { file: outfile, format: 'esm', banner: REQUIRE_BANNER, sourcemap: false, codeSplitting: false },
+    }),
+  );
+  const chunks = toArray(result?.['output']) ?? [];
+  assert(chunks.length > 0, 'A rolldown build answers with the chunk it wrote');
+  const inputs = chunks
+    .flatMap((chunk) => toArray(toRecord(chunk)?.['moduleIds']) ?? [])
+    .filter((id): id is string => typeof id === 'string' && !id.startsWith('\0'))
+    .map((id) => toPosix(path.relative(projectPath, id)));
+  return { outfile, inputs };
+}
+
+const toPosix = (file: string): string => file.split(path.sep).join('/');
+
 function cleanError(text: unknown): string {
   const lines = String(text || '')
     .split('\n')
@@ -199,15 +238,6 @@ interface Pending {
 
 const RELOADED = 'The content config was reloaded.';
 
-// One live process per project, holding the config's schemas in memory.
-//
-// Reading the config is the expensive half — a bundle and a process start —
-// and validating an entry against a schema is the cheap half, which is asked
-// for on every edit. So the process that read the config stays around to answer
-// those, and is replaced when the config it read changes.
-//
-// The service owns its mutable state — the process, its pending requests and its timers — and
-// changes it only through these methods.
 class ConfigService {
   readonly projectPath: string;
   readonly configAbs: string;
@@ -235,8 +265,6 @@ class ConfigService {
     if (this.stopped) {
       return;
     }
-    // An old child's exit can arrive after its replacement starts. It must only
-    // clean up its own requests and process, never the replacement's registry.
     if (services.get(this.projectPath) === this) {
       services.delete(this.projectPath);
     }
@@ -251,7 +279,6 @@ class ConfigService {
     try {
       this.child?.kill();
     } catch {
-      /* already gone */
     }
   }
 
@@ -261,8 +288,6 @@ class ConfigService {
       this.stop(error);
       return;
     }
-    // Windows holds the runner's working directory until the process exits.
-    // Subscribe before stopping so even an immediate exit cannot be missed.
     const closed = once(child, 'close', { signal: AbortSignal.timeout(5000) });
     this.stop(error);
     await closed;
@@ -301,8 +326,6 @@ class ConfigService {
     return id;
   }
 
-  // One validation round trip. The caller serializes the message first: unsupported data must
-  // not leave a request waiting for a reply to a message that was never written.
   request(message: string, id: number): Promise<Record<string, unknown>> {
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       const finish = <T>(value: T, callback: (value: T) => void): void => {
@@ -313,7 +336,6 @@ class ConfigService {
       const timer = setTimeout(() => finish(new Error('Checking the entry timed out.'), reject), RUN_TIMEOUT);
       timer.unref?.();
       this.pending.set(id, {
-        // The child's reply is an object or nothing; the boundary narrows it.
         resolve: (value) => finish(toRecord(value) ?? {}, resolve),
         reject: (error) => finish(error instanceof Error ? error : new Error(String(error)), reject),
       });
@@ -329,20 +351,17 @@ class ConfigService {
     });
   }
 
-  // The runner bundled from the config and its inputs, or a throw that says why it cannot be.
   private async bundleRunner(): Promise<string> {
     const { projectPath, configAbs } = this;
     if (this.stopped) {
       throw new Error(RELOADED);
     }
-    const esbuild = esbuildOf(projectPath);
-    if (!esbuild) {
+    const bundler = bundlerOf(projectPath);
+    if (bundler === undefined) {
       throw new Error('Reading the content config needs the project dependencies installed.');
     }
     const { directory, entry } = stageRunner(projectPath, configAbs);
-    const { outfile, inputs } = await bundle(esbuild, projectPath, directory, entry);
-    // Closing a project while esbuild is running must not leave a new child
-    // behind once the asynchronous build eventually finishes.
+    const { outfile, inputs } = await bundle(bundler, projectPath, directory, entry);
     if (this.stopped) {
       throw new Error(RELOADED);
     }
@@ -351,12 +370,10 @@ class ConfigService {
     return outfile;
   }
 
-  // Starts the runner and answers with the manifest it prints first.
   private spawnRunner(outfile: string): Promise<unknown> {
     const child = spawn(process.execPath, [outfile], {
       cwd: this.projectPath,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      // The pipe tuple is what selects the overload with non-null streams.
+      env: { ...process.env, STUDIO_CONTAINER_TOKEN: undefined, ELECTRON_RUN_AS_NODE: '1' },
       stdio: ['pipe', 'pipe', 'pipe'] as const,
     });
     this.child = child;
@@ -405,27 +422,22 @@ class ConfigService {
       }
     }
     if (this.stdoutBuffer.length > MAIN_LIMITS.runnerLineCharsMax) {
-      // What is left is one unfinished line. One that never ends is a runner
-      // gone wrong, not a large reply.
       this.stop(new Error('The content config runner wrote a line past its limit.'));
     }
   }
 }
 
-// Project path to its service, including one still starting.
 const services = new Map<string, ConfigService>();
 const IDLE_TIMEOUT = 5 * 60 * 1000;
-
-export async function stopServiceAndWait(projectPath: string): Promise<void> {
-  await services.get(projectPath)?.stopAndWait(new Error(RELOADED));
-}
 
 function stopService(projectPath: string): void {
   services.get(projectPath)?.stop(new Error(RELOADED));
 }
 
-// Publish the pending service before doing any asynchronous work. Readers and
-// validation requests then share its bundle, process, and completed manifest.
+export async function stopServiceAndWait(projectPath: string): Promise<void> {
+  await services.get(projectPath)?.stopAndWait(new Error(RELOADED));
+}
+
 function serviceFor(projectPath: string, { force = false }: { readonly force?: boolean } = {}): Promise<ConfigService | undefined> {
   const found = configPathOf(projectPath);
   const existing = services.get(projectPath);
@@ -446,8 +458,6 @@ function serviceFor(projectPath: string, { force = false }: { readonly force?: b
   stopService(projectPath);
   const service = new ConfigService(projectPath, found.abs);
   services.set(projectPath, service);
-  // A service in the map always has ready assigned just after construction;
-  // the branch is for the compiler.
   service.ready = existing?.ready ? existing.ready.catch(() => undefined).then(() => service.start()) : service.start();
   return service.ready;
 }
@@ -457,10 +467,6 @@ export type ContentConfigResult =
   | { readonly collections: unknown; readonly configPath: string }
   | { readonly collections: unknown[]; readonly configPath: string; readonly error: string };
 
-/**
- * { collections: [...] } for a project, { missing: true } when it has no
- * content config, or { error } when the config could not be read.
- */
 async function readContentConfig(projectPath: string, { force = false }: { readonly force?: boolean } = {}): Promise<ContentConfigResult> {
   const found = configPathOf(projectPath);
   if (!found) {
@@ -470,8 +476,6 @@ async function readContentConfig(projectPath: string, { force = false }: { reado
   try {
     const service = await serviceFor(projectPath, { force });
     const manifest = toRecord(service?.manifest) ?? {};
-    // The child's manifest is { collections }; everything else it prints is
-    // noise the caller never read.
     return { collections: toArray(manifest['collections']) ?? [], configPath: found.rel };
   } catch (error: unknown) {
     return {
@@ -482,11 +486,6 @@ async function readContentConfig(projectPath: string, { force = false }: { reado
   }
 }
 
-/**
- * Parses an entry's data with the collection's real schema, and reports what
- * zod says — including the rules that look at the whole entry rather than one
- * field, which are the ones a form cannot check on its own.
- */
 async function validateEntry(
   projectPath: string,
   { collection, data }: { readonly collection: string; readonly data: unknown },
@@ -513,10 +512,22 @@ async function validateEntry(
   }
 }
 
+async function runCollectionParser(projectPath: string, request: { readonly collection: string; readonly text: string }): Promise<unknown> {
+  assert(request.collection.length > 0, 'A parser run names its collection');
+  const service = await serviceFor(projectPath);
+  if (service === undefined || service.stopped) {
+    throw new Error(RELOADED);
+  }
+  service.touch();
+  const id = service.nextRequestId();
+  const message = JSON.stringify({ id, op: 'parse', collection: request.collection, text: request.text }) + '\n';
+  return service.request(message, id);
+}
+
 const stopAllServices = (): void => {
   for (const projectPath of [...services.keys()]) {
     stopService(projectPath);
   }
 };
 
-export { readContentConfig, validateEntry, configPathOf, stopService, stopAllServices };
+export { readContentConfig, validateEntry, runCollectionParser, configPathOf, stopService, stopAllServices };

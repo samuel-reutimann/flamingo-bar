@@ -1,7 +1,3 @@
-// What the background section's parts share: the writers they are handed,
-// replacing one layer, the live-write timer, the label and field every
-// background input is drawn with, and the layer editor's modal
-// (BackgroundSection.tsx).
 
 import { useEffect, useRef } from 'react';
 import PanelSheet from './components/PanelSheet';
@@ -17,8 +13,9 @@ import VariableConnect from './VariableConnect';
 import ColorSwatch from './components/ColorSwatch';
 import { useLiveColor } from './model/liveColor';
 import type { Contributor, ResolvedProp } from './model/resolved';
-import { commitInPlace } from './model/commitInPlace';
+import { commitInPlace } from './model/commitStyleInPlace';
 import { displayOf, displayText, keepImportant, parseImportant, withImportant, type Display } from './model/styleDisplay';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 
 export type SetProp = (prop: string, value: string, important: boolean) => void;
 export type ClearProp = (prop: string | string[]) => void;
@@ -35,18 +32,14 @@ export type Props = {
   onSelectSelector: (selector: string, prop?: string) => void;
 };
 
-// How a write lands: live while typing or dragging, or committed.
 export interface WriteOptions {
   readonly live: boolean;
 }
 
-// The layers with one layer's fields replaced.
 export function replaceLayer<K extends keyof BgLayer>(layers: BgLayer[], index: number, patch: Pick<BgLayer, K>): BgLayer[] {
   return layers.map((layer, i) => (i === index ? { ...layer, ...patch } : layer));
 }
 
-// Enter commits in place; ↑/↓ step the number under the caret (unit preserved) in the
-// field itself. Returns the stepped text, or undefined when the key did not step.
 export function stepInPlace(event: React.KeyboardEvent<HTMLInputElement>): string | undefined {
   const input = event.currentTarget;
   if (event.key === 'Enter') {
@@ -63,8 +56,6 @@ export function stepInPlace(event: React.KeyboardEvent<HTMLInputElement>): strin
   return stepped.text;
 }
 
-// Debounces live writes while typing: the text reaches `liveNow` 100ms after the last
-// keystroke; `cancelLive` drops a pending one.
 export function useLiveTimer(liveNow: (text: string) => void) {
   const liveTimer = useRef<number | undefined>(undefined);
   const cancelLive = () => {
@@ -84,7 +75,6 @@ export function useLiveTimer(liveNow: (text: string) => void) {
   return { scheduleLive, cancelLive };
 }
 
-// ─────────────────────────── Shared label ───────────────────────────
 
 export function BgLabel({
   label,
@@ -107,6 +97,7 @@ export function BgLabel({
   onProvenance: (prop: string, anchor: DOMRect) => void;
   onSelectSelector: (selector: string, prop?: string) => void;
 }) {
+  const translate = useTranslate();
   if (display.present && !display.isSelected) {
     return <ProvenanceLabel label={label} props={[prop]} busy={busy} onProvenance={onProvenance} />;
   }
@@ -117,9 +108,9 @@ export function BgLabel({
       {...(display.present ? {} : { inheritedProp: prop })}
       disabled={busy}
       onReset={onClear}
-      resetLabel="Clear"
+      resetLabel={translate('style.backgroundKit.clear')}
       tooltip={<PropTip props={[prop]} />}
-      {...(display.overridden ? { title: `Overridden by ${display.winnerSelector}` } : {})}
+      {...(display.overridden ? { title: translate('style.backgroundKit.overriddenBy', { selector: display.winnerSelector }) } : {})}
       menuNote={(close) => (
         <ProvenanceList
           contributors={contributors}
@@ -137,7 +128,6 @@ export function BgLabel({
   );
 }
 
-// A live text field bound to one property (Color, and inside the layer editor).
 export function BgField({
   prop,
   label,
@@ -156,8 +146,6 @@ export function BgField({
   label: string;
   placeholder: string;
   prefix?: ReactNode;
-  /** Render a colour swatch before the field, editing this same property. Owned
-   *  here rather than passed in as `prefix` so a drag on it shows in the field. */
   swatchLabel?: string;
 } & Props) {
   const display = displayOf(read(prop));
@@ -199,8 +187,6 @@ export function BgField({
 
 export type BgFieldEditing = ReturnType<typeof useBgFieldEditing>;
 
-// The field's own handlers, spread onto the input after the scrub's: typing drops any
-// live swatch colour and schedules a live write, blur commits, ↑/↓ step in place.
 export function bgInputHandlers({
   focusedRef,
   noteLive,
@@ -240,9 +226,6 @@ export function bgInputHandlers({
   };
 }
 
-// The field's editing state: the draft (and a live colour drag shown over it), live
-// writes 100ms after typing stops (undelayed for the scrub, which throttles its own —
-// see useScrub), and the commit on blur, which clears the property when emptied.
 export function useBgFieldEditing({
   prop,
   external,
@@ -293,15 +276,11 @@ export function useBgFieldEditing({
     cancelLive,
     commit,
   });
-  // A variable pick and the swatch change the colour, not the flag: they have no
-  // text to delete `!important` from, so they keep the one the field shows.
   const shownImportant = { important: parseImportant(external).important };
   const pick = (binding: string) => {
     const kept = keepImportant(binding, shownImportant);
     setProp(prop, kept.value, kept.important);
   };
-  // Show a swatch drag in the field as it happens; the model only hears about it when
-  // the drag ends, and only then is `shown` handed back to it.
   const swatchChange = (color: string, options: WriteOptions) => {
     const kept = keepImportant(color, shownImportant);
     const text = withImportant(kept);
@@ -317,8 +296,16 @@ export function useBgFieldEditing({
 }
 
 export function BgFieldInput({ prop, label, placeholder, field }: { prop: string; label: string; placeholder: string; field: BgFieldEditing }) {
+  const translate = useTranslate();
   return (
-    <VariableConnect code ariaLabel={`Connect ${label} to a variable`} disabled={field.busy} prop={prop} onPick={field.pick}>
+    <VariableConnect
+      code
+      ariaLabel={translate('style.backgroundKit.connect', { name: label })}
+      disabled={field.busy}
+      prop={prop}
+      canvasProperty={prop}
+      onPick={field.pick}
+    >
       <input
         {...field.scrub.input}
         className="u-input embed-editor_size-input"
@@ -334,15 +321,11 @@ export function BgFieldInput({ prop, label, placeholder, field }: { prop: string
   );
 }
 
-// ─────────────────────────── Icons ───────────────────────────
 
-// The layer editor lives in a full-width popup over the panel (dark backdrop),
-// rather than expanding inline. Portaled to <body> so it escapes the panel's
-// clipping / stacking; closes on backdrop click or Escape. No header — the rows
-// (label left / control right, divider-separated) run edge to edge like Webflow.
 export function LayerEditorModal({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  const translate = useTranslate();
   return (
-    <PanelSheet className="embed-editor_bg-modal u-surface-surface" label="Background layer" onClose={onClose}>
+    <PanelSheet className="embed-editor_bg-modal u-surface-surface" label={translate('style.backgroundKit.backgroundLayer')} onClose={onClose}>
       {children}
     </PanelSheet>
   );

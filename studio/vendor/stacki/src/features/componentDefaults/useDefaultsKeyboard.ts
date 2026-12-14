@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
+import type { KeyPress } from '../../../shared/properties/keyPress';
+import { wrapTagOfPress } from '../../editor/wrapShortcuts';
 import type { useDefaultsCanvas } from './useDefaultsCanvas';
 
-// The owned root is the editing boundary, not an instance that can be removed or duplicated.
-// Capture before the ordinary editor shortcuts; text fields keep their normal editing keys.
 export function useDefaultsKeyboard(
   canvas: ReturnType<typeof useDefaultsCanvas>,
   selection: { readonly selected: string | undefined; readonly root: string | undefined },
@@ -30,9 +30,7 @@ export function useDefaultsKeyboard(
       if (selection.root === undefined || selection.selected !== selection.root) {
         return;
       }
-      const destructive =
-        event.key === 'Delete' || event.key === 'Backspace' || ((event.metaKey || event.ctrlKey) && ['d', 'x'].includes(event.key.toLowerCase()));
-      if (destructive) {
+      if (isRootStructureKey(event)) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -40,4 +38,14 @@ export function useDefaultsKeyboard(
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
   }, [canvas, selection]);
+}
+
+export function isRootStructureKey(press: KeyPress): boolean {
+  if (press.key === 'Delete' || press.key === 'Backspace') {
+    return true;
+  }
+  if (wrapTagOfPress(press) !== undefined) {
+    return true;
+  }
+  return (press.metaKey || press.ctrlKey) && ['d', 'x'].includes(press.key.toLowerCase());
 }

@@ -1,7 +1,3 @@
-// The shape() model: its subpaths read from CSS, the contain model a scaled
-// shape is edited through — moved, resized and written back — converting
-// between stretch and contain, and parsing clip-path input as a whole
-// (ClipPath.tsx).
 
 import {
   type Point,
@@ -67,7 +63,6 @@ export function formatShapeValueFromCssSubpaths(subpaths: ShapeCssSubpath[]) {
     }
     return 'close';
   };
-  // The first subpath opens `from` its start; each later one opens with a `move to`.
   const subpathCommands = (subpath: ShapeCssSubpath, opening: 'from' | 'move to') => [
     `${opening} ${formatShapeCssPoint(subpath.start)}`,
     ...subpath.commands.map(commandToShapeValue),
@@ -90,7 +85,6 @@ export function formatShapeContainCoordinate(offset: number, options: ShapeScale
 }
 
 export function resolveShapeScaleVarNames(options: ShapeScaleOptions = DEFAULT_SHAPE_SCALE_OPTIONS) {
-  // Any empty name stays empty -> the coordinate emits the raw value instead of a var() wrapper.
   return {
     sizeVar: sanitizeShapeScaleVariableName(options.variableName || ''),
     offsetLeftVar: sanitizeShapeScaleVariableName(options.offsetLeftVariableName || ''),
@@ -98,11 +92,8 @@ export function resolveShapeScaleVarNames(options: ShapeScaleOptions = DEFAULT_S
   };
 }
 
-// The span is WU (x) or HU (y); size = S (cqw); offset = OL/OT. See
-// SHAPE_OFFSET_COORDINATE_PATTERN.
 export function formatShapeOffsetCoordinate(position: number, span: number, size: number, offset: number, sizeVar: string, offsetVar: string, axis: 'x' | 'y') {
   const travelUnit = axis === 'x' ? 'cqw' : 'cqh';
-  // No variable -> emit the raw value (100cqw / 0.5) instead of a var(name, value) wrapper.
   const sizeToken = sizeVar ? `var(${sizeVar}, ${formatCssNumber(size)}cqw)` : `${formatCssNumber(size)}cqw`;
   const offsetToken = offsetVar ? `var(${offsetVar}, ${formatCssScaleNumber(offset)})` : formatCssScaleNumber(offset);
   const positionTerm = `${formatCssScaleNumber(position)} * ${sizeToken}`;
@@ -120,9 +111,6 @@ export type ShapeOffsetBounds = {
   ot: number;
 };
 
-// Decompose a set of canvas points (0..100, 50 = center) into the offset model: size stays 100
-// (the shape's width lives in WU), with OL/OT derived from the shape's near-edge position so the
-// on-canvas appearance is preserved.
 export function shapeOffsetBoundsFromCanvasPoints(points: Point[]): ShapeOffsetBounds | undefined {
   if (!points.length) {
     return undefined;
@@ -136,8 +124,6 @@ export function shapeOffsetBoundsFromCanvasPoints(points: Point[]): ShapeOffsetB
   const size = 100;
   const travelX = 100 - wu * size;
   const travelY = 100 - hu * size;
-  // |travel| ~ 0 means the shape fills the axis; OL/OT are then indeterminate, so default to
-  // centered.
   const ol = Math.abs(travelX) > SHAPE_OFFSET_TRAVEL_EPSILON ? (50 + minAx * 100) / travelX : DEFAULT_SHAPE_OFFSET_VALUE;
   const ot = Math.abs(travelY) > SHAPE_OFFSET_TRAVEL_EPSILON ? (50 + minAy * 100) / travelY : DEFAULT_SHAPE_OFFSET_VALUE;
   return { minAx, minAy, wu, hu, size, ol, ot };
@@ -305,8 +291,6 @@ export function mapShapeCssSubpathPoints(subpaths: ShapeCssSubpath[], mapper: (p
   }));
 }
 
-// Re-emit a set of CSS subpaths in the offset encoding, decomposing each point's canvas position
-// into the shared size/offset model. Used for stretch->contain conversion and legacy upgrades.
 export function emitContainCssFromSubpaths(subpaths: ShapeCssSubpath[], options: ShapeScaleOptions): ShapeCssSubpath[] | undefined {
   const canvasPoints = collectShapeCssPoints(subpaths)
     .map(shapeCssPointToCanvasPoint)
@@ -322,8 +306,6 @@ export function emitContainCssFromSubpaths(subpaths: ShapeCssSubpath[], options:
   });
 }
 
-// Parse a contain shape that is already in the offset encoding into its structured model.
-// Returns null if any coordinate is not in the new format (legacy/foreign shapes).
 export function containModelFromShape(shape: ShapeFunctionShape): ShapeContainModel | undefined {
   const subpaths = parseShapeCssSubpaths(shape.value);
   if (!subpaths) {
@@ -362,8 +344,6 @@ export function containModelFromShape(shape: ShapeFunctionShape): ShapeContainMo
   return { points, ...header };
 }
 
-// Re-emit a contain shape keeping every point's own Ux/Uy but applying the model's
-// size/offset/names.
 export function shapeFromContainModel(shape: ShapeFunctionShape, model: ShapeContainModel): ShapeFunctionShape {
   const subpaths = parseShapeCssSubpaths(shape.value);
   if (!subpaths) {
@@ -383,29 +363,21 @@ export function shapeFromContainModel(shape: ShapeFunctionShape, model: ShapeCon
   return { ...shape, value: formatShapeValueFromCssSubpaths(remapped) };
 }
 
-// Translate a contain shape by a canvas-space delta by folding it into OL/OT (the geometry is
-// fixed).
-// Offsets are left unclamped so the shape can be moved partially off the container, as before.
 export function moveContainModel(model: ShapeContainModel, dx: number, dy: number): ShapeContainModel {
   const travelX = 100 - model.wu * model.size;
   const travelY = 100 - model.hu * model.size;
   return {
     ...model,
-    // |travel| ~ 0 means the shape fills the axis and can't be repositioned along it.
     ol: Math.abs(travelX) > SHAPE_OFFSET_TRAVEL_EPSILON ? model.ol + dx / travelX : model.ol,
     ot: Math.abs(travelY) > SHAPE_OFFSET_TRAVEL_EPSILON ? model.ot + dy / travelY : model.ot,
   };
 }
 
-// Uniformly scale a contain shape by writing --size, recomputing OL/OT so the anchor canvas point
-// (opposite corner, or shape center on alt) stays fixed. The shape may grow larger than the
-// container (travel goes negative — the offset then controls which side overflows).
 export function resizeContainModel(model: ShapeContainModel, anchor: Point, scale: number): ShapeContainModel {
   const size = Math.max(0, model.size * scale);
 
   const bboxWidth = model.wu * model.size;
   const bboxHeight = model.hu * model.size;
-  // Anchor's fractional position within the bbox (0 = near edge, 0.5 = center, 1 = far edge).
   const fx = bboxWidth > SHAPE_OFFSET_TRAVEL_EPSILON ? (anchor.x - model.ol * (100 - bboxWidth)) / bboxWidth : DEFAULT_SHAPE_OFFSET_VALUE;
   const fy = bboxHeight > SHAPE_OFFSET_TRAVEL_EPSILON ? (anchor.y - model.ot * (100 - bboxHeight)) / bboxHeight : DEFAULT_SHAPE_OFFSET_VALUE;
 
@@ -487,8 +459,6 @@ export function cacheFromShapeFitVariants(
 }
 
 export function normalizeContainShapeCoordinates(shape: ShapeFunctionShape, options: ShapeScaleOptions = DEFAULT_SHAPE_SCALE_OPTIONS): ShapeFunctionShape {
-  // Already in the offset encoding: preserve geometry/size/offset, only apply (possibly renamed)
-  // vars.
   const model = containModelFromShape(shape);
   if (model) {
     const names = resolveShapeScaleVarNames(options);
@@ -500,7 +470,6 @@ export function normalizeContainShapeCoordinates(shape: ShapeFunctionShape, opti
     });
   }
 
-  // Legacy contain (or any parseable coordinates): upgrade to the offset encoding in place.
   const subpaths = parseShapeCssSubpaths(shape.value);
   if (!subpaths) {
     return shape;

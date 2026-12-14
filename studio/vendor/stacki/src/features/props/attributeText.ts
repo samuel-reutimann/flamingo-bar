@@ -1,10 +1,9 @@
-// Attributes as text: an attribute's value decoded for a field and encoded
-// back, its display name, a pasted run of name=value pairs, and an object
-// literal read into rows and written back (propAttributes.tsx).
 
 import type { Attr } from '../../../shared/page/pageNode';
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
+import { described, type Described } from '../../../shared/properties/i18n/messageRef';
+import { isReferencePath } from '../../editor/conditionalValue';
 
 export interface AttributePair {
   readonly name: string;
@@ -18,7 +17,36 @@ export interface ObjectEntry {
 export const decodeAttr = (attribute: Attr | undefined) =>
   attribute === undefined || attribute.type === 'bare' ? '' : attribute.type === 'expr' ? `{${attribute.value}}` : String(attribute.value);
 
-export const attributeDisplayName = (name: string, value: Attr | undefined): string => (value?.type === 'spread' ? `{...${value.value}}` : name);
+export type SpreadName = { readonly kind: 'none' } | { readonly kind: 'spread'; readonly path: string } | ({ readonly kind: 'invalid' } & Described);
+
+const SPREAD_NAME = /^\{?\s*\.\.\.\s*([^{}]*?)\s*\}?$/;
+
+export function spreadOfName(text: string): SpreadName {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('...')) {
+    return { kind: 'none' };
+  }
+  if (trimmed.length > LIMITS.attrCharsMax) {
+    return { kind: 'invalid', ...described('props.attributeText.spreadTooLong') };
+  }
+  const match = SPREAD_NAME.exec(trimmed);
+  const path = match?.[1] ?? '';
+  if (path === '') {
+    return { kind: 'invalid', ...described('props.attributeText.spreadEmpty') };
+  }
+  if (!isReferencePath(path)) {
+    return { kind: 'invalid', ...described('props.attributeText.spreadNotName') };
+  }
+  return { kind: 'spread', path };
+}
+
+export function typedAttributeName(text: string): string {
+  const trimmed = text.trimStart();
+  if (trimmed.startsWith('{') || trimmed.startsWith('.')) {
+    return text.replace(/[^\w$.{}]/g, '');
+  }
+  return text.replace(/[^\w@:.-]/g, '');
+}
 
 export const encodeAttr = (text: string): Attr => {
   if (text === '') {

@@ -1,6 +1,3 @@
-// Reading a shape() coordinate: the patterns its numbers, sizes, scale and
-// offset variables are written in, and turning a written coordinate into a
-// point on the canvas (ClipPath.tsx).
 
 import { type ShapeOffsetCoordinate, type ShapeCssPoint } from './clipPathTypes';
 
@@ -23,16 +20,8 @@ export const SHAPE_SCALE_COORDINATE_PATTERN = [
   `(${SHAPE_ABSOLUTE_NUMBER})\\s*\\*\\s*var\\(\\s*([a-zA-Z0-9_-]+)\\s*,\\s*100cqw\\s*\\)`,
   '\\s*\\)',
 ].join('');
-// New contain encoding, per axis. The size and offset terms are each either var(name, value)
-// or a bare value:
-//   x: calc(Ux * <size> + <offset> * (100cqw - WU * <size>))
-//   y: calc(Uy * <size> + <offset> * (100cqh - HU * <size>))
-// Capture groups: 1=u, 2=sizeVar, 3=S(var form), 4=S(raw form), 5=offsetVar,
-//                 6=offset(var form), 7=offset(raw form), 8=span.
 export const SHAPE_VAR_NAME = '([a-zA-Z0-9_-]+)';
-// Size token: var(name, S cqw) or a bare S cqw (capturing name + both number forms).
 export const SHAPE_SIZE_TOKEN = `(?:var\\(\\s*${SHAPE_VAR_NAME}\\s*,\\s*(${SHAPE_ABSOLUTE_NUMBER})cqw\\s*\\)` + `|(${SHAPE_ABSOLUTE_NUMBER})cqw)`;
-// Second size occurrence inside the travel term — match either form, capture nothing.
 export const SHAPE_SIZE_TOKEN_LOOSE = `(?:var\\(\\s*[a-zA-Z0-9_-]+\\s*,\\s*${SHAPE_ABSOLUTE_NUMBER}cqw\\s*\\)` + `|${SHAPE_ABSOLUTE_NUMBER}cqw)`;
 export const buildShapeOffsetCoordinatePattern = (travelUnit: string) =>
   [
@@ -53,7 +42,6 @@ export const SHAPE_OFFSET_COORDINATE_X_EXACT_RE = new RegExp(`^${SHAPE_OFFSET_CO
 export const SHAPE_OFFSET_COORDINATE_Y_EXACT_RE = new RegExp(`^${SHAPE_OFFSET_COORDINATE_PATTERN_Y}$`, 'i');
 export const SHAPE_OFFSET_LEFT_VARIABLE_NAME_RE = new RegExp(SHAPE_OFFSET_COORDINATE_PATTERN_X, 'i');
 export const SHAPE_OFFSET_TOP_VARIABLE_NAME_RE = new RegExp(SHAPE_OFFSET_COORDINATE_PATTERN_Y, 'i');
-// Offset patterns must come first so the longer, more specific match wins coordinate splitting.
 export const SHAPE_CALCULATED_COORDINATE_RE = new RegExp(
   `^(?:${[
     SHAPE_OFFSET_COORDINATE_PATTERN_X,

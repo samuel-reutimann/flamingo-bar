@@ -1,4 +1,7 @@
 import { ErrorToast } from '../../ui/ErrorToast';
+import InfoHint from '../../ui/InfoHint';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
 import React, { useRef, useState } from 'react';
 import type { Data, DataRecord } from '../../../shared/core/boundary';
 import { data } from '../../../shared/core/boundary';
@@ -10,13 +13,17 @@ import AssetField from '../../ui/AssetField';
 import AutoTextarea from '../../ui/AutoTextarea';
 import DateField from '../../ui/DateField';
 import HtmlField from '../../ui/HtmlField';
+import RawCodeView from '../../ui/RawCodeView';
+import { useCodeAccess } from '../../ui/CodeAccess';
 import { containsHTML } from '../../ui/htmlFieldModel';
 import { calendarValue } from '../../ui/dateFieldModel';
 import ExprInput from '../../ui/ExprInput';
 import { ResetLabel } from '../../ui/ResetLabel';
 import { ChevronRightIcon, CloseIcon, DragIcon, PlusIcon, TrashIcon } from '../../ui/Icons';
 import useListReorder from '../../ui/useListReorder';
-import { NULL_DATA, isPlainObject, fieldKey, blankFor, omitField, useTargets } from './contentFieldData';
+import Dropdown from '../../ui/Dropdown';
+import { NULL_DATA, isPlainObject, fieldKey, blankFor, omitField, useTargets, type Target } from './contentFieldData';
+import { CodeBraceButton } from '../../ui/CodeBraceButton';
 export { isPlainObject, blankFor, omitField } from './contentFieldData';
 
 export interface FieldContext {
@@ -39,36 +46,33 @@ interface FieldProps {
 }
 
 function ReferenceField({ field, value, context, onChange }: FieldProps) {
+  const translate = useTranslate();
   const targets = useTargets(context.projectPath, field.target);
   const selected = typeof value === 'string' ? value : '';
   const known = targets?.some((target) => target.id === selected);
   return (
     <div className="content-ref">
-      <select
+      <Dropdown
+        ariaLabel={fieldName(field, translate)}
         value={selected}
-        onChange={(event) => {
-          const next = event.target.value;
-          onChange(next === '' ? (field.nullable ? NULL_DATA : undefined) : next);
-        }}
-      >
-        <option value="">{field.nullable ? 'None' : 'Choose an entry…'}</option>
-        {(targets ?? []).map((target) => (
-          <option key={target.id} value={target.id}>
-            {target.title === target.id ? target.id : `${target.title} — ${target.id}`}
-          </option>
-        ))}
-        {selected && targets && !known && <option value={selected}>{selected} (missing)</option>}
-      </select>
+        options={[
+          { value: '', label: field.nullable ? translate('contentUi.field.none') : translate('contentUi.field.chooseEntry'), dim: true, pinned: true },
+          ...(targets ?? []).map((target) => ({ value: target.id, label: targetLabel(target) })),
+          ...(selected && targets && !known ? [{ value: selected, label: translate('contentUi.field.missing', { id: selected }) }] : []),
+        ]}
+        searchable={(targets ?? []).length > 6}
+        livePreview={false}
+        onChange={(next) => onChange(next === '' ? (field.nullable ? NULL_DATA : undefined) : next)}
+      />
       {selected && targets && !known && (
-        <div className="content-warn">
-          Nothing in {field.target} has the id “{selected}”.
-        </div>
+        <div className="content-warn">{translate('contentUi.field.nothingIn', { target: field.target ?? '', id: selected })}</div>
       )}
     </div>
   );
 }
 
 function ReferenceList({ field, value, context, onChange }: FieldProps) {
+  const translate = useTranslate();
   const targets = useTargets(context.projectPath, field.target);
   const values = Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
   const remaining = (targets ?? []).filter((target) => !values.includes(target.id));
@@ -78,34 +82,34 @@ function ReferenceList({ field, value, context, onChange }: FieldProps) {
         const target = (targets ?? []).find((entry) => entry.id === id);
         return (
           <div key={`${id}-${index}`} className="content-chip">
-            <span className={target ? '' : 'missing'}>{target ? target.title : `${id} (missing)`}</span>
-            <button className="ghost" title="Remove" onClick={() => onChange(values.filter((_, itemIndex) => itemIndex !== index))}>
+            <span className={target ? '' : 'missing'}>{target ? target.title : translate('contentUi.field.missing', { id })}</span>
+            <button
+              className="ghost"
+              data-tooltip={translate('ui.remove')}
+              aria-label={translate('ui.remove')}
+              onClick={() => onChange(values.filter((_, itemIndex) => itemIndex !== index))}
+            >
               <CloseIcon size={9} />
             </button>
           </div>
         );
       })}
-      <select
+      <Dropdown
+        ariaLabel={translate('contentUi.field.addTo', { name: fieldName(field, translate) })}
         value=""
+        options={remaining.map((target) => ({ value: target.id, label: targetLabel(target) }))}
+        placeholder={remaining.length ? translate('contentUi.field.addPlaceholder') : translate('contentUi.field.nothingLeft')}
         disabled={remaining.length === 0}
-        onChange={(event) => {
-          if (event.target.value) {
-            onChange([...values, event.target.value]);
-          }
-        }}
-      >
-        <option value="">{remaining.length ? 'Add…' : 'Nothing left to add'}</option>
-        {remaining.map((target) => (
-          <option key={target.id} value={target.id}>
-            {target.title === target.id ? target.id : `${target.title} — ${target.id}`}
-          </option>
-        ))}
-      </select>
+        searchable={remaining.length > 6}
+        livePreview={false}
+        onChange={(next) => onChange([...values, next])}
+      />
     </div>
   );
 }
 
 function TagsField({ value, onChange }: Pick<FieldProps, 'value' | 'onChange'>) {
+  const translate = useTranslate();
   const values = Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
   const [draft, setDraft] = useState('');
   const add = (): void => {
@@ -120,14 +124,19 @@ function TagsField({ value, onChange }: Pick<FieldProps, 'value' | 'onChange'>) 
       {values.map((tag, index) => (
         <span key={`${tag}-${index}`} className="content-chip">
           {tag}
-          <button className="ghost" title="Remove" onClick={() => onChange(values.filter((_, itemIndex) => itemIndex !== index))}>
+          <button
+            className="ghost"
+            data-tooltip={translate('ui.remove')}
+            aria-label={translate('ui.remove')}
+            onClick={() => onChange(values.filter((_, itemIndex) => itemIndex !== index))}
+          >
             <CloseIcon size={9} />
           </button>
         </span>
       ))}
       <input
         value={draft}
-        placeholder="Add…"
+        placeholder={translate('contentUi.field.addPlaceholder')}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={add}
         onKeyDown={(event) => handleTagKey(event, draft, values, add, onChange)}
@@ -152,6 +161,7 @@ function handleTagKey(
 }
 
 function RecordField(props: FieldProps) {
+  const translate = useTranslate();
   const values = isPlainObject(props.value) ? props.value : {};
   const [adding, setAdding] = useState('');
   const item = props.field.value;
@@ -161,12 +171,17 @@ function RecordField(props: FieldProps) {
         <div key={key} className="content-record-row">
           <div className="content-record-head">
             <input className="content-key" value={key} onChange={(event) => props.onChange(renameRecordKey(values, key, event.target.value))} />
-            <button className="ghost danger" title="Remove" onClick={() => props.onChange(omitField(values, key))}>
+            <button
+              className="ghost danger"
+              data-tooltip={translate('ui.remove')}
+              aria-label={translate('ui.remove')}
+              onClick={() => props.onChange(omitField(values, key))}
+            >
               <TrashIcon size={11} />
             </button>
           </div>
           {item && (
-            <FieldControl
+            <ItemValue
               field={{ ...item, key }}
               value={value}
               context={props.context}
@@ -179,7 +194,7 @@ function RecordField(props: FieldProps) {
       <div className="content-record-add">
         <input
           value={adding}
-          placeholder="New key…"
+          placeholder={translate('contentUi.field.newKey')}
           onChange={(event) => setAdding(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
@@ -188,7 +203,7 @@ function RecordField(props: FieldProps) {
           }}
         />
         <button className="cms-add" disabled={!adding.trim()} onClick={() => addRecordItem(values, item, adding, setAdding, props.onChange)}>
-          <PlusIcon size={11} /> Add
+          <PlusIcon size={11} /> {translate('contentUi.field.add')}
         </button>
       </div>
     </div>
@@ -236,13 +251,13 @@ export function UnionField(props: FieldProps) {
       {discriminator && (
         <div className="content-union-head">
           <label>{labelize(discriminator)}</label>
-          <select value={String(current[discriminator] ?? '')} onChange={(event) => switchTo(event.target.value)}>
-            {(props.field.members ?? []).map((entry) => (
-              <option key={String(entry.value)} value={String(entry.value)}>
-                {entry.label}
-              </option>
-            ))}
-          </select>
+          <Dropdown
+            ariaLabel={labelize(discriminator)}
+            value={String(current[discriminator] ?? '')}
+            options={(props.field.members ?? []).map((entry) => ({ value: String(entry.value), label: entry.label }))}
+            livePreview={false}
+            onChange={switchTo}
+          />
         </div>
       )}
       <div className="cms-group-box">
@@ -322,12 +337,13 @@ interface ListProps extends FieldProps {
 }
 
 function SimpleList(props: ListProps) {
+  const translate = useTranslate();
   return (
     <div className="content-simple-list">
       {props.values.map((value, index) => (
         <div key={index} className="content-simple-row">
           {props.item && (
-            <FieldControl
+            <ItemValue
               field={props.item}
               value={value}
               context={props.context}
@@ -337,7 +353,8 @@ function SimpleList(props: ListProps) {
           )}
           <button
             className="ghost danger"
-            title="Remove"
+            data-tooltip={translate('ui.remove')}
+            aria-label={translate('ui.remove')}
             disabled={props.values.length <= props.minimum}
             onClick={() => props.onChange(props.values.filter((_, itemIndex) => itemIndex !== index))}
           >
@@ -357,6 +374,7 @@ interface ComplexListProps extends ListProps {
 }
 
 function ComplexList(props: ComplexListProps) {
+  const translate = useTranslate();
   const openValue = props.openIndex === undefined ? undefined : props.values[props.openIndex];
   return (
     <div className="cms-repeater">
@@ -370,10 +388,11 @@ function ComplexList(props: ComplexListProps) {
           <span className="cms-repeat-grip">
             <DragIcon size={11} />
           </span>
-          <span className="cms-repeat-title">{listTitle(props.item, value, index)}</span>
+          <span className="cms-repeat-title">{listTitle(props.item, value, index, translate)}</span>
           <button
             className="ghost"
-            title="Remove"
+            data-tooltip={translate('ui.remove')}
+            aria-label={translate('ui.remove')}
             disabled={props.values.length <= props.minimum}
             onClick={(event) => {
               event.stopPropagation();
@@ -403,6 +422,7 @@ function ComplexList(props: ComplexListProps) {
 }
 
 function AddListButton(props: ListProps & { readonly onAdded?: (index: number) => void }) {
+  const translate = useTranslate();
   return (
     <button
       className="cms-add"
@@ -412,14 +432,17 @@ function AddListButton(props: ListProps & { readonly onAdded?: (index: number) =
         props.onAdded?.(props.values.length);
       }}
     >
-      <PlusIcon size={11} /> Add {props.field.label ? props.field.label.replace(/s$/, '').toLowerCase() : 'item'}
+      <PlusIcon size={11} />{' '}
+      {props.field.label
+        ? translate('contentUi.field.addNamed', { name: props.field.label.replace(/s$/, '').toLowerCase() })
+        : translate('contentUi.field.addItem')}
     </button>
   );
 }
 
-function listTitle(item: FieldDescriptor | undefined, value: Data, index: number): string {
+function listTitle(item: FieldDescriptor | undefined, value: Data, index: number, translate: Translator): string {
   if (!isPlainObject(value)) {
-    return String(value ?? `Item ${index + 1}`);
+    return String(value ?? translate('contentUi.field.itemNumber', { number: index + 1 }));
   }
   if (item?.control === 'union' && item.discriminator) {
     const member = item.members?.find((entry) => entry.value === value[item.discriminator ?? '']);
@@ -432,17 +455,18 @@ function listTitle(item: FieldDescriptor | undefined, value: Data, index: number
       return String(value[key]);
     }
   }
-  return `Item ${index + 1}`;
+  return translate('contentUi.field.itemNumber', { number: index + 1 });
 }
 
 function ScalarControl(props: FieldProps) {
+  const translate = useTranslate();
   const { field, value, onChange } = props;
   switch (field.control) {
     case 'boolean':
       return (
         <button type="button" className={`cms-toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)}>
           <span className="cms-toggle-knob" />
-          <span className="cms-toggle-label">{value ? 'On' : 'Off'}</span>
+          <span className="cms-toggle-label">{value ? translate('contentUi.field.on') : translate('contentUi.field.off')}</span>
         </button>
       );
     case 'number':
@@ -487,15 +511,18 @@ function NumberField({ field, value, onChange }: FieldProps) {
 }
 
 function EnumField({ field, value, onChange }: FieldProps) {
+  const translate = useTranslate();
   return (
-    <select value={value === null || value === undefined ? '' : String(value)} onChange={(event) => onChange(event.target.value || undefined)}>
-      {!field.required && <option value="">Not set</option>}
-      {(field.options ?? []).map((option) => (
-        <option key={String(option)} value={String(option)}>
-          {labelize(String(option))}
-        </option>
-      ))}
-    </select>
+    <Dropdown
+      ariaLabel={fieldName(field, translate)}
+      value={value === null || value === undefined ? '' : String(value)}
+      options={[
+        ...(field.required ? [] : [{ value: '', label: translate('contentUi.field.notSet'), dim: true }]),
+        ...(field.options ?? []).map((option) => ({ value: String(option), label: labelize(String(option)) })),
+      ]}
+      livePreview={false}
+      onChange={(next) => onChange(next || undefined)}
+    />
   );
 }
 
@@ -601,9 +628,13 @@ function ObjectField(props: FieldProps) {
 }
 
 export function FieldRow(props: FieldProps) {
+  const translate = useTranslate();
+  const codeToggle = useCodeToggle(props);
   const present = props.value !== undefined;
-  const issue = props.context.issueAt(props.path) ?? (present ? fieldIssue(props.field, props.value) : props.field.required ? 'Required' : undefined);
-  const hint = hintFor(props.field);
+  const issue =
+    props.context.issueAt(props.path) ??
+    (present ? fieldIssue(props.field, props.value, translate) : props.field.required ? translate('contentUi.field.required') : undefined);
+  const hint = hintFor(props.field, translate);
   const synthesized = props.context.parsed && !props.context.inFile(props.path);
   const pathKey = props.path.join('.');
   if (!present && !props.field.required && !props.context.expanded.has(pathKey)) {
@@ -611,53 +642,119 @@ export function FieldRow(props: FieldProps) {
   }
   return (
     <div className={`cms-field ${props.field.control} ${issue ? 'has-issue' : ''}`}>
-      <FieldHeader {...props} present={present} synthesized={synthesized} />
-      {props.value === null ? <div className="content-null">None</div> : <FieldControl {...props} />}
-      {issue ? <ErrorToast message={issue} /> : hint ? <div className="content-hint">{hint}</div> : undefined}
+      <FieldHeader {...props} present={present} synthesized={synthesized} hint={hint} code={codeToggle} />
+      {props.value === null ? (
+        <div className="content-null">{translate('contentUi.field.none')}</div>
+      ) : (
+        <FieldBody {...props} codeOn={codeToggle?.on === true} />
+      )}
+      <ErrorToast message={issue || undefined} />
     </div>
   );
 }
 
 function AddOptionalField(props: FieldProps & { readonly pathKey: string }) {
+  const translate = useTranslate();
   return (
     <div className="content-add-field">
       <button className="ghost" onClick={() => props.context.expand(props.pathKey)}>
         <PlusIcon size={10} /> {props.field.label}
       </button>
-      {'default' in props.field && <span className="content-default">defaults to {JSON.stringify(props.field.default)}</span>}
+      {'default' in props.field && (
+        <span className="content-default">{translate('contentUi.field.defaultsTo', { value: JSON.stringify(props.field.default) })}</span>
+      )}
     </div>
   );
 }
 
-function FieldHeader(props: FieldProps & { readonly present: boolean; readonly synthesized: boolean }) {
+function FieldBody(props: FieldProps & { readonly codeOn: boolean }) {
+  if (props.codeOn) {
+    return <RawCodeView language="html" value={typeof props.value === 'string' ? props.value : ''} onChange={props.onChange} />;
+  }
+  return <FieldControl {...props} />;
+}
+
+interface CodeToggle {
+  readonly on: boolean;
+  readonly onToggle: () => void;
+}
+
+function useCodeToggle(props: Pick<FieldProps, 'field' | 'value'>): CodeToggle | undefined {
+  const [code, setCode] = useState(false);
+  const codeAccess = useCodeAccess();
+  const offered = codeAccess && props.value !== null && (code || isRichTextField(props.field, props.value));
+  return offered ? { on: code, onToggle: () => setCode(!code) } : undefined;
+}
+
+function CodeButton({ code }: { readonly code: CodeToggle }) {
+  const translate = useTranslate();
+  return (
+    <CodeBraceButton
+      label={translate('props.richText.asCode')}
+      tip={code.on ? translate('props.richText.useEditor') : translate('props.richText.viewCode')}
+      pressed={code.on}
+      onClick={code.onToggle}
+    />
+  );
+}
+
+function ItemValue(props: FieldProps) {
+  const codeToggle = useCodeToggle(props);
+  if (codeToggle === undefined) {
+    return <FieldControl {...props} />;
+  }
+  return (
+    <div className="content-rich-item">
+      <div className="cms-field-head">
+        <CodeButton code={codeToggle} />
+      </div>
+      <FieldBody {...props} codeOn={codeToggle.on} />
+    </div>
+  );
+}
+
+function isRichTextField(field: FieldDescriptor, value: Data): boolean {
+  return ['text', 'longtext', 'unknown'].includes(field.control) && typeof value === 'string' && containsHTML(value);
+}
+
+function FieldHeader(
+  props: FieldProps & {
+    readonly present: boolean;
+    readonly synthesized: boolean;
+    readonly hint: string | undefined;
+    readonly code: CodeToggle | undefined;
+  },
+) {
+  const translate = useTranslate();
   return (
     <div className="cms-field-head">
       <label>
         <ResetLabel
           label={props.field.label}
           active={!props.field.required && props.present}
-          // Reset omits the key; the separate None control writes an explicit null.
           onReset={() => props.onChange(undefined)}
         />
         {props.field.required && (
-          <span className="content-required" title="Required">
+          <span className="content-required" data-tooltip={translate('contentUi.field.required')}>
             {' '}
             *
           </span>
         )}
       </label>
+      {props.hint !== undefined && props.hint.length > 0 && <InfoHint text={props.hint} />}
+      {props.code !== undefined && <CodeButton code={props.code} />}
       {props.field.nullable && (
         <button
           className={`content-none ${props.value === null ? 'on' : ''}`}
-          title="Write null — the key stays, with no value"
+          data-tooltip={translate('contentUi.field.noneTitle')}
           onClick={() => props.onChange(props.value === null ? blankFor(props.field) : NULL_DATA)}
         >
-          None
+          {translate('contentUi.field.none')}
         </button>
       )}
       {props.synthesized && (
-        <span className="content-note" title={props.context.parserNote}>
-          from the parser
+        <span className="content-note" data-tooltip={props.context.parserNote}>
+          {translate('contentUi.field.fromParser')}
         </span>
       )}
     </div>
@@ -667,4 +764,15 @@ function FieldHeader(props: FieldProps & { readonly present: boolean; readonly s
 export function issueMessageAt(issues: readonly WireValidationIssue[], path: readonly (string | number)[]): string | undefined {
   const found = issues.find((issue) => issue.path.length === path.length && issue.path.every((part, index) => String(part) === String(path[index])));
   return found?.message;
+}
+
+function targetLabel(target: Target): string {
+  return target.title === target.id ? target.id : `${target.title} — ${target.id}`;
+}
+
+function fieldName(field: FieldDescriptor, translate: Translator): string {
+  if (field.label !== undefined) {
+    return field.label;
+  }
+  return field.key === undefined ? translate('contentUi.field.value') : labelize(field.key);
 }

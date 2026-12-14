@@ -1,45 +1,60 @@
-// The content collections' IPC: the project's content config, its entries,
-// validation, renames across references, and sample data for the canvas.
 import path from 'node:path';
+import { englishText, messageRef } from '../../shared/properties/i18n/messageRef';
 
 import { definedFields, record } from '../../shared/core/boundary';
 import { assert } from '../../shared/core/assert';
 import { parseValidationResult, parseContentConfig, parseSampleEntry, parseSampleValue } from '../app/mainValidation';
 import { resolveImport } from '../content/cmsRefs';
-import { readContentConfig, validateEntry } from '../content/contentConfig';
-import { listEntries, writeEntry, countEntries, coveredPaths } from '../content/contentEntries';
+import { readContentConfig, runCollectionParser, validateEntry } from '../content/contentConfig';
+import type { SafeFetch } from '../lib/safeFetch/safeFetch';
+import { listEntriesSliced, writeEntry, countEntriesSliced, coveredPathsSliced } from '../content/contentEntries';
+import { createSliceClock } from '../lib/slicedWork';
 import { planRename, applyRename } from '../content/contentRefs';
 import { astroRemoteService, firstImageField, type AstroRemoteService } from '../content/astroRemoteService';
 import { entryImage } from '../content/astroRecordReferences';
 import type { AstroRemoteEdit, AstroRemoteEditAnswer, AstroRemoteRead, AstroRemoteReadAnswer } from '../../shared/properties/astroContent';
 import type { RemoteResult } from '../../shared/properties/cmsRemote';
+import { wireRemoteDocument } from '../../shared/properties/cmsRemoteTypeWire';
+import { DescribedError } from '../../shared/properties/describedError';
+import { described } from '../../shared/properties/i18n/messageRef';
 import { errorMessage, toPosix } from '../lib/mainHelpers';
 import { collectionOf } from './cmsFiles';
 import type { MainHost } from '../../../../src/features/cms/cmsHost';
+import type { FeedNetwork } from '../content/sources/feed/feedSourceService';
 
-/** What the content handlers ask of the running preview. */
 export interface ContentPreview {
-  /** Restart the dev server at this URL if its content config is newer than it (DevServers). */
   readonly restartForNewContentConfig: (devUrl: string) => Promise<boolean>;
+  readonly devUrlOf?: (projectPath: string) => string | undefined;
+  readonly feedNetwork?: ((projectPath: string) => FeedNetwork) | undefined;
+  readonly sheetFetch?: SafeFetch | undefined;
+  readonly dependenciesInstalling?: ((projectPath: string) => boolean) | undefined;
 }
 
 export function registerContentHandlers(host: Pick<MainHost, 'ipcMain' | 'noteAppWrite' | 'send' | 'shell'>, preview: ContentPreview): void {
   registerContentConfigHandlers(host);
   registerContentRenameHandlers(host, preview);
-  registerContentRemoteHandlers(host);
+  registerContentRemoteHandlers(host, preview);
 }
 
-// The CMS panel's reads and edits of content collections, answered as a
-// connected CMS's are (astroRemoteService.ts): an expected failure — a config
-// that will not load, an entry deleted meanwhile — is an answer the panel
-// shows, not a crash.
-function registerContentRemoteHandlers({ ipcMain, noteAppWrite, send, shell }: Pick<MainHost, 'ipcMain' | 'noteAppWrite' | 'send' | 'shell'>): void {
+function registerContentRemoteHandlers(
+  { ipcMain, noteAppWrite, send, shell }: Pick<MainHost, 'ipcMain' | 'noteAppWrite' | 'send' | 'shell'>,
+  preview: ContentPreview,
+): void {
   const service = (projectPath: string) =>
     astroRemoteService(projectPath, {
       readConfig: async () => parseContentConfig(await readContentConfig(projectPath)),
       trash: (file) => shell.trashItem(file),
+      runParser: (collection, text) => runCollectionParser(projectPath, { collection, text }),
+      sheetFetch: preview.sheetFetch,
+      refreshDevServer: (loaders) => refreshDevLoaders(preview.devUrlOf?.(projectPath), loaders),
+      feedNetwork: preview.feedNetwork?.(projectPath),
     });
-  ipcMain.handle('content:remoteRead', async (_event, { projectPath, request }) => answered(() => readRemote(service(projectPath), request)));
+  ipcMain.handle('content:remoteRead', async (_event, { projectPath, request }) => {
+    if (preview.dependenciesInstalling?.(projectPath) === true) {
+      return { ok: false as const, ...described('cmsBackend.content.installing') };
+    }
+    return answered(() => readRemote(service(projectPath), request));
+  });
   ipcMain.handle('content:remoteEdit', async (_event, { projectPath, request }) => {
     const result = await answered(() => editRemote(service(projectPath), request));
     noteAppWrite();
@@ -55,11 +70,21 @@ function readRemote(service: AstroRemoteService, request: AstroRemoteRead): Prom
     case 'documents':
       return service.documents(request.collection, request.columns);
     case 'document':
-      return service.document(request.id);
+      return service.document(request.id).then(wireRemoteDocument);
     case 'template':
-      return service.template(request.collection);
+      return service.template(request.collection).then(wireRemoteDocument);
     case 'settings':
       return service.settings(request.collection);
+    case 'sourceStart':
+      return service.sourceStart();
+    case 'tablePreview':
+      return service.tablePreview(request.preview);
+    case 'sourcePlan':
+      return service.sourcePlan(request.plan);
+    case 'sheetRead':
+      return service.sheetRead(request.request);
+    case 'feed':
+      return service.feedRead(request.request);
     default: {
       const exhaustive: never = request;
       return exhaustive;
@@ -70,17 +95,31 @@ function readRemote(service: AstroRemoteService, request: AstroRemoteRead): Prom
 function editRemote(service: AstroRemoteService, request: AstroRemoteEdit): Promise<AstroRemoteEditAnswer> {
   switch (request.operation) {
     case 'write':
-      return service.write(request.write);
+      return service.write(request.write).then(wireRemoteDocument);
     case 'rename':
-      return service.rename(request.id, request.slug);
+      return service.rename(request.id, request.slug).then(wireRemoteDocument);
     case 'create':
       return service.create(request.collection);
     case 'delete':
       return service.remove(request.ids);
+    case 'move':
+      return service.move(request.move);
     case 'createCollection':
       return service.createCollection(request.name);
     case 'settings':
       return service.changeSettings(request.collection, request.change);
+    case 'sourceAdd':
+      return service.sourceAdd(request.spec, request.revision);
+    case 'sourceRemove':
+      return service.sourceRemove(request.collection, request.revision);
+    case 'tableEdit':
+      return service.tableEdit(request.collection, request.gesture);
+    case 'sourceRevert':
+      return service.sourceRevert(request.token, request.direction);
+    case 'sheetEdit':
+      return service.sheetEdit(request.request);
+    case 'feed':
+      return service.feedEdit(request.request);
     default: {
       const exhaustive: never = request;
       return exhaustive;
@@ -92,17 +131,19 @@ async function answered<T>(run: () => Promise<T>): Promise<RemoteResult<T>> {
   try {
     return { ok: true, value: await run() };
   } catch (error: unknown) {
+    if (error instanceof DescribedError) {
+      return {
+        ok: false,
+        message: error.problem.message.slice(0, 900),
+        ...(error.problem.messageRef === undefined ? {} : { messageRef: error.problem.messageRef }),
+      };
+    }
     const message = errorMessage(error).slice(0, 900);
-    return { ok: false, message: message || 'The content collection could not be read.' };
+    return message ? { ok: false, message } : { ok: false, ...described('cmsBackend.content.unreadable') };
   }
 }
 
 function registerContentConfigHandlers({ ipcMain, noteAppWrite, send }: Pick<MainHost, 'ipcMain' | 'noteAppWrite' | 'send'>): void {
-  // What the project's content config declares: every collection, where its
-  // entries live, whether they can be written at all, and the JSON Schema its
-  // zod schema amounts to. Read from the config itself rather than inferred from
-  // the data, so the editor enforces the same rules the build does — see
-  // contentConfig.js for how, and why it happens in a child process.
   ipcMain.handle('content:config', async (_event, { projectPath, force }) => parseContentConfig(await readContentConfig(projectPath, { force: !!force })));
 
   ipcMain.handle('content:collections', async (_event, projectPath) => {
@@ -110,38 +151,40 @@ function registerContentConfigHandlers({ ipcMain, noteAppWrite, send }: Pick<Mai
     if (config.missing || config.error) {
       return { ...config, collections: [] };
     }
-    const collections = (config.collections || []).map((collection) => ({
-      name: collection.name,
-      editable: collection.editable,
-      loader: collection.loader,
-      hasSchema: !!collection.schema,
-      freeform: !!collection.freeform,
-      error: collection.error || undefined,
-      count: countEntries(projectPath, collection),
-    }));
+    const collections = [];
+    for (const collection of config.collections || []) {
+      collections.push({
+        name: collection.name,
+        editable: collection.editable,
+        loader: collection.loader,
+        hasSchema: !!collection.schema,
+        freeform: !!collection.freeform,
+        error: collection.error || undefined,
+        count: await countEntriesSliced(projectPath, collection),
+      });
+    }
     return {
       collections,
-      covered: coveredPaths(projectPath, config.collections || []),
+      covered: await coveredPathsSliced(projectPath, config.collections || []),
       configPath: config.configPath,
     };
   });
 
-  // Each entry with its picture (the project file its collection's first image
-  // field names), so a list of entries to pick from can show them.
   ipcMain.handle('content:entries', async (_event, { projectPath, name }) => {
     const { collection } = await collectionOf(projectPath, name);
-    const listed = listEntries(projectPath, collection);
+    const listed = await listEntriesSliced(projectPath, collection);
     const imageField = firstImageField(collection);
-    const entries = listed.entries.map((entry) => {
+    const clock = createSliceClock();
+    const entries = [];
+    for (const entry of listed.entries) {
       const imageFile = entryImage(projectPath, entry, imageField);
-      return imageFile === undefined ? entry : { ...entry, imageFile };
-    });
+      entries.push(imageFile === undefined ? entry : { ...entry, imageFile });
+      await clock.yieldIfDue();
+    }
     assert(entries.length === listed.entries.length, 'Every entry is listed');
     return { collection, ...listed, entries };
   });
 
-  // A save is a list of edits against one entry, not a new copy of the file: see
-  // contentEntries.js and ./formats for what that protects.
   ipcMain.handle('content:writeEntry', async (_event, { projectPath, entry, edits, body, expected }) => {
     const result = writeEntry(projectPath, entry, edits || [], definedFields({ body, expected }));
     noteAppWrite();
@@ -153,10 +196,6 @@ function registerContentConfigHandlers({ ipcMain, noteAppWrite, send }: Pick<Mai
     parseValidationResult(await validateEntry(projectPath, { collection, data })),
   );
 
-  // What renaming an entry's id would change, and then changing it. Two calls,
-  // because an id is what every reference to the entry holds: the plan is shown
-  // before anything is written, so a rename that would touch six other entries
-  // says so first.
   ipcMain.handle('content:renamePlan', async (_event, { projectPath, name, from, to }) => {
     const config = parseContentConfig(await readContentConfig(projectPath));
     const plan = planRename(
@@ -167,8 +206,6 @@ function registerContentConfigHandlers({ ipcMain, noteAppWrite, send }: Pick<Mai
       })),
       { collection: name, from, to },
     );
-    // The entry data itself is big and the renderer only needs the shape of the
-    // change.
     return { ...plan, entry: { id: plan.entry.id, file: plan.entry.file } };
   });
 }
@@ -192,17 +229,12 @@ function registerContentRenameHandlers({ ipcMain, noteAppWrite, send }: Pick<Mai
     return result;
   });
 
-  // Every entry of a collection something can point at, as id and label — what a
-  // reference field offers instead of asking the user to remember ids.
   ipcMain.handle('content:targets', async (_event, { projectPath, name }) => {
     const { collection } = await collectionOf(projectPath, name);
-    const { entries } = listEntries(projectPath, collection);
+    const { entries } = await listEntriesSliced(projectPath, collection);
     return { targets: entries.map((entry) => ({ id: entry.id, title: entry.title })) };
   });
 
-  // One entry of a collection, sampled — what a picker shows beside the fields
-  // of a page that lists them. Answered by the dev server because only it can
-  // run the project's loaders; without one there is simply no sample.
   ipcMain.handle('content:sampleEntry', async (_event, { devUrl, name, id, index }) => {
     if (!devUrl || !name) {
       return { entry: undefined };
@@ -216,14 +248,10 @@ function registerContentRenameHandlers({ ipcMain, noteAppWrite, send }: Pick<Mai
       if (first.entry !== undefined && first.entry !== null) {
         return first;
       }
-      // None read: the dev server's content store can be stale (see the
-      // refresh hook in markerConfig), so it syncs once and is asked again.
       const refreshed = await fetch(`${devUrl}/__avb/refresh`, { method: 'POST' });
       if (!refreshed.ok) {
-        // An Astro without the refresh hook answers 404: the empty read stands.
         return first;
       }
-      // A sync that fails names the entry its schema rejects: that is the answer.
       const refreshError = optionalText(record(await refreshed.json())['error']);
       if (refreshError !== undefined) {
         return { entry: undefined, error: refreshError };
@@ -232,9 +260,6 @@ function registerContentRenameHandlers({ ipcMain, noteAppWrite, send }: Pick<Mai
       if (synced.error !== undefined || (synced.entry !== undefined && synced.entry !== null)) {
         return synced;
       }
-      // Still none: a server started before the project had a content config
-      // never loaded it, and no sync will. It restarts once with the config,
-      // and is asked again.
       if (await preview.restartForNewContentConfig(devUrl)) {
         return await fetchSampleEntry(`${devUrl}/__avb/data?${query}`);
       }
@@ -244,9 +269,6 @@ function registerContentRenameHandlers({ ipcMain, noteAppWrite, send }: Pick<Mai
     }
   });
 
-  // What a page holds, sampled by the dev server: one of its own data calls —
-  // `await getCampusPastors()` — run as the page's render does, or the values
-  // its last render computed (previewServer/scopeCapture.ts).
   ipcMain.handle('content:sampleValue', async (_event, { projectPath, devUrl, pagePath, source }) => {
     if (!devUrl) {
       return { value: undefined };
@@ -263,21 +285,13 @@ function registerContentRenameHandlers({ ipcMain, noteAppWrite, send }: Pick<Mai
     }
   });
 
-  // Where an import in a page actually points. The tag name is only a local
-  // binding — `import Layout from '@/layouts/BaseLayout.astro'` renders as
-  // <Layout> — so drilling into a component has to follow the import, not the
-  // name.
   ipcMain.handle('project:resolveImport', async (_event, { projectPath, fromFile, spec }) => ({
     path: resolveImport(projectPath, fromFile, spec) ?? undefined,
   }));
 }
 
-// The value route waits up to 8 s for a render (SCOPE_SOURCE) and a call may
-// take 10 s (VALUE_ENDPOINT); past this the dev server is not answering.
 const SAMPLE_VALUE_MS_MAX = 15_000;
 
-// One import's export, called with no arguments. The import is resolved here,
-// so only a project module under src is ever asked for.
 async function sampleCall(
   devUrl: string,
   projectPath: string,
@@ -293,8 +307,6 @@ async function sampleCall(
   return fetchSampleValue(`${devUrl}/__avb/value?${query}`);
 }
 
-// The page's own last-rendered frontmatter values, by name. Only a project
-// .astro file under src is asked for: that is what the preview marks.
 async function sampleScope(devUrl: string, projectPath: string, pagePath: string, sinceMs: number): Promise<ReturnType<typeof parseSampleValue>> {
   const rel = toPosix(path.relative(projectPath, path.resolve(projectPath, pagePath)));
   if (!rel.startsWith('src/') || !rel.endsWith('.astro')) {
@@ -308,7 +320,7 @@ async function fetchSampleValue(url: string): Promise<ReturnType<typeof parseSam
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(SAMPLE_VALUE_MS_MAX) });
     if (!response.ok) {
-      return { value: undefined, error: `Dev server returned ${response.status}` };
+      return { value: undefined, error: englishText(messageRef('error.pages.devServerStatus', { status: response.status })) };
     }
     const input: unknown = await response.json();
     return parseSampleValue(input);
@@ -321,13 +333,30 @@ async function fetchSampleEntry(url: string): Promise<ReturnType<typeof parseSam
   assert(url.includes('/__avb/data?'), 'A sample is read from the data route');
   const response = await fetch(url);
   if (!response.ok) {
-    return { entry: undefined, error: `Dev server returned ${response.status}` };
+    return { entry: undefined, error: englishText(messageRef('error.pages.devServerStatus', { status: response.status })) };
   }
   const input: unknown = await response.json();
   return parseSampleEntry(input);
 }
 
-// The refresh hook writes `null` for no error.
 function optionalText(input: unknown): string | undefined {
   return typeof input === 'string' && input.length > 0 ? input : undefined;
 }
+
+async function refreshDevLoaders(devUrl: string | undefined, loaders: readonly string[]): Promise<void> {
+  if (devUrl === undefined) {
+    return;
+  }
+  assert(loaders.length > 0, 'A dev refresh names its loaders');
+  const response = await fetch(`${devUrl}/__avb/refresh`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ loaders }),
+    signal: AbortSignal.timeout(DEV_REFRESH_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`The dev server answered ${response.status}.`);
+  }
+}
+
+const DEV_REFRESH_TIMEOUT_MS = 30_000;

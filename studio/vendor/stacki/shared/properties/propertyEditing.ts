@@ -1,18 +1,20 @@
-// Source text is the revision token: edits cannot overwrite a newer disk revision.
+import { assert } from '../core/assert';
 import { boolean, count, list, object, optional, text } from '../core/boundary';
-import { LIMITS } from '../core/limits';
+import { PLATFORM_LIMITS } from '../core/limits';
 import { toRecord } from '../core/record';
+import { parseOptionalMessageRef, type MessageRef } from '../core/i18n/messageReference';
 import type { Result } from '../core/result';
+import { parseRefusal, type PropertyError } from './propertyErrors';
+import { parseVariantDefaults, parseVariantGroups, parseVariantRuleEdit, type VariantDefault, type VariantGroup, type VariantRuleEdit } from './variantRules';
 
 export const PROPERTY_LIMITS = {
-  fieldsMax: LIMITS.propSchemaFieldsMax,
-  sourceCharsMax: 2 * 1024 * 1024,
-  textCharsMax: 32768,
-  nameCharsMax: 128,
-  filesMax: 10000,
-  totalCharsMax: 32 * 1024 * 1024,
-  nodesMax: 200000,
-} as const;
+  fieldsMax: PLATFORM_LIMITS.arrayLengthMax,
+  sourceCharsMax: PLATFORM_LIMITS.stringUnitsMax,
+  textCharsMax: PLATFORM_LIMITS.stringUnitsMax,
+  nameCharsMax: PLATFORM_LIMITS.stringUnitsMax,
+  filesMax: PLATFORM_LIMITS.arrayLengthMax,
+  totalCharsMax: PLATFORM_LIMITS.safeIntegerMax,
+} as const satisfies Record<string, number>;
 
 export interface ComponentProperty {
   readonly name: string;
@@ -24,9 +26,24 @@ export interface ComponentProperty {
   readonly origin?: PropertyOrigin;
   readonly editing?: PropertyEditing;
   readonly conditions?: readonly string[];
+  readonly conditionRefs?: ReadonlyArray<MessageRef | undefined>;
+  readonly shared?: PropertyShare;
 }
 export type PropertyEditing =
-  { readonly kind: 'editable' } | { readonly kind: 'override'; readonly reason: string } | { readonly kind: 'restricted'; readonly reason: string };
+  | { readonly kind: 'editable'; readonly warning?: string; readonly warningRef?: MessageRef | undefined }
+  | { readonly kind: 'override'; readonly reason: string; readonly reasonRef?: MessageRef | undefined }
+  | { readonly kind: 'restricted'; readonly reason: string; readonly reasonRef?: MessageRef | undefined };
+export interface PropertyShare {
+  readonly typeName: string;
+  readonly path: string;
+  readonly users: readonly string[];
+  readonly instances: readonly string[];
+  readonly defaults: readonly PropertyShareDefault[];
+}
+export interface PropertyShareDefault {
+  readonly path: string;
+  readonly expression: string;
+}
 export interface PropertySource {
   readonly label: string;
   readonly expression: string;
@@ -41,6 +58,8 @@ export interface ComponentProperties {
   readonly properties: readonly ComponentProperty[];
   readonly frontmatter: string;
   readonly advanced: boolean;
+  readonly variantGroups?: readonly VariantGroup[];
+  readonly variantDefaults?: readonly VariantDefault[];
 }
 export interface PropertyOptionRename {
   readonly from: string;
@@ -56,7 +75,8 @@ export type PropertyChange =
   | { readonly kind: 'remove'; readonly name: string }
   | { readonly kind: 'order'; readonly names: readonly string[] }
   | { readonly kind: 'options'; readonly name: string; readonly type: string }
-  | { readonly kind: 'source'; readonly frontmatter: string };
+  | { readonly kind: 'source'; readonly frontmatter: string }
+  | { readonly kind: 'variantRules'; readonly edit: VariantRuleEdit };
 
 export function propertyText(input: unknown): string {
   const value = text(input);
@@ -93,18 +113,48 @@ export function parseComponentProperty(input: unknown): ComponentProperty {
     origin: optional(parsePropertyOrigin),
     editing: optional(parsePropertyEditing),
     conditions: optional((value) => propertyList(value, propertyText)),
+    conditionRefs: optional(parseConditionRefs),
+    shared: optional(parsePropertyShare),
   })(input);
+}
+
+function parsePropertyShare(input: unknown): PropertyShare {
+  const share = object({
+    typeName: propertyName,
+    path: propertyLabel,
+    users: (value) => propertyPaths(value),
+    instances: (value) => propertyPaths(value),
+    defaults: (value) => propertyList(value, object({ path: propertyLabel, expression: propertyText })),
+  })(input);
+  if (share.path.startsWith('/') || share.path.split('/').includes('..')) {
+    throw new Error('Shared property path must be project-relative');
+  }
+  return share;
+}
+
+function propertyPaths(input: unknown): readonly string[] {
+  const values = list(propertyLabel)(input);
+  if (values.length > PROPERTY_LIMITS.filesMax) {
+    throw new Error('Too many shared property files');
+  }
+  return values;
 }
 
 function parsePropertyEditing(input: unknown): PropertyEditing {
   const value = toRecord(input);
   if (value?.['kind'] === 'editable') {
-    return { kind: 'editable' };
+    const warning = optional(propertyText)(value['warning']);
+    const warningRef = parseOptionalMessageRef(value['warningRef']);
+    if (warning === undefined || warning.trim() === '') {
+      return { kind: 'editable' };
+    }
+    return warningRef === undefined ? { kind: 'editable', warning } : { kind: 'editable', warning, warningRef };
   }
   if (value?.['kind'] === 'override' || value?.['kind'] === 'restricted') {
     const reason = propertyText(value['reason']);
+    const reasonRef = parseOptionalMessageRef(value['reasonRef']);
     if (reason.trim()) {
-      return { kind: value['kind'], reason };
+      return reasonRef === undefined ? { kind: value['kind'], reason } : { kind: value['kind'], reason, reasonRef };
     }
   }
   throw new Error('Invalid property editing permission');
@@ -170,6 +220,8 @@ export function parsePropertyChange(input: unknown): PropertyChange {
         kind: 'source',
         frontmatter: propertySource(value['frontmatter']),
       };
+    case 'variantRules':
+      return { kind: 'variantRules', edit: parseVariantRuleEdit(value['edit']) };
     default:
       throw new Error('Unknown component property change');
   }
@@ -191,20 +243,25 @@ export function parseComponentProperties(input: unknown): ComponentProperties {
     frontmatter: propertySource,
     advanced: boolean,
     properties: (value) => propertyList(value, parseComponentProperty),
+    variantGroups: optional(parseVariantGroups),
+    variantDefaults: optional(parseVariantDefaults),
   })(input);
 }
-export function parsePropertiesResult<T>(input: unknown, parse: (value: unknown) => T): Result<T> {
+export function parsePropertiesResult<T>(input: unknown, parse: (value: unknown) => T): Result<T, PropertyError> {
   const value = toRecord(input);
   if (value?.['ok'] === true) {
     return { ok: true, value: parse(value['value']) };
   }
   if (value?.['ok'] === false) {
-    return {
-      ok: false,
-      error: object({ code: propertyText, message: propertyText })(value['error']),
-    };
+    return { ok: false, error: parseRefusal(value['error']) };
   }
   throw new Error('Invalid component properties result');
+}
+
+function parseConditionRefs(input: unknown): ReadonlyArray<MessageRef | undefined> {
+  const refs = list((value) => value)(input);
+  assert(refs.length <= PROPERTY_LIMITS.fieldsMax, 'Property condition references are bounded');
+  return refs.map(parseOptionalMessageRef);
 }
 
 function propertyLabel(input: unknown): string {

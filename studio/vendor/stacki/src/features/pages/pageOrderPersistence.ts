@@ -1,7 +1,8 @@
-// A single in-flight save prevents reordered lists from overwriting each other's disk revision.
 import { useEffect, useRef, useState } from 'react';
 import { EMPTY_PAGE_ORDER, parsePageOrder, type PageOrder } from '../../../shared/properties/pageOrder';
 import { readMetadata, writeMetadata } from '../../ipc/projectMetadataBridge';
+import { createPanelCache } from '../../lib/usePanelData';
+import { assert } from '../../../shared/core/assert';
 
 export type PageOrderState =
   | { readonly kind: 'loading'; readonly order: PageOrder }
@@ -9,15 +10,43 @@ export type PageOrderState =
   | { readonly kind: 'saving'; readonly order: PageOrder }
   | { readonly kind: 'failed'; readonly order: PageOrder; readonly message: string };
 
+const keptPageOrders = createPanelCache<KeptPageOrder>();
+
+interface KeptPageOrder {
+  readonly order: PageOrder;
+  readonly source: string | undefined;
+}
+
+export async function prewarmPageOrder(project: string): Promise<void> {
+  assert(project.length > 0, 'prewarmPageOrder: a project is open');
+  if (keptPageOrders.get(project) !== undefined) {
+    return;
+  }
+  const { source } = await readMetadata(project, 'pages');
+  const input: unknown = source === undefined ? EMPTY_PAGE_ORDER : JSON.parse(source);
+  const order = parsePageOrder(input);
+  if (keptPageOrders.get(project) === undefined) {
+    keptPageOrders.set(project, { order, source });
+  }
+}
+
+function initialPageOrder(project: string | undefined): PageOrderState {
+  const kept = project === undefined ? undefined : keptPageOrders.get(project);
+  if (kept?.kind === 'ready') {
+    return { kind: 'ready', order: kept.value.order, source: kept.value.source };
+  }
+  return { kind: 'loading', order: EMPTY_PAGE_ORDER };
+}
+
 export function useProjectPageOrder(project: string | undefined) {
-  const [state, setState] = useState<PageOrderState>({ kind: 'loading', order: EMPTY_PAGE_ORDER });
+  const [state, setState] = useState<PageOrderState>(() => initialPageOrder(project));
   const controller = useRef<PageOrderController>();
   useEffect(() => {
     if (project === undefined) {
       setState({ kind: 'loading', order: EMPTY_PAGE_ORDER });
       return;
     }
-    const current = new PageOrderController(project, setState);
+    const current = new PageOrderController(project, initialPageOrder(project), setState);
     controller.current = current;
     const reload = () => current.reload();
     reload();
@@ -38,13 +67,17 @@ export function useProjectPageOrder(project: string | undefined) {
 }
 
 export class PageOrderController {
-  private state: PageOrderState = { kind: 'loading', order: EMPTY_PAGE_ORDER };
+  private state: PageOrderState;
   private closed = false;
   private request: object | undefined;
   constructor(
     private readonly project: string,
+    initial: PageOrderState,
     private readonly notify: (state: PageOrderState) => void,
-  ) {}
+  ) {
+    assert(initial.kind === 'loading' || initial.kind === 'ready', 'PageOrderController: it starts loading or on a kept order');
+    this.state = initial;
+  }
 
   reload(): void {
     if (this.closed || this.state.kind === 'saving') {
@@ -52,7 +85,9 @@ export class PageOrderController {
     }
     const token = {};
     this.request = token;
-    this.report({ kind: 'loading', order: this.state.order });
+    if (this.state.kind !== 'ready') {
+      this.report({ kind: 'loading', order: this.state.order });
+    }
     void readMetadata(this.project, 'pages')
       .then(({ source }) => {
         if (this.closed || this.request !== token) {
@@ -76,6 +111,7 @@ export class PageOrderController {
     if (JSON.stringify(previous.order) === JSON.stringify(order)) {
       return;
     }
+    this.request = undefined;
     this.report({ kind: 'saving', order });
     void writeMetadata(this.project, {
       kind: 'pages',
@@ -87,7 +123,6 @@ export class PageOrderController {
   }
 
   close(): void {
-    // An already-started write finishes; its response cannot update an unmounted panel.
     this.closed = true;
   }
 
@@ -99,6 +134,9 @@ export class PageOrderController {
   private report(state: PageOrderState): void {
     if (!this.closed) {
       this.state = state;
+      if (state.kind === 'ready') {
+        keptPageOrders.set(this.project, { order: state.order, source: state.source });
+      }
       this.notify(state);
     }
   }

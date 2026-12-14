@@ -1,75 +1,49 @@
-// The preview token (plan §9, step 7): which source state a canvas rendering
-// came from, so an event from a stale rendering is refused instead of being
-// applied to whatever node now sits at the path it names.
-//
-// A rendering is the page plus every file that rendered into it — layouts and
-// components. The dev plugin marks each .astro file in memory as it loads it
-// (electron/previewServer/previewMarkers.ts), and every file it marks also carries one stamp
-// comment, `<!--avb-d:<checksum>:<file>-->`, the SHA-256 of the exact bytes it
-// marked and its project-relative path. A file's stamp is part of that file's
-// own compiled module, so it changes exactly when the dev server re-loads the
-// file: a component edit restamps the component, and the page's rendering then
-// carries the new stamp even though the page's bytes never changed.
-//
-// The frame collects the stamps of the rendering it shows into a manifest —
-// sorted by path, one entry per file — and its token is the SHA-256 of the
-// manifest's canonical text. Every located event carries the token. An event is
-// accepted only while (1) its token is the frame's latest, (2) the open file's
-// stamp is the bytes the editor shows, and (3) every stamped file on disk still
-// holds the bytes its stamp names — a component change fails (3), an unrelated
-// page's change does not appear in the manifest at all.
-//
-// Pure: the hash is injected (the frame has only Web Crypto, main has
-// node:crypto), and main supplies the current checksums it read from disk.
 import { assert } from '../core/assert';
 import { toDigest, type Digest } from '../core/brand';
 import { LIMITS } from '../core/limits';
 import { err, ok, type Result } from '../core/result';
 
-/** Comment data that opens a stamp. The node markers are `avb-s:` and `avb-e:`. */
 export const PREVIEW_STAMP_PREFIX = 'avb-d:';
 export const PREVIEW_STAMP_ATTRIBUTE = 'data-avb-d';
 
+export const PREVIEW_UNMARKED_ATTRIBUTE = 'data-stacki-unmarked';
+
 export interface PreviewStamp {
-  /** Project-relative, `/`-separated: `src/components/Card.astro`. */
   readonly file: string;
-  /** SHA-256 of the bytes the dev plugin marked. */
   readonly checksum: Digest;
 }
 
-/** One rendering as the frame announces it: the manifest and its token. */
 export interface PreviewRender {
   readonly token: Digest;
-  /** Sorted by `file` in code-unit order, one entry per file. */
   readonly stamps: readonly PreviewStamp[];
 }
 
 export const PREVIEW_STALE_REASONS = [
-  /** The frame has announced no rendering, or the event carried no token. */
   'no-render',
-  /** The frame has rendered again since the event's rendering. */
   'superseded',
-  /** The token is not the digest of the manifest it came with. */
   'token-mismatch',
-  /** A file that rendered no longer holds the bytes its stamp names. */
   'file-changed',
-  /** A file that rendered is gone, or lies outside the project. */
   'file-missing',
-  /** The open file carries no stamp: nothing ties the rendering to it. */
   'unstamped-file',
-  /** The open file rendered from bytes other than the ones the editor shows. */
   'shown-page-differs',
 ] as const;
 
 export type PreviewStaleReason = (typeof PREVIEW_STALE_REASONS)[number];
 
-/** What main found on disk for one stamped file. */
-export type StampedFileState =
-  | { readonly tag: 'present'; readonly checksum: Digest }
-  | { readonly tag: 'missing' }
-  /** Past `sourceBytesMax`: the dev plugin never stamps such a file, so it has
-   * changed since its stamp — and main does not read it to prove so. */
-  | { readonly tag: 'over-limit' };
+export const FRAME_RENDER_PROBLEMS = [
+  'conflicting-stamps',
+  'too-many-stamps',
+  'page-too-large',
+  'no-digest',
+] as const;
+
+export type FrameRenderProblem = (typeof FRAME_RENDER_PROBLEMS)[number];
+
+export function parseFrameRenderProblem(input: unknown): FrameRenderProblem | undefined {
+  return FRAME_RENDER_PROBLEMS.find((known) => known === input);
+}
+
+export type StampedFileState = { readonly tag: 'present'; readonly checksum: Digest } | { readonly tag: 'missing' };
 
 export type PreviewVerdict =
   | { readonly tag: 'current' }
@@ -79,13 +53,11 @@ export type PreviewVerdict =
       readonly file: string | undefined;
     };
 
-/** Why a stamp path is not one: every stamp is written by the dev plugin, but
- * page code can forge a comment, so the frame and main both check. */
 export function stampPathProblem(file: string): string | undefined {
   if (file.length === 0) {
     return 'empty';
   }
-  if (LIMITS.previewStampPathCharsMax < file.length) {
+  if (LIMITS.ipcPathCharsMax < file.length) {
     return 'too long';
   }
   if (/[\0\\\r\n]/.test(file) || file.includes('-->')) {
@@ -100,7 +72,6 @@ export function stampPathProblem(file: string): string | undefined {
   return undefined;
 }
 
-/** The comment the dev plugin writes for one marked file. */
 export function stampData(stamp: PreviewStamp): string {
   const problem = stampPathProblem(stamp.file);
   assert(problem === undefined, `A stamped path is a project-relative path (${problem})`);
@@ -111,8 +82,6 @@ export function stampComment(stamp: PreviewStamp): string {
   return `<!--${stampData(stamp)}-->`;
 }
 
-/** The stamp a comment's data holds, or undefined when it is not one. Comments
- * come from page code, so a malformed one is ignored, never trusted. */
 export function parseStampData(data: string): PreviewStamp | undefined {
   if (!data.startsWith(PREVIEW_STAMP_PREFIX)) {
     return undefined;
@@ -133,16 +102,9 @@ export function parseStampData(data: string): PreviewStamp | undefined {
   return { file, checksum: toDigest(checksum) };
 }
 
-export type ManifestProblem = 'too-many-files' | 'conflicting-stamps';
+export type ManifestProblem = 'conflicting-stamps';
 
-/** The manifest of one rendering: its stamps sorted by path, one per file.
- * Every rendered copy of a component stamps the same entry; two different
- * checksums for one file mean the rendering mixes versions of it, which no
- * token can name. */
 export function manifestOf(stamps: readonly PreviewStamp[]): Result<readonly PreviewStamp[], ManifestProblem> {
-  if (LIMITS.previewMarkersMax < stamps.length) {
-    return err('too-many-files');
-  }
   const byFile = new Map<string, Digest>();
   for (const stamp of stamps) {
     const seen = byFile.get(stamp.file);
@@ -151,9 +113,6 @@ export function manifestOf(stamps: readonly PreviewStamp[]): Result<readonly Pre
     } else if (seen !== stamp.checksum) {
       return err('conflicting-stamps');
     }
-  }
-  if (LIMITS.previewManifestFilesMax < byFile.size) {
-    return err('too-many-files');
   }
   const files = [...byFile.keys()].sort(compareCodeUnits);
   const manifest = files.map((file) => {
@@ -165,15 +124,11 @@ export function manifestOf(stamps: readonly PreviewStamp[]): Result<readonly Pre
   return ok(manifest);
 }
 
-/** The text the token digests: one `<checksum> <file>` line per entry, in
- * manifest order. The frame builds the same text (electron/preload/preload.ts); the
- * contract test pins the two to each other. */
 export function canonicalManifest(stamps: readonly PreviewStamp[]): string {
   assert(manifestSorted(stamps), 'A canonical manifest is sorted with one entry per file');
   return stamps.map((stamp) => `${stamp.checksum} ${stamp.file}\n`).join('');
 }
 
-/** Boundary parser for a rendering announced by the frame (via the renderer). */
 export function parsePreviewRender(input: unknown): PreviewRender {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
     throw new Error('PreviewRender: expected object');
@@ -186,9 +141,6 @@ export function parsePreviewRender(input: unknown): PreviewRender {
   if (!Array.isArray(stamps)) {
     throw new Error('PreviewRender.stamps: expected list');
   }
-  if (LIMITS.previewManifestFilesMax < stamps.length) {
-    throw new Error('PreviewRender.stamps: exceeds limit');
-  }
   const parsed = stamps.map(parseStamp);
   if (!manifestSorted(parsed)) {
     throw new Error('PreviewRender.stamps: expected sorted, one per file');
@@ -196,7 +148,6 @@ export function parsePreviewRender(input: unknown): PreviewRender {
   return { token: toDigest(token), stamps: parsed };
 }
 
-/** Whether an event's token names the frame's latest rendering. */
 export function judgeEventToken(eventToken: Digest | undefined, render: PreviewRender | undefined): PreviewVerdict {
   if (render === undefined) {
     return stale('no-render', undefined);
@@ -207,8 +158,6 @@ export function judgeEventToken(eventToken: Digest | undefined, render: PreviewR
   return eventToken === render.token ? CURRENT : stale('superseded', undefined);
 }
 
-/** Whether the open file rendered from the bytes the editor shows. `shown` is
- * undefined when the editor shows no disk version (unsaved structure). */
 export function judgeShownFile(render: PreviewRender, file: string, shown: Digest | undefined): PreviewVerdict {
   const stamp = render.stamps.find((entry) => entry.file === file);
   if (stamp === undefined) {
@@ -220,8 +169,6 @@ export function judgeShownFile(render: PreviewRender, file: string, shown: Diges
   return stamp.checksum === shown ? CURRENT : stale('shown-page-differs', file);
 }
 
-/** Main's half: the token is the manifest's digest, and every stamped file on
- * disk still holds the stamped bytes. `current` has an entry for every stamp. */
 export function judgePreviewRender(
   render: PreviewRender,
   current: ReadonlyMap<string, StampedFileState>,
@@ -241,8 +188,6 @@ export function judgePreviewRender(
         break;
       case 'missing':
         return stale('file-missing', stamp.file);
-      case 'over-limit':
-        return stale('file-changed', stamp.file);
       default: {
         const exhaustive: never = now;
         return exhaustive;
@@ -252,7 +197,6 @@ export function judgePreviewRender(
   return CURRENT;
 }
 
-/** Boundary parser for main's answer to `preview:check`. */
 export function parsePreviewVerdict(input: unknown): PreviewVerdict {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
     throw new Error('PreviewVerdict: expected object');
@@ -279,8 +223,6 @@ export function parsePreviewVerdict(input: unknown): PreviewVerdict {
   return stale(found, file);
 }
 
-/** The notice for a refused canvas event: it names why, and never implies
- * anything was lost — the click simply did not select. */
 export function describePreviewStale(reason: PreviewStaleReason): string {
   switch (reason) {
     case 'no-render':
@@ -304,7 +246,6 @@ export function describePreviewStale(reason: PreviewStaleReason): string {
   }
 }
 
-// --- Internal ----------------------------------------------------------------
 
 const CURRENT: PreviewVerdict = { tag: 'current' };
 
@@ -331,7 +272,6 @@ function parseStamp(input: unknown): PreviewStamp {
   return { file, checksum: toDigest(checksum) };
 }
 
-// Code-unit order, not locale order: the frame and main must sort alike.
 function compareCodeUnits(left: string, right: string): number {
   if (left < right) {
     return -1;

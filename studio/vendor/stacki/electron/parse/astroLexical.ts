@@ -1,5 +1,3 @@
-// JavaScript regions in Astro attributes need balanced scanning: object depth,
-// nested template interpolations and regex contents cannot define tag boundaries.
 import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
 
@@ -47,7 +45,6 @@ function skipLiteral(code: string, start: number, nesting: number): number {
     return skipTemplate(code, start, nesting);
   }
   if (character === '"' || character === "'") {
-    // JSX prose can contain apostrophes; only a closed JavaScript string counts.
     return skipQuoted(code, start, character);
   }
   if (character !== '/') {
@@ -55,7 +52,7 @@ function skipLiteral(code: string, start: number, nesting: number): number {
   }
   if (code.charAt(start + 1) === '/') {
     if (code.charAt(start - 1) === ':') {
-      return start; // A literal URL in JSX text is not a line comment.
+      return start;
     }
     const end = code.indexOf('\n', start + 2);
     return end === -1 ? code.length : end;

@@ -1,8 +1,3 @@
-// A node reference: where a thing was in the bytes an edit was authored against
-// (plan §4). The span says where, the structural path says which child of which
-// parent, and the expected kind says what must be found there. Resolution
-// happens at use time against current bytes; nothing here is an identity that
-// survives between snapshots, and an ambiguous resolution is a rejection.
 import { assert } from '../core/assert';
 import type { Brand } from '../core/brand';
 import { LIMITS } from '../core/limits';
@@ -10,28 +5,20 @@ import type { PageNode } from './pageNode';
 import { toRecord, toArray } from '../core/record';
 import { parseByteSpan, type ByteSpan } from '../core/span';
 
-export const NODE_KINDS = ['component', 'element', 'raw', 'text', 'expr', 'raw-line', 'comment', 'map', 'cond', 'branch', 'chunk-group'] as const;
+export const NODE_KINDS = ['component', 'element', 'raw', 'text', 'expr', 'raw-line', 'comment', 'map', 'function', 'cond', 'branch', 'chunk-group'] as const;
 
 export type NodeKind = (typeof NODE_KINDS)[number];
 
-// The list above must name exactly the page tree's kinds: a kind added there
-// without being added here fails to compile, not to anchor.
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const nodeKindsMatchPageTree: Same<NodeKind, PageNode['kind']> = true;
 assert(nodeKindsMatchPageTree, 'NODE_KINDS names every page-tree kind');
 
-/** Regions an anchor may name besides a node: the frontmatter body, and the
- * whole file (code patches, program rewrites, reverts, a new frontmatter
- * block). */
 export const ANCHOR_KINDS = [...NODE_KINDS, 'frontmatter', 'document'] as const;
 
 export type AnchorKind = (typeof ANCHOR_KINDS)[number];
 
-/** A 0-based child position within one parent (AGENTS.md §14). */
 export type ChildIndex = Brand<number, 'ChildIndex'>;
 
-/** Child indexes from the root list down to the node. Empty exactly for the
- * frontmatter and document anchors, which are not tree nodes. */
 export type StructuralPath = readonly ChildIndex[];
 
 export interface AnchorRef {
@@ -40,7 +27,6 @@ export interface AnchorRef {
   readonly expectedKind: AnchorKind;
 }
 
-/** One step deeper than the deepest tree: the root list is step one. */
 export const STRUCTURAL_PATH_STEPS_MAX = LIMITS.treeDepthMax + 1;
 
 export function toChildIndex(value: number): ChildIndex {
@@ -69,6 +55,7 @@ export function isNodeKind(kind: AnchorKind): kind is NodeKind {
     case 'raw-line':
     case 'comment':
     case 'map':
+    case 'function':
     case 'cond':
     case 'branch':
     case 'chunk-group':
@@ -80,8 +67,6 @@ export function isNodeKind(kind: AnchorKind): kind is NodeKind {
   }
 }
 
-/** The validated constructor: the path length and the kind must agree, and a
- * document anchor starts at the first byte. */
 export function toAnchorRef(input: AnchorRef): AnchorRef {
   if (input.path.length > STRUCTURAL_PATH_STEPS_MAX) {
     throw new Error(`AnchorRef.path: exceeds ${STRUCTURAL_PATH_STEPS_MAX} steps`);

@@ -1,16 +1,16 @@
-// The frame's size, as the canvas needs it: the page's own content height,
-// reported to the app, and vh units frozen to the breakpoint's viewport, so a
-// frame stretched to the whole page does not stretch what is measured in it.
 
 import { PRELOAD_LIMITS } from './frameBasics';
-import { freezeViewportValue, parseViewportHeight } from './frameViewportUnits';
+import { freezeViewportValue, parseViewportHeight, splitDeclarations } from './frameViewportUnits';
 import { freezeInlineViewport } from './frameViewportInline';
+import { HEIGHT_LOOP_START, heightToReport, nextHeightLoop, type HeightLoop } from './frameHeightLoop';
 
-// documentElement.scrollHeight is clamped to the viewport (= the iframe),
-// so once the frame is stretched it can never report a smaller page — a
-// one-way ratchet. Measure the body's own content height instead; the
-// frozen-mode override un-stretches html/body so this reflects content.
-export const report = () => {
+export const report = () => measure({ settled: false });
+
+let heightLoop: HeightLoop = HEIGHT_LOOP_START;
+const RESIZE_SETTLE_MS = 300;
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
+
+const measure = ({ settled }: { readonly settled: boolean }) => {
   try {
     const body = document.body;
     let height;
@@ -20,26 +20,19 @@ export const report = () => {
     } else {
       height = document.documentElement.scrollHeight;
     }
-    window.parent.postMessage({ type: 'avb:page-height', height: Math.ceil(height) }, '*');
+    let pagePx = Math.ceil(height);
+    if (frozen) {
+      heightLoop = nextHeightLoop(heightLoop, { viewportPx: window.innerHeight, pagePx, settled });
+      pagePx = heightToReport(heightLoop, pagePx);
+    }
+    window.parent.postMessage({ type: 'avb:page-height', height: pagePx }, '*');
   } catch {
-    /* ignore */
   }
 };
 
-// Canvas frames stretch to the full page height, which would make vh units
-// (viewport = iframe) track the frame instead of a screen — a 100vh hero
-// would fill the whole frame and the measured height would chase its own
-// tail (every breakpoint converging to the same height). The app posts
-// `avb:set-vh` with the breakpoint's real viewport height; we freeze vh by
-// copying every rule that uses vh units into an override stylesheet with
-// `Xvh` → `calc(X * var(--avb-vh))`, where --avb-vh is 1% of that height.
 let overrideElement: HTMLStyleElement | undefined = undefined;
 let rewriteTimer: ReturnType<typeof setTimeout> | undefined;
 
-// Copies ONLY the declarations that need freezing (vh units, position:
-// fixed) into the override — never whole rule bodies. Re-asserting entire
-// rules at the end of the cascade would let base rules beat utility
-// classes that legitimately override them later in source order.
 const filterRule = (rule: CSSRule, depth: number): string => {
   if (depth > PRELOAD_LIMITS.cssRuleDepthMax) {
     return '';
@@ -50,7 +43,9 @@ const filterRule = (rule: CSSRule, depth: number): string => {
   if (asStyleLike(rule)) {
     return filterStyleRule(rule, depth);
   }
-  // Grouping rule (@media, @supports, @layer, @keyframes …) — recurse.
+  if (isNestedDeclarations(rule)) {
+    return frozenDeclarations(rule.style);
+  }
   if (rule instanceof CSSGroupingRule && rule.cssRules.length) {
     const inner = filterRules(rule.cssRules, depth + 1);
     if (!inner) {
@@ -62,8 +57,6 @@ const filterRule = (rule: CSSRule, depth: number): string => {
   return '';
 };
 
-// Every rule of a list, filtered and joined in order. CSSRuleList isn't
-// iterable in the type library, so an index loop walks it.
 const filterRules = (rules: CSSRuleList, depth: number): string => {
   let out = '';
   for (let ri = 0; ri < rules.length; ri++) {
@@ -75,15 +68,7 @@ const filterRules = (rules: CSSRuleList, depth: number): string => {
   return out;
 };
 
-// An @import brings a whole stylesheet in, and its rules hang off
-// `rule.styleSheet`, not `rule.cssRules` — so a sheet reached this way was
-// invisible here. That's where a design system's `body { min-height:
-// 100svh }` usually lives, and leaving it live is what makes a stretched
-// canvas frame grow without end: svh tracks the frame, body grows, the
-// page reports a taller height, the frame stretches again.
 const filterImportRule = (rule: CSSImportRule, depth: number): string => {
-  // Still loading: nothing to copy yet, and no <head> mutation will
-  // announce it later, so ask for another pass.
   if (!rule.styleSheet) {
     importsPending = true;
     return '';
@@ -92,13 +77,11 @@ const filterImportRule = (rule: CSSImportRule, depth: number): string => {
   try {
     inner = filterRules(rule.styleSheet.cssRules, depth + 1);
   } catch {
-    return ''; // cross-origin import — can't read it
+    return '';
   }
   if (!inner) {
     return '';
   }
-  // Keep whatever layer it was imported into, or the copy would outrank
-  // (or be outranked by) the original.
   const layer = /\blayer\(([^)]*)\)/i.exec(rule.cssText || '');
   if (!layer) {
     return inner;
@@ -107,35 +90,12 @@ const filterImportRule = (rule: CSSImportRule, depth: number): string => {
   return `@layer ${layerBody.trim()} {\n${inner}}\n`;
 };
 
-// With CSS nesting a style rule is BOTH: it has its own declarations and
-// it contains rules. Taking the grouping branch on the strength of
-// `cssRules` alone skipped everything the rule itself declared — which is
-// exactly where `body { min-height: 100svh; > main { … } }` hides, and why
-// a frame with that in its stylesheet grew without end.
 const filterStyleRule = (rule: CSSStyleRule | CSSKeyframeRule, depth: number): string => {
   let nested = '';
-  if (rule instanceof CSSGroupingRule && rule.cssRules.length) {
+  if ('cssRules' in rule && rule.cssRules.length) {
     nested = filterRules(rule.cssRules, depth + 1);
   }
-  let decls = '';
-  for (let di = 0; di < rule.style.length; di++) {
-    const prop = rule.style.item(di);
-    const value = rule.style.getPropertyValue(prop);
-    const prio = rule.style.getPropertyPriority(prop);
-    const frozenValue = freezeViewportValue(value);
-    const hasVh = frozenValue !== value;
-    const isFixed = prop === 'position' && /fixed/.test(value);
-    if (!hasVh && !isFixed) {
-      continue;
-    }
-    // position:fixed anchors to the stretched frame, so it becomes
-    // absolute — headers/overlays sit at their page position instead of
-    // floating mid-frame.
-    const newValue = isFixed ? 'absolute' : frozenValue;
-    decls += `${prop}: ${newValue}${prio ? ' !important' : ''}; `;
-  }
-  // Nested matches are re-emitted inside their parent, keeping the nesting
-  // (and so the `&` context) they were written with.
+  const decls = frozenDeclarations(rule.style);
   if (!decls && !nested) {
     return '';
   }
@@ -143,8 +103,40 @@ const filterStyleRule = (rule: CSSStyleRule | CSSKeyframeRule, depth: number): s
   return `${selector} { ${decls}${nested ? '\n' + nested : ''}}\n`;
 };
 
-// The original checks these the same way (type constants and property
-// truthiness); the predicates just make the branches type-narrow.
+const frozenDeclarations = (style: CSSStyleDeclaration): string => {
+  let decls = '';
+  let pending = false;
+  for (let di = 0; di < style.length; di++) {
+    const prop = style.item(di);
+    const value = style.getPropertyValue(prop);
+    const prio = style.getPropertyPriority(prop);
+    pending ||= value === '';
+    const frozenValue = freezeViewportValue(value);
+    const hasVh = frozenValue !== value;
+    const isFixed = prop === 'position' && /fixed/.test(value);
+    if (!hasVh && !isFixed) {
+      continue;
+    }
+    const newValue = isFixed ? 'absolute' : frozenValue;
+    decls += `${prop}: ${newValue}${prio ? ' !important' : ''}; `;
+  }
+  return pending ? frozenShorthands(style.cssText) + decls : decls;
+};
+
+const frozenShorthands = (cssText: string): string => {
+  let decls = '';
+  for (const declaration of splitDeclarations(cssText)) {
+    const frozenDeclaration = freezeViewportValue(declaration);
+    if (frozenDeclaration !== declaration && declaration.includes('var(')) {
+      decls += `${frozenDeclaration}; `;
+    }
+  }
+  return decls;
+};
+
+const isNestedDeclarations = (rule: CSSRule): rule is CSSNestedDeclarations =>
+  typeof CSSNestedDeclarations !== 'undefined' && rule instanceof CSSNestedDeclarations;
+
 const asImport = (rule: CSSRule): rule is CSSImportRule => rule.type === 3 || ('styleSheet' in rule && !!rule['styleSheet']);
 const asStyleLike = (rule: CSSRule): rule is CSSStyleRule | CSSKeyframeRule => {
   if (!('style' in rule) || !rule['style']) {
@@ -167,8 +159,6 @@ const rewriteSheets = () => {
     return;
   }
   importsPending = false;
-  // Un-stretch html/body so the frame's height comes from content, not
-  // from the (stretched) viewport — kills height:100% feedback.
   let css = 'html, body { height: auto !important; }\n';
   const sheets = document.styleSheets;
   for (let si = 0; si < sheets.length; si++) {
@@ -183,7 +173,7 @@ const rewriteSheets = () => {
     try {
       rules = sheet.cssRules;
     } catch {
-      continue; // cross-origin stylesheet — can't read, leave it be
+      continue;
     }
     css += filterRules(rules, 0);
   }
@@ -194,12 +184,9 @@ const rewriteSheets = () => {
   if (overrideElement.textContent !== css) {
     overrideElement.textContent = css;
   }
-  if (document.head.lastElementChild !== overrideElement) {
-    document.head.appendChild(overrideElement);
+  if (document.documentElement.lastElementChild !== overrideElement) {
+    document.documentElement.appendChild(overrideElement);
   }
-  // An @import that hadn't finished loading has rules we still need, and it
-  // won't touch <head> when it arrives — so nothing else would bring us
-  // back. Try again shortly, a bounded number of times.
   if (importsPending && importRetries < 25) {
     importRetries += 1;
     setTimeout(rewriteSheets, 120);
@@ -226,11 +213,15 @@ export const freezeViewportHeight = (value: unknown) => {
     frozen = true;
     rewriteSheets();
     freezeInlineViewport(report);
-    // Subresources — @import among them — are done by `load`, so take one
-    // more pass then even if the retries above have run out.
     window.addEventListener('load', scheduleRewrite);
-    // Vite HMR injects/replaces <style> tags — keep the override current
-    // (and last in the cascade).
+    window.addEventListener('resize', () => {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => measure({ settled: true }), RESIZE_SETTLE_MS);
+    });
+    document.addEventListener('avb:morphed', () => {
+      heightLoop = HEIGHT_LOOP_START;
+      scheduleRewrite();
+    });
     new MutationObserver(scheduleRewrite).observe(document.head || document.documentElement, {
       childList: true,
       subtree: true,

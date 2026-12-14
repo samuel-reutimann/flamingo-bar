@@ -1,4 +1,3 @@
-// Display names come from the page's layout, while route names remain file identities.
 import { assert } from '../core/assert';
 import { LIMITS } from '../core/limits';
 import { decodeEntities } from './htmlText';
@@ -21,7 +20,6 @@ export function layoutPageTitle(nodes: readonly TitleNode[], inheritedTitle?: st
     return inheritedTitle;
   }
   if (title?.type !== 'string') {
-    // Runtime expressions cannot supply a stable page label without executing site code.
     return undefined;
   }
   assert(title.value.length <= LIMITS.attrCharsMax, 'Page title: attribute is bounded');

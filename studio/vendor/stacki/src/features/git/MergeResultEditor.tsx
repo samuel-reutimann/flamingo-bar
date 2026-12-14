@@ -2,8 +2,9 @@ import { useLayoutEffect, useRef } from 'react';
 import type { MutableRefObject } from 'react';
 import { basicSetup } from 'codemirror';
 import { Annotation, EditorState, StateEffect, StateField } from '@codemirror/state';
-import { Decoration, EditorView, keymap } from '@codemirror/view';
-import { indentWithTab, invertedEffects, isolateHistory } from '@codemirror/commands';
+import { Decoration, EditorView } from '@codemirror/view';
+import { invertedEffects, isolateHistory } from '@codemirror/commands';
+import { codeIndentExtensions, codeIndentStyleFor } from '../../ui/codeEditorIndent';
 import { BOUNDARY_LIMITS } from '../../../shared/core/boundary';
 import { assert } from '../../../shared/core/assert';
 import { appTheme, appHighlight, externalChange, codeEditorLanguage } from '../../ui/CodeEditor';
@@ -12,7 +13,9 @@ import { editConflictDraft } from './conflictDraft';
 import type { ConflictDraft } from './conflictDraft';
 import type { Clash } from './gitConflictModel';
 import { conflictHighlights } from './conflictHighlights';
-import { languageFor } from './Code';
+import { languageFor } from '../../ui/codeHighlight';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
 
 interface MergeEditorProps {
   readonly path: string;
@@ -44,19 +47,20 @@ const markField = StateField.define({
 });
 
 export default function MergeResultEditor(props: MergeEditorProps) {
+  const translate = useTranslate();
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | undefined>(undefined);
   const latest = useRef(props);
   latest.current = props;
   useLayoutEffect(() => {
     assert(host.current !== null, 'Merge editor: mounted host exists');
-    const view = createMergeEditor(host.current, latest);
+    const view = createMergeEditor(host.current, latest, translate);
     editor.current = view;
     return () => {
       view.destroy();
       editor.current = undefined;
     };
-  }, [props.path]);
+  }, [props.path, translate]);
   useLayoutEffect(() => {
     const view = editor.current;
     if (view === undefined) {
@@ -70,8 +74,8 @@ export default function MergeResultEditor(props: MergeEditorProps) {
         annotations: [external.of(true), isolateHistory.of('full')],
       });
     }
-    view.dispatch({ effects: [draftEffect.of(props.draft), marks.of(mergeEditorMarks(props))] });
-  }, [props]);
+    view.dispatch({ effects: [draftEffect.of(props.draft), marks.of(mergeEditorMarks(props, translate))] });
+  }, [props, translate]);
   useLayoutEffect(() => {
     const view = editor.current;
     const region = latest.current.draft.regions[props.active];
@@ -82,15 +86,15 @@ export default function MergeResultEditor(props: MergeEditorProps) {
   return <div className="merge-result-editor" ref={host} />;
 }
 
-function createMergeEditor(parent: HTMLDivElement, latest: MutableRefObject<MergeEditorProps>) {
-  const language = latest.current.path.endsWith('.astro') ? 'astro' : languageFor(latest.current.path);
+function createMergeEditor(parent: HTMLDivElement, latest: MutableRefObject<MergeEditorProps>, translate: Translator) {
+  const language = languageFor(latest.current.path);
   return new EditorView({
     parent,
     state: EditorState.create({
       doc: latest.current.draft.text,
       extensions: [
         basicSetup,
-        keymap.of([indentWithTab]),
+        codeIndentExtensions(codeIndentStyleFor(latest.current.path)),
         appTheme,
         codeEditorLanguage(language),
         language === 'astro' ? astroHighlight : appHighlight,
@@ -98,7 +102,7 @@ function createMergeEditor(parent: HTMLDivElement, latest: MutableRefObject<Merg
         markField,
         draftField.init(() => latest.current.draft),
         invertedEffects.of((transaction) => (transaction.docChanged ? [draftEffect.of(transaction.startState.field(draftField))] : [])),
-        EditorView.contentAttributes.of({ 'aria-label': 'Final merged code' }),
+        EditorView.contentAttributes.of({ 'aria-label': translate('git.conflict.finalMerged') }),
         EditorState.transactionFilter.of((transaction) => {
           if (transaction.annotation(external)) {
             return transaction;
@@ -119,14 +123,17 @@ function createMergeEditor(parent: HTMLDivElement, latest: MutableRefObject<Merg
   });
 }
 
-function mergeEditorMarks(props: MergeEditorProps) {
+function mergeEditorMarks(props: MergeEditorProps, translate: Translator) {
   const ranges = conflictHighlights(props.draft, props.clashes)
     .filter((range) => range.to > range.from)
     .map((range) =>
       Decoration.mark({
         class: `merge-code-${range.source}`,
         attributes: {
-          title: range.source === 'custom' ? 'Your edit' : `From ${range.source === 'ours' ? props.ours : props.theirs}`,
+          'data-tooltip':
+            range.source === 'custom'
+              ? translate('git.conflict.yourEdit')
+              : translate('git.conflict.from', { branch: range.source === 'ours' ? props.ours : props.theirs }),
         },
       }).range(range.from, range.to),
     );

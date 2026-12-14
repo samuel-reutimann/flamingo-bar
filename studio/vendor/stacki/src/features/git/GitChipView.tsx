@@ -1,22 +1,28 @@
+import { useFormat, useTranslate } from '../../lib/i18n/useTranslate';
 import { GitPullControl } from './GitPullControl';
 import type { GitIncomingState } from './useGitIncoming';
+import { commitReminderDotLabel, commitReminderHint, commitReminderText, type CommitReminder, type GitHost } from './useGitSession';
 import React from 'react';
 import { gitBranchColors, gitBranchColor } from '../../lib/gitBranchColors';
 import type { WireGitInfo } from '../../../shared/ipc/ipcResults';
 import BranchCreate from './BranchCreate';
 import BranchActions from './BranchActions';
 import type FileBrowser from './FileBrowser';
-import CommitFilePicker from './CommitFilePicker';
+import CommitFilePicker, { ChangesList, hasGitChanges, useGitChanges, type ChangesSource } from './CommitFilePicker';
+import { CommitSubjectPreview, CommitTypeDetails, CommitTypeScopeError, CommitTypeSelect, type CommitTypeControl } from './CommitTypePicker';
 import { BranchIcon } from '../../ui/Icons';
 import Tooltip from '../../ui/Tooltip';
 
 type ChangedFiles = React.ComponentProps<typeof FileBrowser>['files'];
 
 interface GitChipViewProps {
+  readonly changes: ChangesSource & Pick<React.ComponentProps<typeof ChangesList>, 'onOpenFile' | 'onDiscardFile'>;
   readonly info: WireGitInfo;
   readonly busy: string | undefined;
   readonly error: string | undefined;
   readonly commitMessage: string;
+  readonly commitType: CommitTypeControl;
+  readonly commitSubject: string | undefined;
   readonly newBranch: string;
   readonly picking: boolean;
   readonly picked: readonly string[] | undefined;
@@ -34,6 +40,9 @@ interface GitChipViewProps {
   readonly onCommit: () => void;
   readonly onPull: () => void;
   readonly incoming: GitIncomingState;
+  readonly pullAccess: GitHost['pullAccess'];
+  readonly pullShortcut: string | undefined;
+  readonly reminder: CommitReminder;
 }
 
 interface BranchesProps {
@@ -49,12 +58,15 @@ interface BranchesProps {
 }
 
 interface CommitProps {
+  readonly busy: string | undefined;
   readonly branch: string;
   readonly color: number;
   readonly error: string | undefined;
   readonly dirty: boolean;
   readonly working: boolean;
   readonly message: string;
+  readonly commitType: CommitTypeControl;
+  readonly subject: string | undefined;
   readonly picking: boolean;
   readonly picked: readonly string[] | undefined;
   readonly changed: ChangedFiles;
@@ -63,14 +75,16 @@ interface CommitProps {
   readonly onTogglePicking: () => void;
   readonly onPick: (paths: readonly string[]) => void;
   readonly onCommit: () => void;
+  readonly reminder: CommitReminder;
 }
 
 function Branches({ colors, info, working, newBranch, onSwitch, onMerge, onDelete, onNewBranch, onCreateBranch }: BranchesProps) {
+  const translate = useTranslate();
   return (
-    <section className="git-branches" aria-label="Branches">
+    <section className="git-branches" aria-label={translate('git.branch.heading')}>
       <div className="history-branches-heading">
-        <h3>Branches</h3>
-        <span>{info.branches.length} local</span>
+        <h3>{translate('git.branch.heading')}</h3>
+        <span>{translate('git.branch.localCount', { count: info.branches.length })}</span>
       </div>
       <div className="git-branch-list">
         {info.branches.map((branch) => (
@@ -93,6 +107,7 @@ function BranchRow({
 }: Pick<BranchesProps, 'info' | 'colors' | 'working' | 'onSwitch' | 'onMerge' | 'onDelete'> & {
   readonly branch: string;
 }) {
+  const translate = useTranslate();
   const current = branch === info.branch;
   return (
     <div className={`history-branch-row ${current ? 'active' : ''}`}>
@@ -100,7 +115,7 @@ function BranchRow({
         className="history-branch-switch"
         disabled={working || current}
         aria-current={current ? true : undefined}
-        aria-label={current ? `${branch}, current branch` : `Switch to ${branch}`}
+        aria-label={current ? translate('git.branch.currentLabel', { branch }) : translate('git.branch.switchTo', { branch })}
         onClick={() => onSwitch(branch)}
       >
         <span className="history-branch-icon" style={{ color: gitBranchColor(colors.get(branch) ?? 0) }}>
@@ -108,8 +123,8 @@ function BranchRow({
         </span>
         <Tooltip className="history-branch-name" text={branch} />
         {info.parked.includes(branch) && !current && (
-          <span className="branch-parked" title="Changes waiting on this branch">
-            Saved changes
+          <span className="branch-parked" data-tooltip={translate('git.branch.parkedTitle')}>
+            {translate('git.branch.parkedLabel')}
           </span>
         )}
       </button>
@@ -124,6 +139,8 @@ function CommitControls({
   dirty,
   working,
   message,
+  commitType,
+  subject,
   picking,
   picked,
   changed,
@@ -133,35 +150,54 @@ function CommitControls({
   onPick,
   onCommit,
   error,
+  busy,
+  reminder,
 }: CommitProps) {
+  const translate = useTranslate();
   const pickedCount = picked?.length ?? 0;
-  const label = !dirty ? 'Nothing to commit' : !picking ? 'Commit all changes' : `Commit ${pickedCount} file${pickedCount === 1 ? '' : 's'}`;
+  const blocked = commitType.state.kind === 'invalid';
+  const label = !dirty ? translate('git.commit.nothing') : !picking ? translate('git.commit.all') : translate('git.commit.files', { count: pickedCount });
   return (
     <>
       <div className="divider" />
       <h3 className="git-commit-destination">
-        Commit to{' '}
+        {translate('git.commit.to')}{' '}
         <span className={`history-graph-color-${color}`} style={{ color: gitBranchColor(color) }}>
           <BranchIcon size={12} />
           {branch}
         </span>
       </h3>
       <div className="dropdown-row" style={{ flexDirection: 'column', gap: 6 }}>
+        <CommitReminderNote reminder={reminder} />
         <input
-          placeholder="Commit message"
-          aria-label="Commit message"
+          placeholder={translate('git.commit.message')}
+          aria-label={translate('git.commit.message')}
           disabled={working}
           value={message}
           onChange={(event) => onMessage(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && dirty && !working) {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && dirty && !working && !blocked) {
               onCommit();
             }
           }}
         />
+        {}
+        <div className="git-commit-type-row">
+          <CommitTypeSelect control={commitType} disabled={working} />
+        </div>
+        <CommitTypeDetails control={commitType} disabled={working} />
+        <CommitTypeScopeError control={commitType} />
+        <CommitSubjectPreview subject={subject} convention={commitType.state.kind === 'ready' ? commitType.state.convention : undefined} />
         <div className="git-commit-action-row">
-          <button className="primary" disabled={working || !dirty || (picking && pickedCount === 0)} onClick={onCommit}>
-            {label}
+          <button className="primary" disabled={working || blocked || !dirty || (picking && pickedCount === 0)} onClick={onCommit}>
+            {busy === undefined ? (
+              label
+            ) : (
+              <>
+                <span className="mini-spinner" />
+                {busy}
+              </>
+            )}
           </button>
           {dirty && (
             <CommitFilePicker
@@ -182,17 +218,23 @@ function CommitControls({
 }
 
 export default function GitChipView(props: GitChipViewProps) {
+  const translate = useTranslate();
   const working = props.busy !== undefined;
   const colors = gitBranchColors(props.info.branches, props.info.trunk ?? 'main');
+  const files = useGitChanges(props.changes);
+  const dirty = hasGitChanges(files, props.info);
   return (
-    <div className="git-panel-controls" aria-label="Repository controls">
-      {props.busy && (
-        <p className="history-note" role="status">
-          {props.busy}
-        </p>
+    <div className="git-panel-controls" aria-label={translate('git.chip.controls')} aria-busy={working}>
+      {props.info.remote && (
+        <GitPullControl
+          incoming={props.incoming}
+          busy={props.busy}
+          info={props.info}
+          onPull={props.onPull}
+          pullAccess={props.pullAccess}
+          shortcut={props.pullShortcut}
+        />
       )}
-
-      {props.info.remote && <GitPullControl incoming={props.incoming} busy={props.busy} info={props.info} onPull={props.onPull} />}
       <Branches
         colors={colors}
         info={props.info}
@@ -209,9 +251,12 @@ export default function GitChipView(props: GitChipViewProps) {
         color={colors.get(props.info.branch) ?? 0}
         error={props.error}
         onRefreshFiles={props.onRefreshFiles}
-        dirty={props.info.dirty}
+        dirty={dirty}
         working={working}
+        busy={props.busy}
         message={props.commitMessage}
+        commitType={props.commitType}
+        subject={props.commitSubject}
         picking={props.picking}
         picked={props.picked}
         changed={props.changed}
@@ -219,7 +264,55 @@ export default function GitChipView(props: GitChipViewProps) {
         onTogglePicking={props.onTogglePicking}
         onPick={props.onPick}
         onCommit={props.onCommit}
+        reminder={props.reminder}
+      />
+      <ChangesList
+        key={props.changes.projectPath}
+        files={files}
+        info={props.info}
+        onOpenFile={props.changes.onOpenFile}
+        onDiscardFile={props.changes.onDiscardFile}
       />
     </div>
+  );
+}
+
+
+export function CommitReminderNote({ reminder }: { readonly reminder: CommitReminder }) {
+  const translate = useTranslate();
+  const format = useFormat();
+  const text = commitReminderText(reminder, translate, format);
+  if (text === undefined) {
+    return undefined;
+  }
+  return (
+    <p className="git-commit-reminder" role="status">
+      {text}
+    </p>
+  );
+}
+
+export function CommitReminderRailDot({ reminder }: { readonly reminder: CommitReminder | undefined }) {
+  const translate = useTranslate();
+  const format = useFormat();
+  const label = reminder === undefined ? undefined : commitReminderDotLabel(reminder, translate, format);
+  if (reminder === undefined || label === undefined) {
+    return undefined;
+  }
+  const { kind } = reminder.dot;
+  return <span className={kind === 'grey' ? 'rail-badge is-pending' : 'rail-badge'} data-state={kind} role="status" aria-label={label} />;
+}
+
+export function CommitReminderRailTip({ label, reminder }: { readonly label: string; readonly reminder: CommitReminder | undefined }) {
+  const translate = useTranslate();
+  const hint = reminder === undefined ? undefined : commitReminderHint(reminder, translate);
+  if (hint === undefined) {
+    return label;
+  }
+  return (
+    <span className="rail-tooltip-noted">
+      {label}
+      <span className="rail-tooltip-note">{hint}</span>
+    </span>
   );
 }

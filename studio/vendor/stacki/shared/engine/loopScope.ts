@@ -1,22 +1,9 @@
-// Loop variables in the source bytes (plan §3.3): the two gestures that care
-// which names a loop declares. A loop rename touches every reference below the
-// loop — a multi-span intent — and a move out of a loop leaves references to
-// the loop's item behind, which the move replaces with placeholder text, so an
-// expression node becomes text (a kind-changing intent). The renderer's model
-// version of both rules is src/editor/loopBindings.ts (renamedLoopVar,
-// strippedBindings); this module reads the same things off the bytes, so the
-// byte edit and the model edit agree, and the gesture parity suite holds them
-// to each other on the corpus.
-//
-// Pure: projections and bytes in, spans out. Anything this cannot read with
-// certainty — a loop head that is not `data.map((item, index) => …`, a
-// condition whose test it cannot delimit — is `undefined`, and the caller
-// refuses rather than guesses.
 import { assert } from '../core/assert';
 import { LIMITS } from '../core/limits';
 import { ancestorsOf, byteOffsetsIn, startsWith, subtreeOf, tagNameEnd, textOf, whitespaceBefore, type ValidProjection } from './planSupport';
 import type { StructuralPath } from '../page/ref';
 import type { ProjectedNode } from '../page/sourceProjection';
+import { readFunctionNames, readTemplateCode } from '../page/templateCode';
 import { toByteSpan, type ByteSpan, type ByteString } from '../core/span';
 
 export interface LoopParameter {
@@ -25,37 +12,30 @@ export interface LoopParameter {
 }
 
 export interface LoopHead {
-  /** The expression the loop maps over: `items` in `{items.map((item) => (`. */
   readonly data: ByteSpan;
   readonly parameters: readonly LoopParameter[];
-  /** A statement body's code (`=> { const x = …; return (`), up to the markup. */
   readonly body: ByteSpan | undefined;
 }
 
-/** A replacement the planner splices: absolute byte span, new text. */
 export interface SourceReplacement {
   readonly span: ByteSpan;
   readonly text: string;
 }
 
-/** What a dropped binding becomes (src/editor/loopBindings.ts, UNBOUND_TEXT). */
 export const UNBOUND_TEXT = 'content';
 
-// The renderer's form (src/editor/loopBindings.ts, MAP_HEAD_RE): parenthesized
-// parameters, then an arrow to markup `(` or to a statement body `{`.
 const IDENTIFIER = '[A-Za-z_$][\\w$]*';
 const HEAD_RE = new RegExp(
   [
-    '^\\{(\\s*)([\\s\\S]+?)', // `{` and the data expression
-    `\\.map\\(\\s*\\(\\s*(${IDENTIFIER})`, // `.map((item`
-    `\\s*(?:,\\s*(${IDENTIFIER})\\s*)?`, // `, index`
-    '\\)\\s*=>\\s*([({])', // `) => (` or `) => {`
+    '^\\{(\\s*)([\\s\\S]+?)',
+    `\\.map\\(\\s*\\(\\s*(${IDENTIFIER})`,
+    `\\s*(?:,\\s*(${IDENTIFIER})\\s*)?`,
+    '\\)\\s*=>\\s*([({]?)',
   ].join(''),
 );
 const TEST_RE = /^(\s*)([\s\S]*?)(\s*(?:&&|\?)\s*\(?\s*)$/;
 const BRACES_RE = /\{([^{}]*)\}/g;
 
-/** The head of a `map` node, or undefined when it is not the form above. */
 export function loopHead(projection: ValidProjection, bytes: ByteString, node: ProjectedNode): LoopHead | undefined {
   assert(node.kind === 'map', 'Only a loop has a head');
   const text = textOf(bytes, node.span);
@@ -92,8 +72,6 @@ export function loopHead(projection: ValidProjection, bytes: ByteString, node: P
   return { data: toByteSpan(at(0), at(1)), parameters, body };
 }
 
-// The parameter's own position: after the `.map(` of the matched head, so a
-// name that also occurs in the data expression is not taken for it.
 function parameterAt(text: string, head: string, name: string): number {
   const mapAt = head.lastIndexOf('.map(');
   assert(mapAt >= 0, 'A matched head calls .map(');
@@ -110,8 +88,6 @@ function bodyRegion(projection: ValidProjection, node: ProjectedNode, headEnd: n
   return toByteSpan(headEnd, first.span.start);
 }
 
-/** The loop variables in scope at a node: every enclosing loop's parameters.
- * Undefined when an enclosing loop's head cannot be read. */
 export function scopeAt(projection: ValidProjection, bytes: ByteString, path: StructuralPath): readonly string[] | undefined {
   const names: string[] = [];
   for (const ancestor of ancestorsOf(projection, path)) {
@@ -121,14 +97,17 @@ export function scopeAt(projection: ValidProjection, bytes: ByteString, path: St
         return undefined;
       }
       names.push(...head.parameters.map((parameter) => parameter.name));
+      if (head.body !== undefined) {
+        names.push(...(readTemplateCode(textOf(bytes, ancestor.span), 'loop')?.names.map((entry) => entry.name) ?? []));
+      }
+    }
+    if (ancestor.kind === 'function') {
+      names.push(...readFunctionNames(bracedText(bytes, ancestor.span)).map((entry) => entry.name));
     }
   }
   return [...new Set(names)];
 }
 
-/** Every place a rename of the loop's parameter `from` must touch: the
- * declaration, then each reference below the loop, skipping loops that
- * declare the name again (they shadow it). The model rule is renamedLoopVar. */
 export function renameSites(projection: ValidProjection, bytes: ByteString, loop: ProjectedNode, from: string): readonly ByteSpan[] | undefined {
   const head = loopHead(projection, bytes, loop);
   if (head === undefined) {
@@ -200,6 +179,11 @@ function referencesIn(
       }
       return { sites, shadows };
     }
+    case 'function':
+      for (const region of codeRegions(projection, node)) {
+        sites.push(...identifierSpans(bytes, region, name));
+      }
+      return { sites, shadows: false };
     case 'component':
     case 'element':
     case 'raw':
@@ -215,10 +199,6 @@ function referencesIn(
   }
 }
 
-/** The edits that keep a subtree valid once it leaves the loops declaring
- * `lost`: the byte form of strippedBindings. Undefined when a reading of a
- * lost name sits somewhere this cannot rewrite (a statement body, a head or a
- * test it cannot delimit). */
 export function stripEdits(
   projection: ValidProjection,
   bytes: ByteString,
@@ -226,7 +206,6 @@ export function stripEdits(
   lost: readonly string[],
 ): readonly SourceReplacement[] | undefined {
   const edits: SourceReplacement[] = [];
-  // Loops below the root narrow the active names for their own subtrees.
   const narrowed: { readonly path: StructuralPath; readonly active: readonly string[] }[] = [];
   for (const node of subtreeOf(projection, root)) {
     const scope = narrowed.filter((entry) => startsWith(node.path, entry.path) && node.path.length > entry.path.length);
@@ -293,6 +272,19 @@ function stripNode(
       }
       return { edits, remaining: undefined };
     }
+    case 'function':
+      if (
+        readsAny(
+          codeRegions(projection, node)
+            .map((region) => textOf(bytes, region))
+            .join(' '),
+          active,
+        )
+      ) {
+        edits.push({ span: node.span, text: UNBOUND_TEXT });
+        return { edits, remaining: [] };
+      }
+      return { edits, remaining: undefined };
     case 'component':
     case 'element':
     case 'raw':
@@ -308,8 +300,6 @@ function stripNode(
   }
 }
 
-// A loop reading a lost name is pointed at an empty list: still valid code,
-// renders nothing, keeps its markup. Its own parameters shadow lost names below.
 function stripLoop(
   projection: ValidProjection,
   bytes: ByteString,
@@ -328,20 +318,19 @@ function stripLoop(
   const remaining = active.filter((name) => !own.has(name));
   if (head.body !== undefined) {
     if (readsAny(textOf(bytes, head.body), remaining)) {
-      return undefined; // Declarations reading a lost name: the model rule rewrites them.
+      return undefined;
     }
   }
   return { edits, remaining };
 }
 
-// The test of `{test && (` or `{test ? (`: from after the brace to the first
-// branch, without the operator.
 function testRegion(projection: ValidProjection, bytes: ByteString, node: ProjectedNode): ByteSpan | undefined {
   const [first] = childrenOf(projection, node);
   if (first === undefined) {
     return undefined;
   }
-  const region = toByteSpan(node.span.start + 1, first.span.start);
+  const open = bytes[node.span.start] === 0x7b ? 1 : 0;
+  const region = toByteSpan(node.span.start + open, first.span.start);
   const text = textOf(bytes, region);
   const match = TEST_RE.exec(text);
   if (match === null) {
@@ -358,11 +347,29 @@ function testRegion(projection: ValidProjection, bytes: ByteString, node: Projec
   return toByteSpan(region.start + start, region.start + end);
 }
 
+function codeRegions(projection: ValidProjection, node: ProjectedNode): readonly ByteSpan[] {
+  assert(node.kind === 'function', 'codeRegions: only a function node is code around markup');
+  const regions: ByteSpan[] = [];
+  let position = node.span.start;
+  for (const child of childrenOf(projection, node)) {
+    assert(child.span.start >= position, 'codeRegions: children are in order inside their function');
+    regions.push(toByteSpan(position, child.span.start));
+    position = child.span.end;
+  }
+  assert(position <= node.span.end, 'codeRegions: children end inside their function');
+  regions.push(toByteSpan(position, node.span.end));
+  return regions;
+}
+
+function bracedText(bytes: ByteString, span: ByteSpan): string {
+  const text = textOf(bytes, span);
+  return text.startsWith('{') && text.endsWith('}') ? text : `{${text}}`;
+}
+
 function childrenOf(projection: ValidProjection, node: ProjectedNode): readonly ProjectedNode[] {
   return projection.nodes.filter((candidate) => candidate.path.length === node.path.length + 1 && startsWith(candidate.path, node.path));
 }
 
-// `{…}` without its braces.
 function innerOf(span: ByteSpan): ByteSpan {
   assert(span.end - span.start >= 2, 'An expression has its braces');
   return toByteSpan(span.start + 1, span.end - 1);
@@ -387,8 +394,6 @@ function braceSpans(bytes: ByteString, span: ByteSpan): readonly ByteSpan[] {
   return spans;
 }
 
-/** Whole-identifier occurrences of `name` in a code span: `service`, never the
- * `service` of `x.service` or of `services` (src/editor/loopBindings.ts). */
 function identifierSpans(bytes: ByteString, span: ByteSpan, name: string): readonly ByteSpan[] {
   const text = textOf(bytes, span);
   const found: number[] = [];

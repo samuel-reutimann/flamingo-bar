@@ -2,24 +2,30 @@ import { useEffect, useState } from 'react';
 import type { Hosting } from '../../../shared/properties/publishConfig';
 import type { PublishAccount, PublishProject } from '../../../shared/properties/publishDiscovery';
 import Dropdown from '../../ui/Dropdown';
+import { useIsInvalidPublishField } from './publishInvalidField';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
 import { RefreshIcon } from '../../ui/Icons';
 import { AddPublishAccount } from './PublishAccount';
 import { AddWorker } from './PublishWorker';
+import { ADD_OPTION, withAddOption } from './publishFields';
+import { AddNetlifySite } from './PublishNetlifySite';
 import { invalidatePublishingAccounts } from './publishDiscoveryCache';
 
 interface Props {
   readonly projectPath: string;
-  readonly provider: 'cloudflare' | 'vercel';
+  readonly provider: 'cloudflare' | 'vercel' | 'netlify';
   readonly value: Hosting;
   readonly change: (hosting: Hosting) => void;
   readonly accounts: readonly PublishAccount[];
   readonly projects: readonly PublishProject[];
   readonly busy: boolean;
   readonly refresh: () => void;
+  readonly workerSetup: 'now' | 'on-first-deploy';
 }
 
 export function HostingChoice(props: Props) {
-  const [dialog, setDialog] = useState<'closed' | 'account' | 'worker'>('closed');
+  const [dialog, setDialog] = useState<'closed' | 'account' | 'worker' | 'site'>('closed');
   useResolvedAccount(props);
   const account = hostingAccount(props.value);
   const projects =
@@ -27,7 +33,23 @@ export function HostingChoice(props: Props) {
   return (
     <>
       {props.provider === 'cloudflare' && <CloudflareAccount {...props} add={() => setDialog('account')} />}
-      <HostingProject {...props} projects={projects} add={() => setDialog('worker')} />
+      {}
+      {(props.provider !== 'cloudflare' || account !== '' || hostingKey(props.value) !== '') && (
+        <HostingProject {...props} projects={projects} add={() => setDialog(props.provider === 'netlify' ? 'site' : 'worker')} />
+      )}
+      {dialog === 'site' && (
+        <AddNetlifySite
+          projectPath={props.projectPath}
+          teams={props.accounts}
+          close={() => setDialog('closed')}
+          created={(hosting) => {
+            props.change(hosting);
+            setDialog('closed');
+            invalidatePublishingAccounts(props.projectPath, 'netlify');
+            props.refresh();
+          }}
+        />
+      )}
       {dialog === 'account' && (
         <AddPublishAccount
           projectPath={props.projectPath}
@@ -42,6 +64,8 @@ export function HostingChoice(props: Props) {
       )}
       {dialog === 'worker' && (
         <AddWorker
+          setup={props.workerSetup}
+          projectPath={props.projectPath}
           account={account}
           accountName={props.accounts.find((entry) => entry.id === account)?.name ?? account}
           projects={projects}
@@ -57,6 +81,8 @@ export function HostingChoice(props: Props) {
 }
 
 function CloudflareAccount(props: Props & { readonly add: () => void }) {
+  const translate = useTranslate();
+  const invalid = useIsInvalidPublishField('cloudflareAccount');
   const selected = hostingAccount(props.value);
   const selectedName = useCloudflareAccountName(props, selected);
   const accounts =
@@ -64,23 +90,32 @@ function CloudflareAccount(props: Props & { readonly add: () => void }) {
   return (
     <div className="publish-field">
       <div className="publish-field-heading">
-        <HostingLabel label="Cloudflare account" busy={props.busy} refresh={props.refresh} />
+        <HostingLabel
+          label={translate('publish.hosting.cloudflareAccount')}
+          refreshLabel={translate('publish.hosting.refreshCloudflareAccount')}
+          busy={props.busy}
+          refresh={props.refresh}
+        />
         <button type="button" className="publish-refresh" onClick={props.add}>
-          Add account
+          {translate('publish.common.addAccount')}
         </button>
       </div>
       <Dropdown
-        ariaLabel="Cloudflare account"
+        invalid={invalid}
+        ariaLabel={translate('publish.hosting.cloudflareAccount')}
         value={selected}
-        options={accounts.map((account) => ({ value: account.id, label: account.name }))}
-        placeholder={props.busy ? 'Loading accounts…' : 'Choose account…'}
-        disabled={accounts.length === 0}
+        options={withAddOption(
+          translate('publish.common.addAccount'),
+          accounts.map((account) => ({ value: account.id, label: account.name })),
+        )}
+        placeholder={props.busy ? translate('publish.common.loadingAccounts') : translate('publish.hosting.chooseAccount')}
         searchable={accounts.length > 6}
         menuClassName="publish-dropdown"
         livePreview={false}
         onChange={(accountId) => {
-          if (accountId !== selected) {
-            // A project belongs to its account; never carry it into a different destination.
+          if (accountId === ADD_OPTION) {
+            props.add();
+          } else if (accountId !== selected) {
             props.change({ provider: 'cloudflare-workers', accountId, project: '' });
           }
         }}
@@ -90,6 +125,7 @@ function CloudflareAccount(props: Props & { readonly add: () => void }) {
 }
 
 function useCloudflareAccountName(props: Props, selected: string): string {
+  const translate = useTranslate();
   const [known, setKnown] = useState<{
     readonly projectPath: string;
     readonly account: PublishAccount;
@@ -103,55 +139,81 @@ function useCloudflareAccountName(props: Props, selected: string): string {
   if (account !== undefined) {
     return account.name;
   }
-  // A failed refresh must not replace a resolved name with an internal deployment ID.
   if (known?.projectPath === props.projectPath) {
     if (known.account.id === selected) {
       return known.account.name;
     }
   }
-  return props.busy ? 'Loading account name…' : 'Account name unavailable';
+  return props.busy ? translate('publish.hosting.accountNameLoading') : translate('publish.hosting.accountNameUnavailable');
 }
 
 function HostingProject(props: Props & { readonly add: () => void }) {
+  const translate = useTranslate();
+  const invalid = useIsInvalidPublishField('hostingProject');
   const selected = hostingKey(props.value);
   const account = hostingAccount(props.value);
   const options = props.projects
     .map((project) => ({
       value: hostingKey(project.hosting),
       label: project.name,
-      group: props.accounts.find((entry) => entry.id === hostingAccount(project.hosting))?.name ?? '',
-      description: project.hosting.provider === 'cloudflare' ? 'Pages' : project.hosting.provider === 'cloudflare-workers' ? 'Worker' : '',
+      group: props.accounts.find((entry) => entry.id === (project.account ?? hostingAccount(project.hosting)))?.name ?? '',
+      description:
+        project.hosting.provider === 'cloudflare'
+          ? translate('publish.hosting.pages')
+          : project.hosting.provider === 'cloudflare-workers'
+            ? translate('publish.hosting.worker')
+            : '',
     }))
     .sort((left, right) => left.group.localeCompare(right.group) || left.label.localeCompare(right.label));
   if (selected && !options.some((option) => option.value === selected)) {
     options.unshift({
       value: selected,
-      label: hostingName(props.value),
+      label: hostingLabel(props.value, translate),
       group: '',
-      description: account ? 'Saved' : 'Account unverified',
+      description: account || props.provider === 'netlify' ? translate('publish.hosting.saved') : translate('publish.hosting.accountUnverified'),
     });
   }
+  const addLabel =
+    props.provider === 'cloudflare' && account !== '' && !props.busy
+      ? translate('publish.hosting.addWorker')
+      : props.provider === 'netlify' && props.accounts.length > 0 && !props.busy
+        ? translate('publish.hosting.addSite')
+        : undefined;
   return (
     <div className="publish-field">
       <div className="publish-field-heading">
-        <HostingLabel label="Hosting project" busy={props.busy} refresh={props.refresh} />
+        <HostingLabel
+          label={translate('publish.hosting.project')}
+          refreshLabel={translate('publish.hosting.refreshProject')}
+          busy={props.busy}
+          refresh={props.refresh}
+        />
         {props.provider === 'cloudflare' && (
           <button type="button" className="publish-refresh" disabled={!account || props.busy} onClick={props.add}>
-            Add Worker
+            {translate('publish.hosting.addWorker')}
+          </button>
+        )}
+        {props.provider === 'netlify' && (
+          <button type="button" className="publish-refresh" disabled={props.accounts.length === 0 || props.busy} onClick={props.add}>
+            {translate('publish.hosting.addSite')}
           </button>
         )}
       </div>
       <Dropdown
-        ariaLabel="Hosting project"
+        invalid={invalid}
+        ariaLabel={translate('publish.hosting.project')}
         value={selected}
-        options={options}
-        placeholder={props.provider === 'cloudflare' && !account ? 'Choose a Cloudflare account first' : props.busy ? 'Loading projects…' : 'Choose project…'}
-        disabled={props.provider === 'cloudflare' && !account && !selected}
+        options={addLabel === undefined ? options : withAddOption(addLabel, options)}
+        placeholder={props.busy ? translate('publish.hosting.loadingProjects') : translate('publish.hosting.chooseProject')}
         menuClassName="publish-dropdown"
         livePreview={false}
         searchable={true}
-        searchPlaceholder="Find project…"
+        searchPlaceholder={translate('publish.hosting.findProject')}
         onChange={(value) => {
+          if (value === ADD_OPTION) {
+            props.add();
+            return;
+          }
           const project = props.projects.find((entry) => hostingKey(entry.hosting) === value);
           if (project) {
             props.change(project.hosting);
@@ -184,17 +246,11 @@ function useResolvedAccount(props: Props): void {
   }, [props]);
 }
 
-function HostingLabel(props: { readonly label: string; readonly busy: boolean; readonly refresh: () => void }) {
+function HostingLabel(props: { readonly label: string; readonly refreshLabel: string; readonly busy: boolean; readonly refresh: () => void }) {
   return (
     <div className="publish-label-refresh">
       <span className="publish-label">{props.label}</span>
-      <button
-        type="button"
-        className="publish-refresh publish-refresh-icon"
-        disabled={props.busy}
-        aria-label={`Refresh ${props.label.toLowerCase()}`}
-        onClick={props.refresh}
-      >
+      <button type="button" className="publish-refresh publish-refresh-icon" disabled={props.busy} aria-label={props.refreshLabel} onClick={props.refresh}>
         <RefreshIcon size={13} />
       </button>
     </div>
@@ -204,6 +260,7 @@ function HostingLabel(props: { readonly label: string; readonly busy: boolean; r
 function hostingAccount(hosting: Hosting): string {
   switch (hosting.provider) {
     case 'none':
+    case 'netlify':
       return '';
     case 'cloudflare':
     case 'cloudflare-workers':
@@ -221,6 +278,20 @@ export function hostingKey(hosting: Hosting): string {
       return hosting.project ? `${hosting.provider}/${hosting.accountId}/${hosting.project}` : '';
     case 'vercel':
       return hosting.projectId ? `vercel/${hosting.organizationId}/${hosting.projectId}` : '';
+    case 'netlify':
+      return hosting.siteId ? `netlify/${hosting.siteId}` : '';
+  }
+}
+function hostingLabel(hosting: Hosting, translate: Translator): string {
+  switch (hosting.provider) {
+    case 'vercel':
+      return translate('publish.hosting.savedVercelProject');
+    case 'netlify':
+      return translate('publish.hosting.savedNetlifySite');
+    case 'none':
+    case 'cloudflare':
+    case 'cloudflare-workers':
+      return hostingName(hosting);
   }
 }
 function hostingName(hosting: Hosting): string {
@@ -231,6 +302,8 @@ function hostingName(hosting: Hosting): string {
     case 'cloudflare-workers':
       return hosting.project;
     case 'vercel':
-      return 'Saved Vercel project';
+      return 'vercel';
+    case 'netlify':
+      return 'netlify';
   }
 }

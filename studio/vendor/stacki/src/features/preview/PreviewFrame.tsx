@@ -1,4 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import { pageLoadEnd, pageLoadStart } from './pageLoadState';
+import { registerPreviewFrame } from './previewFrames';
 import { parsePreviewMessage } from './previewMessages';
 
 interface FrameSource {
@@ -14,16 +17,24 @@ interface PreviewFrameProps {
   readonly onLoad: (event: React.SyntheticEvent<HTMLIFrameElement>) => void;
 }
 
-/** Keep at most two documents: the last ready page and its replacement.
- * Distinct windows keep the old page's messages out of the new editor session. */
 export function PreviewFrame({ url, refreshKey, title, frameRef, onLoad }: PreviewFrameProps) {
+  const translate = useTranslate();
   const target = useMemo(() => ({ key: JSON.stringify([url, refreshKey]), url }), [url, refreshKey]);
   const latest = useRef(target.key);
   latest.current = target.key;
   const [shown, setShown] = useState<FrameSource>();
-  const attach = useFrameReady(target, frameRef, setShown);
+  const { attach, element } = useFrameReady(target, frameRef, setShown);
   const loading = shown?.key !== target.key;
   const retained = loading ? shown : undefined;
+  const frameId = useId();
+  useEffect(() => {
+    if (!loading) {
+      return undefined;
+    }
+    pageLoadStart(frameId);
+    return () => pageLoadEnd(frameId);
+  }, [loading, frameId, target.key]);
+  useEffect(() => (loading ? undefined : registerPreviewFrame(frameId, element)), [loading, frameId, element]);
   const frames = retained ? [retained, target] : [target];
   return (
     <>
@@ -34,7 +45,7 @@ export function PreviewFrame({ url, refreshKey, title, frameRef, onLoad }: Previ
             key={source.key}
             ref={current ? attach : undefined}
             src={`${source.url}#avb-design`}
-            title={current ? title : `${title} (previous page)`}
+            title={current ? title : translate('preview.frame.previous', { title })}
             aria-hidden={!current}
             tabIndex={current ? undefined : -1}
             style={{
@@ -51,11 +62,6 @@ export function PreviewFrame({ url, refreshKey, title, frameRef, onLoad }: Previ
           />
         );
       })}
-      {loading && (
-        <div className="preview-page-loading" role="status">
-          Loading page…
-        </div>
-      )}
     </>
   );
 }
@@ -72,15 +78,13 @@ function useFrameReady(
         return;
       }
       if (parsePreviewMessage(event.data)?.kind === 'canvas-ready') {
-        // The preload announces this after parsing and mapping the document.
-        // Waiting for load instead also waits for images and embedded resources.
         show(target);
       }
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
   }, [target, show]);
-  return useCallback<React.RefCallback<HTMLIFrameElement>>(
+  const attach = useCallback<React.RefCallback<HTMLIFrameElement>>(
     (element): void => {
       frame.current = element ?? undefined;
       if (typeof forwardedRef === 'function') {
@@ -91,4 +95,6 @@ function useFrameReady(
     },
     [forwardedRef],
   );
+  const element = useCallback(() => frame.current, []);
+  return { attach, element };
 }

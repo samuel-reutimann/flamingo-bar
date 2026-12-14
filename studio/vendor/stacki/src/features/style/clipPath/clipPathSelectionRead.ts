@@ -1,7 +1,3 @@
-// Reading the selected element into the editor: starting a read while a
-// write may be in flight, its clip-path and styles, the classes it carries and
-// which of their styles holds clip-path, and following the default selection
-// (ClipPath.tsx).
 
 import { useEffect, useRef } from 'react';
 import type { MutableRefObject } from 'react';
@@ -39,7 +35,6 @@ import { type EditorAfterShortcutListeners, windowKeyDownActions } from './clipP
 
 export type EditorAfterWindowKeyDownActions = EditorAfterShortcutListeners & ReturnType<typeof windowKeyDownActions>;
 
-// The window key listeners that move handles.
 export function useWindowKeyListeners(editor: EditorAfterWindowKeyDownActions) {
   const { handledKeyboardEventsRef, radiusUnlockKeyPressedRef } = editor;
   const { updateKeyboardModifierRefs, spaceKeyPressedRef, selectedHandleRef } = editor;
@@ -90,8 +85,6 @@ export function useWindowKeyListeners(editor: EditorAfterWindowKeyDownActions) {
     setActiveInsetModifierMode('single');
   };
 
-  // Window key listeners, registered once: they reach the current render's
-  // handlers through this ref.
   const windowKeyHandlers = { onWindowKeyDown, onWindowKeyUp, onWindowKeyBlur };
   const windowKeyRef = useRef(windowKeyHandlers);
   windowKeyRef.current = windowKeyHandlers;
@@ -113,22 +106,16 @@ export function useWindowKeyListeners(editor: EditorAfterWindowKeyDownActions) {
 
 export type EditorAfterWindowKeyListeners = EditorAfterWindowKeyDownActions & ReturnType<typeof useWindowKeyListeners>;
 
-// What a selection read reads and records.
 export type SelectionReader = EditorAfterWindowKeyListeners;
 
-// One subscription to the Designer's selection, cancelled when the editor unmounts.
-// The reader is the latest render's editor.
 export type SelectionSession = {
   cancelled: boolean;
   readonly webflowApi: WebflowApi;
   readonly readerRef: MutableRefObject<SelectionReader>;
 };
 
-// The bookkeeping of one read: its sequence number, whether it was forced, and
-// whether it is logged.
 export type SelectionRead = { readSeq: number; force: boolean; debugRead: boolean };
 
-// The styles an element carries and the clip-path style found among them.
 export type FoundClipPathStyle = Awaited<ReturnType<typeof findClipPathStyle>>;
 export type ElementStyles = {
   styles: StyleHandle[];
@@ -137,7 +124,6 @@ export type ElementStyles = {
   styleOptions: StyleTargetOptions | undefined;
 };
 
-// Whether this read still counts: not cancelled, and not superseded by a later one.
 export function isCurrentRead(session: SelectionSession, read: SelectionRead): boolean {
   if (session.cancelled) {
     return false;
@@ -145,27 +131,24 @@ export function isCurrentRead(session: SelectionSession, read: SelectionRead): b
   return read.readSeq === session.readerRef.current.selectionReadSeqRef.current;
 }
 
-// No clip-path on the selection: forget the style and show none. Embedded in
-// the Style panel, the shape on screen stays: the panel's value was loaded.
 export function loadNoneIfChanged(reader: SelectionReader, { force }: { force: boolean }): void {
   const { styleRef } = reader;
   styleRef.current = undefined;
   showNoClipPathSource(reader);
   if (reader.onApplyRef.current !== undefined) {
-    return; // Embedded: the panel's value is loaded (ClipPath usePanelValue); a lookup that sees no CSS says nothing.
+    return;
   }
   if (shouldReloadNone(reader, { force })) {
     reader.loadShapeFromSelection(NONE_SHAPE, 'none');
   }
 }
 
-// No clip-path on the selection, which a later write can go to `style`.
 export function loadNoneForWritableStyle(reader: SelectionReader, style: StyleHandle | undefined, { force }: { force: boolean }): void {
   const { styleRef } = reader;
   styleRef.current = style || undefined;
   showNoClipPathSource(reader);
   if (reader.onApplyRef.current !== undefined) {
-    return; // Embedded: the panel's value is loaded (ClipPath usePanelValue); a lookup that sees no CSS says nothing.
+    return;
   }
   if (shouldReloadNone(reader, { force })) {
     reader.loadShapeFromSelection(NONE_SHAPE, 'none');
@@ -208,9 +191,6 @@ export async function readSelectedElement(session: SelectionSession, element: un
   }
 }
 
-// Claims the read and handles what needs no styles: a read already running, a
-// write about to land, a new element, no element at all. Undefined when the read
-// is over.
 export function startSelectionRead(session: SelectionSession, element: unknown, options: SelectionReadOptions): SelectionRead | undefined {
   const reader = session.readerRef.current;
   const force = options.force ?? false;
@@ -250,12 +230,10 @@ export function startSelectionRead(session: SelectionSession, element: unknown, 
   return read;
 }
 
-// A write (or a drag that will write) is pending; a read now would undo it.
 export function writeInFlight(reader: SelectionReader): boolean {
   return Boolean(reader.localWritePendingRef.current || reader.writeTimerRef.current !== undefined || reader.dragTargetRef.current);
 }
 
-// A different element: its classes, selection, and pending write start over.
 export function forgetPreviousElement(reader: SelectionReader, nextElementKey: string | undefined): void {
   const { selectedElementKeyRef, selectedClassNamesRef, selectionIsDefaultRef } = reader;
   const { cascadeWinnerCacheRef, localWritePendingRef } = reader;
@@ -269,7 +247,6 @@ export function forgetPreviousElement(reader: SelectionReader, nextElementKey: s
   loadNoneIfChanged(reader, { force: true });
 }
 
-// Nothing selected: no classes, and no clip-path.
 export function finishEmptySelectionRead(session: SelectionSession, read: SelectionRead): void {
   const reader = session.readerRef.current;
   if (read.debugRead) {
@@ -287,8 +264,6 @@ export function finishEmptySelectionRead(session: SelectionSession, read: Select
   }
 }
 
-// Reads the element's clip-path — from its own styles, its classes, the cascade
-// winner, or the classes picked in the tags — and loads it into the editor.
 export async function readElementClipPath(session: SelectionSession, read: SelectionRead, element: unknown): Promise<void> {
   const found = await readElementStyles(session, read, element);
   if (!found) {
@@ -315,8 +290,6 @@ export async function readElementClipPath(session: SelectionSession, read: Selec
   });
 }
 
-// The element's styles and class names, and the style its clip-path comes from:
-// its own styles first, then its classes' styles. Undefined when the read is stale.
 export async function readElementStyles(session: SelectionSession, read: SelectionRead, element: unknown): Promise<ElementStyles | undefined> {
   const reader = session.readerRef.current;
   const styleOptions = styleOptionsForBreakpoint(reader.activeBreakpointRef.current);
@@ -354,9 +327,6 @@ export async function readElementStyles(session: SelectionSession, read: Selecti
   return { ...found, selectedStyle };
 }
 
-// Drop any manually selected classes that are no longer on the element (e.g.
-// removed in the Designer) so we don't keep resolving their style globally and
-// showing a stale preview.
 export function dropRemovedSelectedClasses(session: SelectionSession, read: SelectionRead, classNames: string[]): void {
   const reader = session.readerRef.current;
   if (!reader.selectedClassNamesRef.current.some((name) => !classNames.includes(name))) {
@@ -369,7 +339,6 @@ export function dropRemovedSelectedClasses(session: SelectionSession, read: Sele
   }
 }
 
-// The element's own styles declare no clip-path: look through its classes' styles.
 export async function lookupClassClipPathStyle(
   session: SelectionSession,
   read: SelectionRead,
@@ -408,11 +377,6 @@ export async function lookupClassClipPathStyle(
   return nextSelectedStyle;
 }
 
-// While the selection is still the auto-default (user hasn't manually picked a
-// class), keep it locked to the current cascade winner — the clip-path that
-// actually renders: highest specificity, then latest stylesheet position — so it
-// follows style resets and class add/remove on the same element, not just on
-// element change.
 export async function followDefaultSelection(session: SelectionSession, read: SelectionRead, found: ElementStyles): Promise<FoundClipPathStyle | 'stale'> {
   const reader = session.readerRef.current;
   if (!reader.selectionIsDefaultRef.current) {
@@ -434,8 +398,6 @@ export async function followDefaultSelection(session: SelectionSession, read: Se
   return winner ? { style: winner.style, raw: winner.raw, breakpoint: winner.breakpoint } : found.selectedStyle;
 }
 
-// Where the read lands for the classes picked in the tags, or 'done' when it has
-// already settled on none.
 export type SelectedClassTarget =
   | { kind: 'done' }
   | {
@@ -445,15 +407,10 @@ export type SelectedClassTarget =
       writeStyleHandle: StyleHandle | undefined;
       originOverride: ClipPathStyleOrigin | undefined;
       appliedNameOverride: { name: string | undefined } | undefined;
-      // Set when an inherited class showed its cheap effective value and still needs
-      // the exact cascade winner resolved (in the background) afterward.
       inheritedWinnerRefineKey: string | undefined;
     };
 export type ClassStyleTarget = Extract<SelectedClassTarget, { kind: 'style' }>;
 
-// When classes are picked in the tags, target them for reading and writing. If
-// they have no clip-path of their own, show the effective (cascade-winner) value
-// and mark it inherited — like a larger-breakpoint inheritance.
 export async function targetSelectedClasses(session: SelectionSession, read: SelectionRead, found: ElementStyles): Promise<SelectedClassTarget> {
   const reader = session.readerRef.current;
   const selectedNames = reader.selectedClassNamesRef.current;
@@ -469,10 +426,6 @@ export async function targetSelectedClasses(session: SelectionSession, read: Sel
   if (!selectedNames.length) {
     return untargeted;
   }
-  // Resolve the exact standalone class (`.clip-path`) for a single selection, or
-  // the exact combo (`.hero.clip-path`) for several — path-verified so we never
-  // grab a combo whose leaf name merely matches, and never the element's own
-  // most-specific combo handle.
   const targetStyle = await findStyleForClassPath(selectedNames, session.webflowApi);
   if (!isCurrentRead(session, read)) {
     return { kind: 'done' };
@@ -499,15 +452,10 @@ export async function targetSelectedClasses(session: SelectionSession, read: Sel
       writeStyleHandle: targetStyle,
     });
   }
-  // Nothing renders → none on the (writable) selected class.
   loadNoneForWritableStyle(reader, targetStyle, { force: read.force });
   return { kind: 'done' };
 }
 
-// The selected class has no clip-path of its own, but the element shows an
-// effective one → inherited. Paint the orange label + the cheap effective value
-// INSTANTLY; resolve the exact cascade winner (slower) afterward and only re-read
-// if it actually differs.
 export function inheritForSelectedClasses(session: SelectionSession, read: SelectionRead, found: ElementStyles, target: ClassStyleTarget): ClassStyleTarget {
   const reader = session.readerRef.current;
   if (isCurrentRead(session, read)) {
@@ -517,7 +465,6 @@ export function inheritForSelectedClasses(session: SelectionSession, read: Selec
   const winnerKey = `${found.classNames.join('\u0000')}|` + `${found.selectedStyle?.style?.id ?? ''}|${found.selectedStyle?.raw ?? ''}`;
   const cached = reader.cascadeWinnerCacheRef.current;
   if (cached && cached.key === winnerKey) {
-    // Exact winner already known — use it directly (no flash).
     if (!cached.winner) {
       return inherited;
     }
@@ -530,12 +477,9 @@ export function inheritForSelectedClasses(session: SelectionSession, read: Selec
       },
     };
   }
-  // Show the cheap effective value now; refine after this read.
   return { ...inherited, inheritedWinnerRefineKey: winnerKey };
 }
 
-// Points the editor at the style the value comes from and fills in the source
-// label. Undefined when there is no clip-path to load (none has been shown).
 export async function applySelectedStyle(
   session: SelectionSession,
   read: SelectionRead,
@@ -560,12 +504,8 @@ export async function applySelectedStyle(
     loadNoneForWritableStyle(reader, selectedStyle.style, { force: read.force });
     return undefined;
   }
-  // In class-selection mode never fall back to the element's combo handle; an
-  // undefined target here means "create the selected class/combo on write".
   reader.styleRef.current = target.selectedNames.length ? target.writeStyleHandle : target.writeStyleHandle || selectedStyle.style;
   reader.setClipPathStyleOrigin(target.originOverride || clipPathStyleOriginFromSource(selectedStyle.breakpoint, reader.activeBreakpointRef.current));
-  // The selector + breakpoint the rendered value actually comes from, for the
-  // "Value comes from:" popover on the inherited (orange) label.
   const sourceNamePath = await getStyleNamePath(selectedStyle.style);
   if (isCurrentRead(session, read)) {
     const sourceClasses = sourceNamePath.filter((name) => found.classNames.includes(name));
@@ -576,8 +516,6 @@ export async function applySelectedStyle(
   return selectedStyle;
 }
 
-// Loads the selected style's clip-path into the editor, with its pasted-SVG
-// variants when it has them.
 export async function loadSelectedShape(
   session: SelectionSession,
   read: SelectionRead,
@@ -612,16 +550,8 @@ export async function loadSelectedShape(
     return;
   }
   if (refineKey) {
-    // Best effort: the lookups behind it swallow their own failures, and a winner
-    // it cannot resolve leaves the effective value already on screen.
     void refineInheritedWinner(session, read, found, refineKey);
   }
-  // Skip the reload when the value is unchanged from what we already have — even
-  // on a forced re-read. `loadShapeFromSelection` wipes the undo stack, and a forced
-  // re-read can fire right after applying to a NEW class (the createStyle triggers a
-  // selection event), which would otherwise destroy the just-created undo step.
-  // styleRef/origin/source are already set above, so this only avoids the needless
-  // reload.
   const unchanged = reader.lastWrittenRef.current === normalized.css && shapesClose(reader.shapeRef.current, loadedShape);
   if (!unchanged) {
     reader.loadShapeFromSelection(loadedShape, normalized.css);
@@ -631,8 +561,6 @@ export async function loadSelectedShape(
   }
 }
 
-// The scale options a loaded shape was written with: its own variables, or the
-// editor's current ones without a variable for a shape that names none.
 export function loadedShapeScaleOptionsFor(reader: SelectionReader, shape: ClipShape): ShapeScaleOptions {
   const loadedScaleVariableName = shape.kind === 'shape' ? shapeScaleVariableNameFromValue(shape.value) : undefined;
   const loadedOffsetNames = shape.kind === 'shape' ? shapeOffsetVariableNamesFromValue(shape.value) : undefined;
@@ -647,10 +575,6 @@ export function loadedShapeScaleOptionsFor(reader: SelectionReader, shape: ClipS
   };
 }
 
-// An inherited class just painted its cheap effective value. Resolve the exact
-// cascade winner in the background; cache it and, if it actually differs from what
-// we showed, re-read (which now hits the cache and loads the winner through the
-// normal shape-aware path).
 export async function refineInheritedWinner(session: SelectionSession, read: SelectionRead, found: ElementStyles, refineKey: string): Promise<void> {
   const winner = await resolveCascadeWinnerClipPathStyle(found.classNames, found.styles, found.styleOptions, session.webflowApi);
   if (!isCurrentRead(session, read)) {

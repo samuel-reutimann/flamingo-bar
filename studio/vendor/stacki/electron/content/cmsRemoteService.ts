@@ -1,9 +1,3 @@
-// What the CMS panel can do with one connected Sanity dataset, for a project at
-// `root`: the same answers whichever host asks. Desktop calls it from its IPC
-// handlers (cmsConnectionHandlers.ts) with a key it decrypted itself; Stacki
-// Studio calls it from its server with the key its Worker decrypted for the
-// request. Each read of the site's schema code is fresh, so a schema edit shows
-// without a restart.
 
 import { assert } from '../../shared/core/assert';
 import type {
@@ -33,23 +27,25 @@ import { sanityRestore, sanityRevisions } from './sanityHistory';
 import { sanityConstantLists, sanityDocumentSchema, sanityNamedTypes, sanityTypeIcons } from './sanitySchema';
 import { inStructureOrder, sanityStructureOrder } from './sanityStructure';
 import { sanityUploadBytes } from './sanityUpload';
+import { cmsNetworkProblem } from './cmsNetworkFailure';
+import { DescribedError } from '../../shared/properties/describedError';
+import { described, type Described } from '../../shared/properties/i18n/messageRef';
 
 export interface CmsRemoteService {
   readonly collections: () => Promise<RemoteCollection[]>;
-  /** One collection's items, each with the `columns` fields' values to show beside it. */
   readonly documents: (collection: string, columns?: readonly string[]) => Promise<RemoteDocumentList>;
   readonly create: (collection: string) => Promise<RemoteDocumentSummary>;
   readonly remove: (ids: readonly string[]) => Promise<number>;
   readonly move: (move: RemoteMove) => Promise<RemoteDocumentList>;
   readonly document: (id: string) => Promise<RemoteDocument>;
-  /** A collection's fields with no values, edited before a new item is created. */
   readonly template: (collection: string) => Promise<RemoteDocument>;
   readonly write: (write: RemoteWrite) => Promise<RemoteDocument>;
   readonly act: (id: string, action: RemoteDocumentAction) => Promise<RemoteDocument | undefined>;
   readonly history: (id: string) => Promise<RemoteRevision[]>;
   readonly restore: (id: string, revision: string) => Promise<RemoteDocument>;
-  readonly references: (types: readonly string[]) => Promise<RemoteReferenceOption[]>;
+  readonly references: (types: readonly string[], query?: string) => Promise<RemoteReferenceOption[]>;
   readonly upload: (kind: RemoteAssetKind, file: { readonly name: string; readonly bytes: Uint8Array }) => Promise<RemoteAsset>;
+  readonly uploadBytesMax?: number;
 }
 
 export function cmsRemoteService(root: string, target: SanityDataset): CmsRemoteService {
@@ -64,7 +60,6 @@ export function cmsRemoteService(root: string, target: SanityDataset): CmsRemote
   const documents = (collection: string, columns: readonly string[] = []) => sanityDocuments(target, collection, previewFor(collection), columns);
   const document = (id: string) => sanityDocument(target, id, schemaOf());
   return {
-    // In the order the site's own Studio lists them, each with its schema's icon.
     collections: async () => {
       const collections = await sanityCollections(target);
       const names = collections.map((collection) => collection.name);
@@ -88,7 +83,6 @@ export function cmsRemoteService(root: string, target: SanityDataset): CmsRemote
       await sanityWriteDraft(target, write);
       return document(write.id);
     },
-    // The document as it then stands, or none when discarding a never-published draft removed it.
     act: async (id, action) => {
       await sanityAct(target, id, action);
       return document(id).catch(() => undefined);
@@ -98,7 +92,6 @@ export function cmsRemoteService(root: string, target: SanityDataset): CmsRemote
       await sanityRestore(target, id, revision);
       return document(id);
     },
-    // Each choice with its picture, read by its type's own preview.
     references: (types) => {
       const named = sanityNamedTypes(root);
       return sanityReferenceOptions(target, types, (type) => sanityDocumentSchema(named, type)?.preview?.media);
@@ -107,19 +100,19 @@ export function cmsRemoteService(root: string, target: SanityDataset): CmsRemote
   };
 }
 
-/**
- * No network and a timed-out request read as what they are, not as fetch's own
- * words ("fetch failed"): Stacki works offline, and only the CMS waits for it.
- */
-export function cmsFailureMessage(error: unknown): string {
-  if (error instanceof Error) {
-    if (error.name === 'TimeoutError') {
-      return 'The CMS took too long to answer. Check your connection and try again.';
-    }
-    if (error instanceof TypeError && error.message === 'fetch failed') {
-      return 'Can’t reach the CMS. Check your internet connection and try again.';
-    }
-    return error.message || 'The CMS request failed.';
+export function cmsFailureProblem(error: unknown): Described {
+  if (error instanceof DescribedError) {
+    return error.problem;
   }
-  return String(error) || 'The CMS request failed.';
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError' || error instanceof TypeError) {
+      return cmsNetworkProblem(error, undefined);
+    }
+    return error.message.length > 0 ? { message: error.message } : described('cmsBackend.network.failed');
+  }
+  return described('cmsBackend.network.failed');
+}
+
+export function cmsFailureMessage(error: unknown): string {
+  return cmsFailureProblem(error).message;
 }

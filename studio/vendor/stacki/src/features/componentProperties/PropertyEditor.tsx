@@ -1,42 +1,51 @@
+import { useTranslate, useTranslateDescribed } from '../../lib/i18n/useTranslate';
 import { ErrorToast } from '../../ui/ErrorToast';
-import PropertyReadOnlyFields from './PropertyReadOnlyFields';
+import { NoticeToast } from '../../ui/NoticeToast';
 import { PropertyConditions, PropertyDeclarationInfo } from './PropertyDeclarationInfo';
-import { TrashIcon } from '../../ui/Icons';
+import { fallbackEdit, optionListEdit, useVariantHost, useVariantRun, variantRoleOf } from './PropertyVariants';
+import type { VariantHost } from './PropertyVariants';
+import { PropertyTooltipField, PropertyVisibilityField } from './PropertyVisibility';
+import type { VariantDefault, VariantGroup } from '../../../shared/properties/variantRules';
+import { variantDefaultOf } from '../../../shared/properties/variantRules';
+import { CloseIcon, TrashIcon } from '../../ui/Icons';
 import { PropertyOptions } from './PropertyOptions';
+import { PropertyShareNotice, shareRenameFiles } from './PropertyShareNotice';
 import type { PropertyOptionChange } from './PropertyOptions';
-import { PropertyType } from './PropertyType';
+import { PropertyType, opensOnCode, type CodeMode } from './PropertyType';
 import { PropertyDefault, propertyDefaultText } from './PropertyDefault';
-import { PropertyDefaultNote, PropertyKindSettings, PropertyTooltip } from './PropertySettings';
+import { PropertyDefaultNote, PropertyKindSettings } from './PropertySettings';
+import { PropertyEditingSettings } from './PropertyEditingSettings';
 import { literalOptions } from '../../../shared/properties/propertyOptions';
 export { literalOptions };
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import Popup from '../../ui/Popup';
 import { assert } from '../../../shared/core/assert';
 import type { ComponentProperty, PropertyChange, PropertyOptionRename } from '../../../shared/properties/propertyEditing';
 import { PROPERTY_LIMITS } from '../../../shared/properties/propertyEditing';
 import { listPropsOf, type ListProp } from '../../editor/listProps';
 import { SETTING_PROP_TYPES } from '../../editor/optionsBinding';
-import { fieldNameProblem, listFieldsOfType, listTypeText, type ItemFieldDeclaration } from '../../editor/listPropType';
-import { ItemFieldsEditor, ListDefaultField, PropertyFlagsFields } from '../props/propBindings';
+import { fieldsProblem, type ItemFieldDeclaration } from '../../editor/itemFields';
+import { listFieldsOfType, listTypeText } from '../../editor/listPropType';
+import { ItemFieldsEditor, ListDefaultField, PropertyFlagsFields, type EditPace } from '../props/propBindings';
+import { propertyProblem, usePropertyAutosave, type PropertySaveHost } from './propertyAutosave';
 import { propertyKind } from './propertyKinds';
 
 interface PropertyEditorProps {
   readonly property: ComponentProperty;
   readonly originalName: string;
   readonly frontmatter: string;
-  readonly access: 'editable' | 'readonly' | 'saving';
+  readonly access: 'editable' | 'saving';
   readonly onClose: () => void;
-  readonly onSave: (change: PropertyChange) => Promise<void>;
-  readonly onCommit: (change: PropertyChange) => Promise<boolean>;
+  readonly onSave: (change: PropertyChange, after: 'edit' | 'close') => Promise<boolean>;
+  readonly saveHost: PropertySaveHost;
+  readonly onOpenFile?: ((path: string) => void) | undefined;
+  readonly variantGroups?: readonly VariantGroup[] | undefined;
+  readonly variantDefaults?: readonly VariantDefault[] | undefined;
+  readonly properties?: readonly ComponentProperty[] | undefined;
 }
-// Types loose enough that a list setting's own type only says more.
+const NO_PROPERTIES: readonly ComponentProperty[] = [];
 const LOOSE_TYPES = new Set(['', 'unknown', 'any', 'object', 'Record<string, unknown>']);
 
-/**
- * The property with its type set to the list setting its component's loop
- * reads from it (`"filter": propFilters` makes `filters` a Filter), when its
- * type says no more than `unknown`. Saving writes it; nothing changes unsaved.
- */
 export function withListSettingType(property: ComponentProperty, listProps: ReadonlyMap<string, ListProp>): ComponentProperty {
   if (!LOOSE_TYPES.has(property.type.trim())) {
     return property;
@@ -46,228 +55,384 @@ export function withListSettingType(property: ComponentProperty, listProps: Read
 }
 
 export function PropertyEditor(props: PropertyEditorProps) {
+  const translate = useTranslate();
+  const translateDescribed = useTranslateDescribed();
   const editorRef = useRef<HTMLDivElement>(null);
   const draft = usePropertyEditorDraft(props);
+  const variants = useVariantHost(props.variantGroups, { saveHost: props.saveHost, name: draft.savedName, rebase: draft.rebase });
   return (
-    <Popup mode="popover" portal={false} className="property-editor" ref={editorRef} onClose={props.onClose} dismissible={props.access !== 'saving'}>
+    <Popup
+      mode="popover"
+      portal={false}
+      className="property-editor"
+      ref={editorRef}
+      onClose={() => {
+        draft.close();
+        if (props.originalName === '' && draft.ready()) {
+          draft.submit('close');
+        }
+        props.onClose();
+      }}
+      dismissible={props.access !== 'saving'}
+    >
       {({ close }) => (
         <>
           <header>
             <div className="property-editor-title">
-              <strong>{props.originalName ? 'Property settings' : 'New property'}</strong>
+              <strong>{draft.exists ? translate('componentProps.dialog.title') : translate('componentProps.editor.newProperty')}</strong>
               <PropertyDeclarationInfo property={props.property} />
             </div>
-            <button aria-label="Close property settings" disabled={props.access === 'saving'} onClick={close}>
-              ×
+            <button aria-label={translate('componentProps.dialog.close')} disabled={props.access === 'saving'} onClick={close}>
+              <CloseIcon size={12} />
             </button>
           </header>
-          <PropertyConditions property={props.property} />
-          {props.property.editing?.kind === 'override' && <p className="property-help">{props.property.editing.reason}</p>}
-          {props.access === 'readonly' ? (
-            <PropertyReadOnlyFields property={draft.property} />
-          ) : (
-            <PropertyEditorFields
-              property={draft.property}
-              originalName={props.originalName}
-              frontmatter={props.frontmatter}
-              access={props.access}
-              onSave={props.onSave}
-              update={draft.update}
-              error={draft.error}
-              submit={draft.submit}
-              changeOptions={draft.changeOptions}
-            />
+          {}
+          {variantRoleOf(variants?.groups, draft.exists ? draft.savedName : '').kind === 'none' && <PropertyConditions property={props.property} />}
+          <PropertyShareNotice property={props.property} onOpenFile={props.onOpenFile} />
+          {props.property.editing?.kind === 'override' && (
+            <p className="property-help">{translateDescribed({ message: props.property.editing.reason, messageRef: props.property.editing.reasonRef })}</p>
           )}
+          <PropertyEditorFields
+            form={draft}
+            creating={!draft.exists}
+            frontmatter={props.frontmatter}
+            access={props.access}
+            projectPath={undefined}
+            variants={draft.exists ? variants : undefined}
+            defaults={draft.exists ? { computed: props.variantDefaults, properties: props.properties ?? [] } : undefined}
+            actions={
+              <>
+                {}
+                <PropertyEditingSettings field={draft.exists ? draft.savedName : undefined} />
+                <PropertyActions
+                  name={draft.exists ? draft.savedName : ''}
+                  removable={props.property.editing?.kind !== 'override' && props.property.shared === undefined}
+                  onRemove={(name) => {
+                    draft.discard();
+                    void props.onSave({ kind: 'remove', name }, 'close');
+                  }}
+                />
+              </>
+            }
+          />
         </>
       )}
     </Popup>
   );
 }
 
-function usePropertyEditorDraft(props: PropertyEditorProps) {
-  const [property, setProperty] = useState(() => withListSettingType(props.property, listPropsOf(props.frontmatter)));
-  const [optionRenames, setOptionRenames] = useState<readonly PropertyOptionRename[]>([]);
-  const [error, setError] = useState('');
-  const update = <Key extends keyof ComponentProperty>(key: Key, value: ComponentProperty[Key]) => {
-    setProperty((previous) => ({ ...previous, [key]: value }));
-    if (key === 'type') {
-      // Free-form type edits have no reliable old-to-new option identity.
-      setOptionRenames([]);
-    }
-    setError('');
-  };
-  const submit = (): void => {
-    if (!/^[A-Za-z_$][\w$]*$/.test(property.name)) {
-      setError('Use a name such as title, imageUrl, or isVisible.');
-      return;
-    }
-    const change: PropertyChange =
-      optionRenames.length > 0
-        ? {
-            kind: 'save',
-            originalName: props.originalName,
-            property,
-            optionRenames,
-          }
-        : { kind: 'save', originalName: props.originalName, property };
-    void props.onSave(change);
-  };
-  const changeOptions = (change: PropertyOptionChange): void => {
-    const previous = property;
-    const next = changePropertyOptions(previous, change.type, change.kind === 'draft' ? change.rename : undefined);
-    const nextRenames = changePropertyOptionRenames(optionRenames, change);
-    setProperty(next);
-    setOptionRenames(nextRenames);
-    setError('');
-    if (change.kind === 'reorder' && props.originalName && nextRenames.length === 0) {
-      void props
-        .onCommit({
-          kind: 'options',
-          name: props.originalName,
-          type: change.type,
-        })
-        .then((saved) => {
-          if (!saved) {
-            setProperty((current) => (current.type === change.type ? { ...current, type: previous.type } : current));
-          }
-        });
-    }
-  };
-  return { property, error, update, submit, changeOptions };
+export function PropertySettingsFields(props: {
+  readonly property: ComponentProperty;
+  readonly frontmatter: string;
+  readonly projectPath: string | undefined;
+  readonly saveHost: PropertySaveHost;
+  readonly variantGroups?: readonly VariantGroup[] | undefined;
+  readonly refreshVariantGroups?: () => Promise<readonly VariantGroup[] | undefined>;
+  readonly variantDefaults?: readonly VariantDefault[] | undefined;
+  readonly properties?: readonly ComponentProperty[] | undefined;
+}) {
+  const { property, frontmatter, projectPath, saveHost } = props;
+  const draft = usePropertyEditorDraft({ property, originalName: property.name, frontmatter, onSave: async () => false, saveHost });
+  const variants = useVariantHost(props.variantGroups, { saveHost, name: draft.savedName, rebase: draft.rebase }, props.refreshVariantGroups);
+  assert(property.name !== '', 'PropertySettingsFields: the prop exists');
+  return (
+    <>
+      {variantRoleOf(variants?.groups, draft.savedName).kind === 'none' && <PropertyConditions property={property} />}
+      <PropertyEditorFields
+        form={draft}
+        creating={false}
+        frontmatter={frontmatter}
+        access="editable"
+        projectPath={projectPath}
+        variants={variants}
+        defaults={{ computed: props.variantDefaults, properties: props.properties ?? [] }}
+        actions={undefined}
+      />
+    </>
+  );
 }
 
-interface PropertyEditorFieldsProps extends PropertyControls {
-  readonly originalName: string;
+function usePropertyEditorDraft(props: Pick<PropertyEditorProps, 'property' | 'originalName' | 'frontmatter' | 'onSave' | 'saveHost'>) {
+  const translate = useTranslate();
+  const [initial] = useState(() => ({ property: withListSettingType(props.property, listPropsOf(props.frontmatter)), optionRenames: [] }));
+  const [exists, setExists] = useState(props.originalName !== '');
+  const autosave = usePropertyAutosave(initial, exists ? props.saveHost : undefined);
+  const { change, report } = autosave;
+  const property = autosave.draft.property;
+  const edit = (pace: EditPace, next: (current: ComponentProperty) => ComponentProperty): void => {
+    change(pace, (current) => ({ ...current, property: next(current.property) }));
+  };
+  const update = <Key extends keyof ComponentProperty>(key: Key, value: ComponentProperty[Key], pace: EditPace = 'typing') => {
+    change(pace, (current) => ({
+      property: { ...current.property, [key]: value },
+      optionRenames: key === 'type' ? [] : current.optionRenames,
+    }));
+  };
+  const creating = useRef<'new' | 'sending' | 'created'>(props.originalName === '' ? 'new' : 'created');
+  const ready = (): boolean => creating.current === 'new' && property.name.trim() !== '' && propertyProblem(property, translate) === undefined;
+  const submit = (after: 'edit' | 'close'): void => {
+    assert(props.originalName === '', 'submit: only a new prop is created');
+    if (creating.current !== 'new') {
+      return;
+    }
+    const problem = propertyProblem(property, translate);
+    if (problem !== undefined) {
+      report({ error: problem, notice: '' });
+      return;
+    }
+    creating.current = 'sending';
+    const sent = property;
+    void props.onSave({ kind: 'save', originalName: '', property: sent }, after).then((done) => {
+      if (!done) {
+        creating.current = 'new';
+        return;
+      }
+      creating.current = 'created';
+      if (after === 'edit') {
+        setExists(true);
+        autosave.adopt({ ...sent, editing: { kind: 'editable' } }, props.saveHost);
+      }
+    });
+  };
+  const changeOptions = (optionChange: PropertyOptionChange): void => {
+    const rename = optionChange.kind === 'draft' ? optionChange.rename : undefined;
+    change(rename === undefined ? 'at-once' : 'typing', (current) => ({
+      property: changePropertyOptions(current.property, optionChange.type, rename),
+      optionRenames: changePropertyOptionRenames(current.optionRenames, optionChange),
+    }));
+  };
+  return { ...autosave, property, exists, edit, update, ready, submit, changeOptions };
+}
+
+type PropertyForm = ReturnType<typeof usePropertyEditorDraft>;
+
+interface PropertyEditorFieldsProps {
+  readonly form: PropertyForm;
+  readonly creating: boolean;
   readonly frontmatter: string;
   readonly access: 'editable' | 'saving';
-  readonly onSave: PropertyEditorProps['onSave'];
-  readonly error: string;
-  readonly submit: () => void;
-  readonly changeOptions: (change: PropertyOptionChange) => void;
+  readonly projectPath: string | undefined;
+  readonly actions: ReactNode;
+  readonly variants: VariantHost | undefined;
+  readonly defaults: { readonly computed: readonly VariantDefault[] | undefined; readonly properties: readonly ComponentProperty[] } | undefined;
 }
-function PropertyEditorFields({ property, originalName, frontmatter, access, onSave, update, error, submit, changeOptions }: PropertyEditorFieldsProps) {
+function PropertyEditorFields({ form, creating, frontmatter, access, projectPath, actions, variants, defaults }: PropertyEditorFieldsProps) {
+  const { property, update, error, notice } = form;
+  const role = variantRoleOf(variants?.groups, creating ? '' : form.savedName);
+  const report = (message: string): void => form.report({ error: message, notice: '' });
+  const variantRun = useVariantRun(variants, report);
+  const [optionDraft, setOptionDraft] = useState<string | undefined>(undefined);
   const inherited = property.editing?.kind === 'override';
   const listFields = usePropertyListFields(property, frontmatter);
+  const code = usePropertyCodeMode(property);
   return (
     <fieldset disabled={access === 'saving'}>
-      <PropertyIdentity property={property} originalName={originalName} inherited={inherited} update={update} />
+      <PropertyIdentity form={form} creating={creating} inherited={inherited} />
       <PropertyType
         property={property}
         frontmatter={frontmatter}
-        onChange={(change) => {
-          // Picking the kind it already is changes nothing, and keeps pending option renames.
-          if (change.type !== property.type) {
-            update('type', change.type);
-          }
-          if (change.description !== property.description) {
-            update('description', change.description);
-          }
-          if (change.defaultValue !== property.defaultValue) {
-            update('defaultValue', change.defaultValue);
+        code={code.mode}
+        optionsHoldCode={code.optionsHoldCode}
+        locked={role.kind === 'controller'}
+        onChange={(change, pace) => {
+          if (change.type === property.type) {
+            form.edit(pace, (current) => ({ ...current, ...change }));
+          } else {
+            form.change(pace, (current) => ({ property: { ...current.property, ...change }, optionRenames: [] }));
           }
         }}
       />
-      <PropertyOptions type={property.type} disabled={access === 'saving'} onChange={changeOptions} />
-      <PropertyKindSettings key={`${property.type} settings`} property={property} onChange={(description) => update('description', description)} />
-      {listFields !== undefined && <PropertyItemFields property={property} frontmatter={frontmatter} fields={listFields} update={update} />}
-      {/* The same Required and Readonly the Settings panel's Property settings has (PropertySections.tsx). */}
-      <PropertyFlagsFields
-        required={property.required}
-        readonly={property.readonly}
-        onChange={(flags) => {
-          if (flags.required !== property.required) {
-            update('required', flags.required);
-          }
-          if (flags.readonly !== property.readonly) {
-            update('readonly', flags.readonly);
-          }
-        }}
-      />
-      {listFields === undefined ? (
-        <PropertyDefault key={property.type} property={property} frontmatter={frontmatter} onChange={(value) => update('defaultValue', value)} />
+      {role.kind === 'controller' ? (
+        <PropertyOptions
+          type={optionDraft ?? property.type}
+          disabled={access === 'saving' || variantRun.pending || role.group.editing.kind !== 'editable'}
+          code={code.mode}
+          onChange={() => undefined}
+          onTypeChange={() => undefined}
+          onListChange={(change, _options, next, commit) => {
+            const edit = optionListEdit(role.group.controller, literalOptions(property.type) ?? [], next, change, commit);
+            setOptionDraft(edit === undefined && commit === 'immediate' ? undefined : next.join(' | '));
+            if (edit !== undefined) {
+              void variantRun.run(edit).then(() => setOptionDraft(undefined));
+            }
+          }}
+        />
       ) : (
-        // A list's default items are edited in the field an instance edits the list in, with its `{}` toggle.
-        <ListDefaultField fields={listFields.fields} code={property.defaultValue} projectPath={undefined} onChange={(code) => update('defaultValue', code)} />
+        code.optionsHoldCode && (
+          <PropertyOptions
+            type={property.type}
+            disabled={access === 'saving'}
+            code={code.mode}
+            onChange={form.changeOptions}
+            onTypeChange={(type) => form.change('typing', (current) => ({ property: { ...current.property, type }, optionRenames: [] }))}
+          />
+        )
+      )}
+      <PropertyKindSettings key={`${property.type} settings`} property={property} onChange={(description) => update('description', description)} />
+      {listFields !== undefined && <PropertyItemFields form={form} frontmatter={frontmatter} fields={listFields} />}
+      {}
+      {role.kind !== 'controller' &&
+        (variants !== undefined && defaults !== undefined ? (
+          <PropertyVisibilityField
+            name={form.savedName}
+            property={property}
+            properties={defaults.properties}
+            groups={variants.groups}
+            pending={variantRun.pending}
+            onRequired={(required) => form.edit('at-once', (current) => ({ ...current, required }))}
+            run={variantRun.run}
+            onProblem={report}
+          />
+        ) : (
+          <PropertyFlagsFields
+            required={property.required}
+            readonly={property.readonly}
+            onChange={(flags) => form.edit('at-once', (current) => ({ ...current, ...flags }))}
+          />
+        ))}
+      {listFields === undefined ? (
+        <PropertyDefault
+          key={property.type}
+          property={property}
+          frontmatter={frontmatter}
+          conditions={
+            defaults === undefined || role.kind === 'controller'
+              ? undefined
+              : {
+                  properties: defaults.properties,
+                  computed: variantDefaultOf(defaults.computed, form.savedName),
+                  onProblem: report,
+                  onTable: (table, entries) => void variantRun.run({ kind: 'setDefaultTable', controller: table.controller, prop: table.prop, entries }),
+                }
+          }
+          onChange={(value, pace) => {
+            const fallback = role.kind === 'controller' ? fallbackEdit(role.group, value) : undefined;
+            if (fallback === undefined) {
+              update('defaultValue', value, pace);
+            } else {
+              void variantRun.run(fallback);
+            }
+          }}
+        />
+      ) : (
+        <ListDefaultField
+          fields={listFields.fields}
+          code={property.defaultValue}
+          projectPath={projectPath}
+          onChange={(code, pace) => update('defaultValue', code, pace)}
+        />
       )}
       <PropertyDefaultNote property={property} />
-      <PropertyTooltip property={property} onChange={(description) => update('description', description)} />
-      {error && <ErrorToast message={error} />}
-      <PropertyActions originalName={originalName} removable={!inherited} onSave={onSave} submit={submit} />
+      {}
+      <PropertyTooltipField
+        name={form.savedName}
+        property={property}
+        properties={defaults?.properties ?? NO_PROPERTIES}
+        groups={variants !== undefined && defaults !== undefined ? variants.groups : undefined}
+        onChange={(description) => update('description', description)}
+        run={variantRun.run}
+        onProblem={report}
+      />
+      <ErrorToast message={error || undefined} />
+      <NoticeToast message={notice || undefined} kind="info" />
+      {actions}
     </fieldset>
   );
 }
 
-function PropertyActions({
-  originalName,
-  removable,
-  onSave,
-  submit,
-}: {
-  readonly originalName: string;
-  readonly removable: boolean;
-  readonly onSave: PropertyEditorProps['onSave'];
-  readonly submit: () => void;
-}) {
+function usePropertyCodeMode(property: ComponentProperty): { readonly mode: CodeMode; readonly optionsHoldCode: boolean } {
+  const [state, setState] = useState(() => ({ open: opensOnCode(property), place: placeOf(property.type) }));
+  const optionsHoldCode = state.open ? state.place === 'options' : placeOf(property.type) === 'options';
+  return {
+    mode: { open: state.open, setOpen: (open) => setState({ open, place: placeOf(property.type) }) },
+    optionsHoldCode,
+  };
+}
+
+function placeOf(type: string): 'kind' | 'options' {
+  return literalOptions(type) === undefined ? 'kind' : 'options';
+}
+
+function PropertyActions({ name, removable, onRemove }: { readonly name: string; readonly removable: boolean; readonly onRemove: (name: string) => void }) {
+  const translate = useTranslate();
+  if (name === '' || !removable) {
+    return undefined;
+  }
   return (
     <div className="property-actions">
-      {originalName && removable && (
-        <button
-          className="danger"
-          aria-label={`Delete ${originalName}`}
-          title="Delete property"
-          onClick={() => void onSave({ kind: 'remove', name: originalName })}
-        >
-          <TrashIcon size={14} />
-        </button>
-      )}
-      <button className="primary" onClick={submit}>
-        Save property
+      <button
+        className="danger"
+        aria-label={translate('componentProps.editor.deleteNamed', { name })}
+        data-tooltip={translate('componentProps.editor.delete')}
+        onClick={() => onRemove(name)}
+      >
+        <TrashIcon size={14} />
       </button>
     </div>
   );
 }
 
-interface PropertyControls {
-  readonly property: ComponentProperty;
-  readonly update: <Key extends keyof ComponentProperty>(key: Key, value: ComponentProperty[Key]) => void;
-}
-function PropertyIdentity({
-  property,
-  originalName,
-  inherited,
-  update,
-}: PropertyControls & {
-  readonly originalName: string;
-  readonly inherited: boolean;
-}) {
+function PropertyIdentity({ form, creating, inherited }: { readonly form: PropertyForm; readonly creating: boolean; readonly inherited: boolean }) {
+  const translate = useTranslate();
   return (
     <>
       <label>
-        Name
+        {translate('componentProps.editor.name')}
         <input
-          value={property.name}
+          value={form.nameText}
+          aria-invalid={form.nameError !== '' ? true : undefined}
           maxLength={PROPERTY_LIMITS.nameCharsMax}
           autoFocus={!inherited}
           disabled={inherited}
-          onChange={(event) => update('name', event.target.value)}
+          onChange={(event) => form.setName(event.target.value)}
+          onBlur={() => commit(form, { creating })}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              commit(form, { creating });
+            }
+          }}
         />
       </label>
-      {originalName && originalName !== property.name && (
-        <p className="property-help">Renaming updates this component’s prop references and its instances across the website.</p>
-      )}
+      <ErrorToast message={form.nameError || undefined} />
+      {!creating && form.nameError === '' && form.savedName !== form.nameText && <RenameHelp property={form.property} />}
     </>
   );
 }
-/** A List's item fields as the editor shows them, and the type they were last read from or written as. */
+function commit(form: PropertyForm, { creating }: { readonly creating: boolean }): void {
+  if (!creating) {
+    form.commitName();
+    return;
+  }
+  if (form.property.name.trim() === '') {
+    return;
+  }
+  form.submit('edit');
+}
+
+function RenameHelp({ property }: { readonly property: ComponentProperty }) {
+  const translate = useTranslate();
+  const share = property.shared;
+  if (share === undefined) {
+    return <p className="property-help">{translate('componentProps.editor.renameHelp')}</p>;
+  }
+  return (
+    <div className="property-help" role="status">
+      {translate('componentProps.editor.renameShared', { typeName: share.typeName })}
+      <ul className="property-rename-files">
+        {shareRenameFiles(share).map((file) => (
+          <li key={file}>{file}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 interface ListFieldsDraft {
   readonly type: string;
   readonly fields: readonly ItemFieldDeclaration[];
 }
 
-// A List's item fields, read from its type (listFieldsOfType). While a name is
-// being typed the fields can be invalid, and the type is only written once they
-// are; the draft keeps what is on screen meanwhile. A type changed elsewhere —
-// the Code type, the Kind — is read again.
 function usePropertyListFields(
   property: ComponentProperty,
   frontmatter: string,
@@ -283,28 +448,26 @@ function usePropertyListFields(
   return fields === undefined ? undefined : { type: property.type, fields, set: setDraft };
 }
 
-// The fields each item of a List has, edited with the Settings panel's own
-// editor; the type is written as that form writes it (listTypeText).
 function PropertyItemFields({
-  property,
+  form,
   frontmatter,
   fields,
-  update,
-}: PropertyControls & { readonly frontmatter: string; readonly fields: NonNullable<ReturnType<typeof usePropertyListFields>> }) {
+}: {
+  readonly form: PropertyForm;
+  readonly frontmatter: string;
+  readonly fields: NonNullable<ReturnType<typeof usePropertyListFields>>;
+}) {
+  const { property } = form;
   return (
     <ItemFieldsEditor
       fields={fields.fields}
       itemsText={property.defaultValue.trim() === '' ? '[]' : property.defaultValue}
-      onChange={(shape) => {
-        const valid = shape.fields.every((field) => fieldNameProblem(field.name) === undefined);
+      onChange={(shape, pace) => {
+        const valid = fieldsProblem(shape.fields) === undefined;
         const type = valid ? listTypeText(frontmatter, shape.fields) : property.type;
         fields.set({ type, fields: shape.fields });
-        if (type !== property.type) {
-          update('type', type);
-        }
-        if (shape.itemsText !== property.defaultValue) {
-          update('defaultValue', shape.itemsText);
-        }
+        form.hold(valid ? 'free' : 'held');
+        form.edit(pace, (current) => ({ ...current, type, defaultValue: shape.itemsText }));
       }}
     />
   );

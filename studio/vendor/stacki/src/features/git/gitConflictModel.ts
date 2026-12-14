@@ -1,6 +1,8 @@
 import type { WireMergeClash, WireConflictPart, WireMergeOutcome } from '../../../shared/ipc/ipcResults';
 import type { MergeResolution } from '../../../shared/ipc/mergeResolution';
 import { assert } from '../../../shared/core/assert';
+import { ENGLISH_TRANSLATE } from '../../../shared/properties/i18n/englishTranslator';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
 import { BOUNDARY_LIMITS } from '../../../shared/core/boundary';
 
 export type Conflict = Extract<WireMergeOutcome, { readonly conflicted: true }>;
@@ -48,8 +50,6 @@ export function choicesForSend(conflict: Conflict, picks: ConflictPicks): Confli
 export function conflictHunks(parts: readonly WireConflictPart[]): readonly ConflictHunk[] {
   assert(parts.length <= BOUNDARY_LIMITS.itemsMax, 'Merge conflict: part limit exceeded');
   const hunks: ConflictHunk[] = [];
-  // One pass pairs each hunk with its adjacent context. Scanning the full parts
-  // list once per hunk made rendering quadratic for files with many conflicts.
   for (let index = 0; index < parts.length; index++) {
     const part = parts[index];
     assert(part !== undefined, 'Merge conflict: part index must exist');
@@ -67,12 +67,12 @@ export function conflictHunks(parts: readonly WireConflictPart[]): readonly Conf
   }
   return hunks;
 }
-export function conflictLabel(conflict: Conflict, clash: Clash): string {
+export function conflictLabel(conflict: Conflict, clash: Clash, translate: Translator = ENGLISH_TRANSLATE): string {
   if (clash.merged !== undefined) {
-    return 'Both branches changed this line, in different places';
+    return translate('git.conflict.label.bothDifferent');
   }
   if (clash.changedBy === 'both') {
-    return 'Both branches changed this';
+    return translate('git.conflict.label.both');
   }
-  return `Only ${clash.changedBy === 'theirs' ? conflict.branch : conflict.from} changed this`;
+  return translate('git.conflict.label.only', { branch: clash.changedBy === 'theirs' ? conflict.branch : (conflict.from ?? '') });
 }

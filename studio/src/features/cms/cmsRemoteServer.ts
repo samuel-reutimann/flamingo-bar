@@ -16,11 +16,13 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { cmsFailureMessage, cmsRemoteService, type CmsRemoteService } from '../../../vendor/stacki/electron/content/cmsRemoteService';
+import { cmsFailureProblem, cmsRemoteService, type CmsRemoteService } from '../../../vendor/stacki/electron/content/cmsRemoteService';
 import { fetchLinkPreview } from '../../../vendor/stacki/electron/content/linkPreview';
+import { wireRemoteDocument } from '../../../vendor/stacki/shared/properties/cmsRemoteTypeWire';
 import { parseVideoLinkURL } from '../../../vendor/stacki/shared/properties/linkPreview';
 import { SANITY_UPLOAD_BYTES_MAX } from '../../../vendor/stacki/electron/content/sanityUpload';
-import { parseCmsConnectionDraft, parseConnectionId } from '../../../vendor/stacki/shared/properties/cmsConnections';
+import { CmsInputError, parseCmsConnectionDraft, parseConnectionId } from '../../../vendor/stacki/shared/properties/cmsConnections';
+import { described } from '../../../vendor/stacki/shared/properties/i18n/messageRef';
 import {
   parseRemoteAssetKind,
   parseRemoteCollectionName,
@@ -57,12 +59,13 @@ const OPERATIONS: Readonly<Record<string, Operation>> = {
   create: (service, input) => service.create(parseRemoteCollectionName(input['collection'])),
   delete: (service, input) => service.remove(parseRemoteIds(input['ids'])),
   move: (service, input) => service.move(parseRemoteMove(input['move'])),
-  document: (service, input) => service.document(parseRemoteDocumentId(input['id'])),
-  template: (service, input) => service.template(parseRemoteCollectionName(input['collection'])),
-  write: (service, input) => service.write(parseRemoteWrite(input['write'])),
-  act: (service, input) => service.act(parseRemoteDocumentId(input['id']), parseRemoteDocumentAction(input['action'])),
+  document: (service, input) => service.document(parseRemoteDocumentId(input['id'])).then(wireRemoteDocument),
+  template: (service, input) => service.template(parseRemoteCollectionName(input['collection'])).then(wireRemoteDocument),
+  write: (service, input) => service.write(parseRemoteWrite(input['write'])).then(wireRemoteDocument),
+  act: (service, input) =>
+    service.act(parseRemoteDocumentId(input['id']), parseRemoteDocumentAction(input['action'])).then((document) => document && wireRemoteDocument(document)),
   history: (service, input) => service.history(parseRemoteDocumentId(input['id'])),
-  restore: (service, input) => service.restore(parseRemoteDocumentId(input['id']), parseRemoteRevisionId(input['revision'])),
+  restore: (service, input) => service.restore(parseRemoteDocumentId(input['id']), parseRemoteRevisionId(input['revision'])).then(wireRemoteDocument),
   references: (service, input) => service.references(parseRemoteTypes(input['types'])),
 };
 
@@ -88,7 +91,7 @@ export function cmsRemoteRoutes(root: string) {
       const value = operation === 'upload' ? await upload(service, request) : await run(service, operation, await readBody());
       send(response, { ok: true, value });
     } catch (error) {
-      send(response, { ok: false, message: cmsFailureMessage(error).slice(0, 900) });
+      send(response, failure(error));
     }
     return true;
   };
@@ -102,8 +105,14 @@ async function linkPreviewRoute(text: string) {
     const url = parseVideoLinkURL(record(JSON.parse(text))['url']);
     return { ok: true, value: await fetchLinkPreview(url) };
   } catch (error) {
-    return { ok: false, message: cmsFailureMessage(error).slice(0, 900) };
+    return failure(error);
   }
+}
+
+// A failure as the panel says it: the English sentence and, where there is one, its reference, so the panel can translate it.
+function failure(error: unknown) {
+  const problem = cmsFailureProblem(error);
+  return { ok: false, message: problem.message.slice(0, 900), ...(problem.messageRef === undefined ? {} : { messageRef: problem.messageRef }) };
 }
 
 async function run(service: CmsRemoteService, operation: string, text: string) {
@@ -166,8 +175,12 @@ class LocalConnections {
       this.write(next);
       return { ok: true, list: publicList(next) };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return { ok: false, message: message.slice(0, 900) || 'Could not save the connection.' };
+      if (error instanceof CmsInputError) {
+        return { ok: false, message: error.message, messageRef: error.messageRef };
+      }
+      // Anything thrown that is not an Error is never printed: its text could carry a stack to the client.
+      const message = error instanceof Error ? error.message : '';
+      return message === '' ? { ok: false, ...described('cmsConnections.studio.saveFailed') } : { ok: false, message: message.slice(0, 900) };
     }
   }
 

@@ -1,12 +1,11 @@
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import { pickerTree } from './pickerImports';
 import { ErrorToast } from '../../ui/ErrorToast';
 import { dataPickerPosition } from './dataPickerPosition';
 import Popup from '../../ui/Popup';
-// The fields and editors a bound prop is edited with: the source button, an
-// expression or condition, the bind handle and the data picker, and the code
-// editors a value opens — its own code and its variable's source — each
-// closing on a press outside (propBindings.tsx).
 
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { PropValuePolicyContext } from './propValuePolicy';
 import { useCodeAccess } from '../../ui/CodeAccess';
 import type { RefObject } from 'react';
 import type { TemplateHole } from '../../editor/bindings';
@@ -15,17 +14,20 @@ import type { PickerNode } from './DataPicker';
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
 import { definedFields } from '../../../shared/core/boundary';
-import { dataTree, findDeclaration, findImportOf, scopeChips, scopeCompletions } from '../../editor/dataSuggest';
-import { resolvePick } from '../../editor/bindings';
+import { findDeclaration, findImportOf, scopeChips, scopeCompletions } from '../../editor/dataSuggest';
+import { resolvePick, type PickNeed } from '../../editor/bindings';
 import { checkStatement } from './jsCheck';
+import { sourceFileLabel, type SourceFileLabel } from './sourceFileLabel';
+import { statementRename, type StatementRename } from '../../../shared/engine/variableRename';
 import { FIELD_UNFOCUSED, fieldFocusOf, fieldOfHandle, type FieldFocus } from './fieldFocus';
 import DataPicker from './DataPicker';
+import { BindOverrideWaiting, pickerPaths, useBindOverride } from './bindOverride';
 import NewPropForm from './NewPropForm';
-// The "New … property" row is drawn here, so its styles load with it.
 import './loopSettings.css';
 import { boundPath, fittingTree, newPropTitle, type NewPropHost, type NewPropSeed } from './newPropModel';
+import { CLASS_LIST_REFUSAL_KEYS, CLASS_LIST_SEED, type ClassListOffer } from './classListProp';
 import ExprInput from '../../ui/ExprInput';
-import { CodeIcon, CloseIcon, PencilIcon, PlusIcon } from '../../ui/Icons';
+import { BranchIcon, CodeIcon, CloseIcon, ElementComponentIcon, FileIcon, PencilIcon, PlusIcon } from '../../ui/Icons';
 import {
   type FieldPosition,
   type SourceContext,
@@ -47,7 +49,7 @@ export function referencedName(expr: unknown) {
   return match?.[1] ?? '';
 }
 
-export function symbolTarget(name: string, dataContext: SourceContext | undefined) {
+export function symbolTarget(name: string, dataContext: SourceContext | undefined): 'local' | 'file' | undefined {
   if (!name || !dataContext) {
     return undefined;
   }
@@ -60,7 +62,11 @@ export function symbolTarget(name: string, dataContext: SourceContext | undefine
   return undefined;
 }
 
+const SOURCE_EDITOR_WIDTH_PX_MIN = 260;
+const SOURCE_EDITOR_HEIGHT_PX_MAX = 240;
+
 export function SourceEditButton({ name, dataContext, anchorRef, className = 'attr-asset-toggle' }: SourceEditButtonProps) {
+  const translate = useTranslate();
   const [position, setPosition] = useState<FieldPosition | undefined>(undefined);
   const target = symbolTarget(name, dataContext);
   const allowCode = useCodeAccess();
@@ -74,19 +80,17 @@ export function SourceEditButton({ name, dataContext, anchorRef, className = 'at
       return;
     }
     const rect = anchorRef?.current?.getBoundingClientRect();
-    const width = Math.max(rect?.width ?? 240, 260);
-    setPosition({
-      top: Math.min((rect?.bottom ?? 200) + 6, Math.max(60, window.innerHeight - 240)),
-      left: Math.min(rect?.left ?? 0, window.innerWidth - width - 12),
-      width,
-    });
+    setPosition(
+      dataPickerPosition(rect ?? { left: 0, bottom: 200, width: 0 }, { heightPxMax: SOURCE_EDITOR_HEIGHT_PX_MAX, widthPxMin: SOURCE_EDITOR_WIDTH_PX_MIN }),
+    );
   };
 
   return (
     <>
       <button
         className={`${className} ${position ? 'on' : ''}`}
-        title={target === 'file' ? `Open where ${name} is defined` : `Edit ${name}`}
+        data-tooltip={target === 'file' ? translate('props.binding.openDefinition', { name }) : translate('props.binding.edit', { name })}
+        aria-label={target === 'file' ? translate('props.binding.openDefinition', { name }) : translate('props.binding.edit', { name })}
         onClick={() => (position ? setPosition(undefined) : open())}
       >
         <PencilIcon size={12} />
@@ -97,6 +101,8 @@ export function SourceEditButton({ name, dataContext, anchorRef, className = 'at
           name={name}
           code={dataContext?.frontmatter || ''}
           onChangeCode={dataContext?.onSetFrontmatter}
+          onRename={dataContext?.onRenameVariable}
+          filePath={dataContext?.filePath}
           onClose={() => setPosition(undefined)}
         />
       )}
@@ -113,10 +119,6 @@ export function ExprValueField({ value, placeholder, dataContext, onChange }: Ex
       <ExprInput
         value={value}
         syncValue={value}
-        // Empty when nothing is known, like every other field. The old
-        // generic "expression" described the input format, not the fallback,
-        // and in a column of placeholders that all name real values it read as
-        // if the value itself were the word.
         placeholder={placeholder || ''}
         onChange={(draft) => onChange({ type: 'expr', value: draft })}
         onCommit={(committed) => committed !== value && onChange({ type: 'expr', value: committed }, true)}
@@ -127,7 +129,8 @@ export function ExprValueField({ value, placeholder, dataContext, onChange }: Ex
 }
 
 export function ConditionField({ test, scope, chipsOf, bindContext, onSetText }: ConditionFieldProps) {
-  const [pick, setPick] = useState<ChipPick | undefined>(undefined); // {chip, pos}
+  const translate = useTranslate();
+  const [pick, setPick] = useState<ChipPick | undefined>(undefined);
   const apiRef = useRef<ExprInputAPI | undefined>(undefined);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -149,18 +152,14 @@ export function ConditionField({ test, scope, chipsOf, bindContext, onSetText }:
         <ExprInput
           value={test}
           syncValue={test}
-          placeholder="e.g. logo.src"
+          placeholder={translate('props.binding.exampleCondition')}
           completions={scope}
           apiRef={apiRef}
-          // The values a condition names, drawn as the same purple chips the rest
-          // of the panel shows data in — and pressing one opens the list to swap
-          // it, rather than retyping a name inside a boolean.
           chipsOf={chipsOf}
           onChipClick={(chip) => open(chip, FIELD_UNFOCUSED)}
           onCommit={(committed) => committed.trim() && committed !== test && onSetText(committed.trim())}
         />
-        {/* And the way a new one gets in: the same purple dot every bindable field
-            has — at the caret while the test is being typed, as the whole test otherwise. */}
+        {}
         <BindHandle active={!!pick} onOpen={(_host, focus) => (pick ? setPick(undefined) : open(undefined, focus))} />
       </div>
       {pick ? (
@@ -240,7 +239,6 @@ export function ExpressionBindingField({ value, placeholder, bindContext, onChan
             } else if (pick.focus.kind === 'focused') {
               apiRef.current?.insert(path);
             } else {
-              // The dot pressed outside the field connects the whole of it.
               onChange(path);
             }
           }}
@@ -252,25 +250,22 @@ export function ExpressionBindingField({ value, placeholder, bindContext, onChan
 }
 
 export function BindHandle({ active, onOpen }: BindHandleProps) {
-  // Read on pointerdown, before the press moves focus anywhere: whether the
-  // caret was in this field decides whether a pick replaces the field or lands
-  // at the caret (fieldFocus.ts). A click with no pointerdown before it — the
-  // keyboard — finds the field as it is then.
+  const translate = useTranslate();
   const focusRef = useRef<FieldFocus | undefined>(undefined);
-  if (!useCodeAccess()) {
+  const code = useCodeAccess();
+  const preview = useContext(PropValuePolicyContext) === 'preview';
+  if (!code || preview) {
     return undefined;
   }
   return (
     <button
       type="button"
       className={`bind-handle${active ? ' on' : ''}`}
-      title="Insert data — a component prop, a CMS field"
-      aria-label="Insert data"
+      data-tooltip={translate('props.binding.insertDataTitle')}
+      aria-label={translate('props.binding.insertData')}
       onPointerDown={(event) => {
         focusRef.current = fieldFocusOf(fieldOfHandle(event.currentTarget), event.currentTarget.ownerDocument.activeElement ?? undefined);
       }}
-      // The field keeps focus and its caret while the dot is pressed, as a chip's
-      // own press does; the picker takes focus once it opens.
       onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
         const focus = focusRef.current ?? fieldFocusOf(fieldOfHandle(event.currentTarget), event.currentTarget.ownerDocument.activeElement ?? undefined);
@@ -284,29 +279,66 @@ export function BindHandle({ active, onOpen }: BindHandleProps) {
   );
 }
 
-export function FieldDataPicker({ pos: position, bindContext, current, tree, seed, onPick, onBindNew, onWrite, onClose }: FieldDataPickerProps) {
-  // In a component, the field's own props come first and a new one can be
-  // made for it; on a page there is no component to give a prop to, and the
-  // picker is as it always was.
+export function FieldDataPicker({
+  pos: position,
+  bindContext,
+  current,
+  tree,
+  seed,
+  onPick,
+  onBindNew,
+  onWrite,
+  onConditional,
+  rows,
+  classList,
+  accepts,
+  onClose,
+}: FieldDataPickerProps) {
   const host = bindContext?.newProp;
   const offer = host !== undefined && seed !== undefined ? { host, seed } : undefined;
-  // An imported image picked for a field that takes a URL is read by its `.src`.
-  const pick = (path: string, query: PickerNode['query'] | undefined) => {
+  const pick = (path: string, need: PickNeed | undefined) => {
     const image = offer?.host.imageProps?.get(path);
     const bound = image === undefined ? path : boundPath(path, image, offer?.seed.reference);
-    onPick(resolvePick(bound, query ?? undefined, bindContext ?? undefined));
+    onPick(resolvePick(bound, need, bindContext ?? undefined));
   };
   const [creating, setCreating] = useState(false);
-  const fullTree: readonly PickerNode[] = tree || dataTree(bindContext || {});
+  const classOffer = host !== undefined && classList !== undefined ? { host, classList } : undefined;
+  const [creatingClassList, setCreatingClassList] = useState(false);
+  const fullTree: readonly PickerNode[] = tree || pickerTree(bindContext || {});
+  const override = useBindOverride({
+    ask: () => ({ purpose: 'field', current: current ?? undefined, paths: pickerPaths(fullTree) }),
+    onPicked: (path) => pick(path, undefined),
+    onCancel: onClose,
+  });
+  if (override.kind === 'waiting') {
+    return (
+      <Popup
+        mode="popover"
+        portal={false}
+        onClose={onClose}
+        className="dd-popup bind-menu"
+        style={{ left: position.left, top: position.top, width: position.width }}
+      >
+        <BindOverrideWaiting owner={override.owner} onStacki={override.useStacki} />
+      </Popup>
+    );
+  }
   return (
     <Popup
       mode="popover"
       portal={false}
       onClose={onClose}
-      className="dd-popup bind-menu"
+      className={(offer !== undefined && creating) || (classOffer !== undefined && creatingClassList) ? 'dd-popup bind-menu is-form' : 'dd-popup bind-menu'}
       style={{ left: position.left, top: position.top, width: position.width }}
     >
-      {offer !== undefined && creating ? (
+      {classOffer !== undefined && creatingClassList ? (
+        <NewPropForm
+          host={classOffer.host}
+          seed={CLASS_LIST_SEED}
+          onCancel={() => setCreatingClassList(false)}
+          onCreated={(path) => classOffer.classList.onCreated(path)}
+        />
+      ) : offer !== undefined && creating ? (
         <NewPropForm
           host={offer.host}
           seed={offer.seed}
@@ -324,40 +356,72 @@ export function FieldDataPicker({ pos: position, bindContext, current, tree, see
           origin={bindContext?.origin}
           {...definedFields({ onWrite })}
           footer={!!onWrite}
-          lead={offer === undefined ? undefined : <NewPropRow host={offer.host} seed={offer.seed} onOpen={() => setCreating(true)} />}
+          lead={
+            offer === undefined && onConditional === undefined && classOffer === undefined ? undefined : (
+              <>
+                {offer !== undefined && <NewPropRow host={offer.host} seed={offer.seed} onOpen={() => setCreating(true)} />}
+                {classOffer !== undefined && <ClassListRow offer={classOffer.classList} onOpen={() => setCreatingClassList(true)} />}
+                {onConditional !== undefined && <ConditionalRow onOpen={onConditional} />}
+              </>
+            )
+          }
+          rows={rows ?? 'data'}
+          propSettings={host?.propSettings}
+          accepts={accepts}
         />
       )}
     </Popup>
   );
 }
 
-// "New Text property": the top row of a component's picker. An attributes
-// list can take one rest binding, so a component that has one says so here
-// and connects to it below instead.
 function NewPropRow({ host, seed, onOpen }: { readonly host: NewPropHost; readonly seed: NewPropSeed; readonly onOpen: () => void }) {
+  const translate = useTranslate();
   const blocked = seed.fit === 'attributes' && host.restLocal !== undefined;
   return (
     <>
       <button type="button" className="dp-new-prop" disabled={blocked} onMouseDown={(event) => event.preventDefault()} onClick={onOpen}>
         <PlusIcon size={11} />
-        New {newPropTitle(seed.fit)} property
+        {translate('props.binding.newProperty', { kind: newPropTitle(seed.fit, translate) })}
       </button>
-      {blocked && <div className="dp-new-prop-reason">A component passes its other attributes on once, as {host.restLocal}.</div>}
+      {blocked && <div className="dp-new-prop-reason">{translate('props.attributesBinding.passesOnce', { local: host.restLocal ?? '' })}</div>}
     </>
+  );
+}
+
+function ClassListRow({ offer, onOpen }: { readonly offer: ClassListOffer; readonly onOpen: () => void }) {
+  const translate = useTranslate();
+  const refusal = offer.refusal;
+  return (
+    <>
+      <button type="button" className="dp-new-prop" disabled={refusal !== undefined} onMouseDown={(event) => event.preventDefault()} onClick={onOpen}>
+        <PlusIcon size={11} />
+        {translate('props.binding.newProperty', { kind: translate('props.newProp.title.classList') })}
+      </button>
+      {refusal !== undefined && <div className="dp-new-prop-reason">{translate(CLASS_LIST_REFUSAL_KEYS[refusal])}</div>}
+    </>
+  );
+}
+
+function ConditionalRow({ onOpen }: { readonly onOpen: () => void }) {
+  const translate = useTranslate();
+  return (
+    <button type="button" className="dp-new-prop" onMouseDown={(event) => event.preventDefault()} onClick={onOpen}>
+      <BranchIcon size={11} />
+      {translate('props.binding.createConditional')}
+    </button>
   );
 }
 
 export function useValueCodeEditor(onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   const apiRef = useRef<ExprInputAPI | undefined>(undefined);
-  const [pick, setPick] = useState<ChipPick | undefined>(undefined); // {chip, pos}
+  const [pick, setPick] = useState<ChipPick | undefined>(undefined);
   useValueCodeEditorDismiss(ref, onClose);
   const open = (chip: TemplateHole | undefined) => {
     const rect = ref.current?.getBoundingClientRect();
     if (!rect) {
       return;
     }
-    // Opened from a chip in the code, which the pick repoints: there is no dot here.
     setPick({
       chip: chip || undefined,
       pos: dataPickerPosition(rect),
@@ -408,8 +472,6 @@ function EditableValueCodeEditor({ pos: position, name, value, scope, chipsOf, b
       <ExprInput
         multiline
         autoFocus
-        // Code opened to be read keeps its shape: the indentation says what is
-        // nested in what, and wrapping every long line throws that away.
         wrap={false}
         className="var-src-code"
         value={value}
@@ -449,24 +511,18 @@ function EditableVarSourceEditor(props: VarSourceEditorProps) {
   return <VarSourceEditorView state={state} />;
 }
 export function useVarSourceEditor(props: VarSourceEditorProps) {
-  const { code, name, onChangeCode } = props;
+  const { code, name, onChangeCode, onRename } = props;
   const ref = useRef<HTMLDivElement>(null);
   assert(code.length <= LIMITS.ipcFieldCharsMax, 'Source editor: source limit exceeded');
   const codeRef = useRef(code);
   codeRef.current = code;
   const [draft, setDraft] = useState(() => findDeclaration(code, name)?.statement ?? '');
-  // What is wrong with the draft, once there has been a reason to say. Empty
-  // until the first commit: a statement is unfinished for most of the time it
-  // takes to type one, and going red at every keystroke would be nagging about
-  // a mistake that hasn't been made yet.
   const [error, setError] = useState('');
+  const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const rangeRef = useRef<{ readonly start: number; readonly end: number } | undefined>(undefined);
 
   const apply = (text: string) => {
     const source = codeRef.current;
-    // Re-locate on every write: the surrounding code can shift under us (an
-    // undo, an edit elsewhere). Renaming the variable inside this editor is
-    // the one case the lookup can't follow — fall back to where we last wrote.
     const found = findDeclaration(source, name);
     const range = found ? { start: found.start, end: found.end } : rangeRef.current;
     if (!range) {
@@ -478,11 +534,6 @@ export function useVarSourceEditor(props: VarSourceEditorProps) {
     onChangeCode?.(source.slice(0, range.start) + text + source.slice(range.end));
   };
 
-  // Nothing is written while typing. This is code being spliced into a file the
-  // site is compiled from, so every keystroke used to be compiled — and the
-  // half-finished shape of a statement is a build error, which replaced the
-  // preview with a stack trace you then had to wait out. It goes in when you
-  // leave the field, and only if it parses.
   const commit = (text: string) => {
     if (text === draft && error) {
       return false;
@@ -493,25 +544,30 @@ export function useVarSourceEditor(props: VarSourceEditorProps) {
       return false;
     }
     setError('');
-    if (text !== (findDeclaration(codeRef.current, name)?.statement ?? '')) {
+    const current = findDeclaration(codeRef.current, name)?.statement;
+    const change: StatementRename = onRename === undefined || current === undefined ? { kind: 'same' } : statementRename(name, current, text);
+    if (change.kind === 'mixed') {
+      setRefusal('Rename the variable on its own, then change the rest of the line.');
+      return false;
+    }
+    if (change.kind === 'rename') {
+      const refused = onRename?.({ from: name, to: change.to });
+      setRefusal(refused);
+      return refused === undefined;
+    }
+    setRefusal(undefined);
+    if (text !== (current ?? '')) {
       apply(text);
     }
     return true;
   };
 
-  // Capture phase: what's inside is CodeMirror and what's around it is the
-  // panel's own pointer/key handling, either of which can stop an event before
-  // a bubbling listener on the document would see it.
-  // Read by the document listener above, which is registered once per render
-  // and must not close over a stale draft.
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
-  // Outside edits (undo) reach the editor as a changed statement; our own
-  // writes come back identical, so typing isn't fought.
   const external = findDeclaration(code, name)?.statement;
 
-  return { ...props, ref, draft, setDraft, error, setError, commit, draftRef, external };
+  return { ...props, ref, draft, setDraft, error, setError, refusal, setRefusal, commit, draftRef, external };
 }
 export type SourceEditorState = ReturnType<typeof useVarSourceEditor>;
 export function useVarSourceEditorDismiss({ ref, commit, draftRef, onClose }: SourceEditorState) {
@@ -520,10 +576,6 @@ export function useVarSourceEditorDismiss({ ref, commit, draftRef, onClose }: So
       if (!ref.current || (event.target instanceof window.Node && ref.current.contains(event.target))) {
         return;
       }
-      // A press outside commits, the way leaving any field does — and if that
-      // fails, the popup stays up holding the message. Closing on the press
-      // that produced the error would be showing it to nobody. Escape and the
-      // × still close, so this is a reason to stay, not a trap.
       if (commit(draftRef.current)) {
         onClose();
       }
@@ -542,14 +594,12 @@ export function useVarSourceEditorDismiss({ ref, commit, draftRef, onClose }: So
   });
 }
 export function VarSourceEditorView({ state }: { readonly state: SourceEditorState }) {
-  const { ref, pos: position, onClose, name, draft, external, error, setDraft, setError, commit } = state;
+  const { ref, pos: position, onClose, name, filePath, draft, external, error, refusal, setDraft, setError, setRefusal, commit } = state;
   return (
     <div
       ref={ref}
       className="attr-editor var-src"
       style={{ top: position.top, left: position.left, width: position.width }}
-      // Escape typed inside the code editor closes the popup, independently of
-      // the document listener above.
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.stopPropagation();
@@ -557,18 +607,17 @@ export function VarSourceEditorView({ state }: { readonly state: SourceEditorSta
         }
       }}
     >
-      <SourceEditorHeader name={name} onClose={onClose} />
+      <SourceEditorHeader name={name} file={sourceFileLabel(filePath)} onClose={onClose} />
       <ExprInput
         multiline
         autoFocus
         className="var-src-code"
         value={draft}
         syncValue={external ?? draft}
-        invalid={!!error}
+        invalid={!!error || refusal !== undefined}
         onChange={(text) => {
           setDraft(text);
-          // Only once it has already gone red: then it is a correction being
-          // watched for, not a running commentary on an unfinished line.
+          setRefusal(undefined);
           if (error) {
             setError(checkStatement(text).ok ? '' : error);
           }
@@ -576,6 +625,7 @@ export function VarSourceEditorView({ state }: { readonly state: SourceEditorSta
         onCommit={commit}
       />
       {error ? <ErrorToast message={error} /> : undefined}
+      <ErrorToast message={refusal} />
     </div>
   );
 }
@@ -584,13 +634,26 @@ export function eventElement(target: unknown): Element | undefined {
   return target instanceof window.Element ? target : undefined;
 }
 
-export function SourceEditorHeader({ name, onClose }: { readonly name: string; readonly onClose: () => void }) {
+export function SourceEditorHeader(props: { readonly name: string; readonly file?: SourceFileLabel | undefined; readonly onClose: () => void }) {
+  const translate = useTranslate();
+  const { name, file, onClose } = props;
   return (
     <div className="var-src-head">
       <CodeIcon size={12} />
       <span className="var-src-name">{name}</span>
+      {file !== undefined && (
+        <span
+          className={`var-src-file ${file.kind}`}
+          data-tooltip={
+            file.kind === 'page' ? translate('props.binding.inPage', { name: file.name }) : translate('props.binding.inComponent', { name: file.name })
+          }
+        >
+          {file.kind === 'page' ? <FileIcon size={11} /> : <ElementComponentIcon size={11} />}
+          <span className="var-src-file-name">{file.name}</span>
+        </span>
+      )}
       <span style={{ flex: 1 }} />
-      <button className="ghost" title="Close" onClick={onClose}>
+      <button className="ghost" data-tooltip={translate('ui.close')} aria-label={translate('ui.close')} onClick={onClose}>
         <CloseIcon size={12} />
       </button>
     </div>

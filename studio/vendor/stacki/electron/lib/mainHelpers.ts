@@ -1,6 +1,3 @@
-// Small helpers every part of the main process shares: an error's message, a
-// regex group that must be there, a JSON file read as unknown, and a path in
-// the forward-slash form the renderer and the project files use.
 
 import { MAIN_LIMITS, readSource } from './mainLimits';
 import { toArray } from '../../shared/core/record';
@@ -8,12 +5,9 @@ import { assert } from '../../shared/core/assert';
 import * as path from 'path';
 import { data, optional, record, text } from '../../shared/core/boundary';
 
-// The generic boundary parsers, under the names the main process reads them by.
 export { data as parseData, record as parseRecord, text as parseString };
 export const parseOptionalString = optional(text);
 
-// A stop or log command: ten seconds, and the output bound stated rather than
-// left to Node's default.
 export const SHORT_COMMAND = {
   timeout: 10000,
   maxBuffer: MAIN_LIMITS.commandOutputBytesMax,

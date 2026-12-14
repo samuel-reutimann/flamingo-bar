@@ -1,5 +1,7 @@
 import { assert } from '../core/assert';
 import { list, text, record, boolean, pathText } from '../core/boundary';
+import { parseOptionalMessageRef } from '../core/i18n/messageReference';
+import { parseNestedSitesChoice } from './astroCopy';
 
 export function parseGitHubRepository(input: unknown): string {
   const value = text(input);
@@ -30,7 +32,13 @@ export function parseCloneResult(input: unknown) {
     return { canceled: true as const };
   }
   if (value['error'] !== undefined) {
-    return { canceled: false as const, error: text(value['error']) };
+    const errorRef = parseOptionalMessageRef(value['errorRef']);
+    return errorRef === undefined
+      ? { canceled: false as const, error: text(value['error']) }
+      : { canceled: false as const, error: text(value['error']), errorRef };
+  }
+  if (value['nested'] !== undefined) {
+    return { canceled: false as const, nested: parseNestedSitesChoice(value['nested']) };
   }
   return { canceled: false as const, projectPath: pathText(value['projectPath']) };
 }

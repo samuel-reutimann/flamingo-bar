@@ -5,7 +5,6 @@ export interface ContextPoint {
   readonly top: number;
 }
 
-// Browser coordinates are CSS pixels; this cap comfortably exceeds supported displays.
 const COORDINATE_MAX = 100_000;
 
 export function parseContextPoint(input: unknown): ContextPoint {
@@ -13,7 +12,6 @@ export function parseContextPoint(input: unknown): ContextPoint {
   return { left: coordinate(value['left']), top: coordinate(value['top']) };
 }
 
-/** Convert frame CSS pixels to the editor viewport, including preview zoom. */
 export function frameContextPoint(frame: HTMLIFrameElement, point: ContextPoint): ContextPoint {
   const bounds = frame.getBoundingClientRect();
   const scale = frame.offsetWidth > 0 ? bounds.width / frame.offsetWidth : 1;

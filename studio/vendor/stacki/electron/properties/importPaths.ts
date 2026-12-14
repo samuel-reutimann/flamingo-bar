@@ -1,6 +1,3 @@
-// Where an import specifier in a project points: relative paths, the
-// project's tsconfig aliases and the usual extension guessing, and the line a
-// name is declared on, so the editor opens on it.
 
 import { readSource } from '../lib/mainLimits';
 import { toRecord } from '../../shared/core/record';
@@ -9,23 +6,20 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { readComponentSources, packageSourcePath } from '../lib/componentSources';
 import { componentSourceRoot } from '../../shared/properties/componentSources';
+import { identifierMentionSource } from '../../shared/page/identifierMention';
 
-// ---------------------------------------------------------------------------
-// Source files behind a symbol
-// ---------------------------------------------------------------------------
 
-// tsconfig/jsconfig `paths` for the open project, as [prefix, [targets]] with
-// the trailing /* stripped. Astro's own config is extended, not read: only the
-// project's aliases matter here, and those live in its own file.
 export function projectAliases(projectPath: string) {
+  return readAliasConfig(projectPath).aliases;
+}
+
+function readAliasConfig(projectPath: string): { readonly declared: boolean; readonly aliases: ReturnType<typeof parseAliases> } {
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
     const file = path.join(projectPath, name);
     if (!fs.existsSync(file)) {
       continue;
     }
     try {
-      // Config files allow comments and trailing commas; strip both rather
-      // than pulling in a JSON5 parser for one field.
       const raw = readSource(file)
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .replace(/(^|[^:])\/\/.*$/gm, '$1')
@@ -33,13 +27,12 @@ export function projectAliases(projectPath: string) {
       const input: unknown = JSON.parse(raw);
       const aliases = toRecord(toRecord(input)?.['compilerOptions'])?.['paths'];
       if (aliases) {
-        return parseAliases(input);
+        return { declared: true, aliases: parseAliases(input) };
       }
     } catch {
-      // A malformed config just means no aliases.
     }
   }
-  return [];
+  return { declared: false, aliases: [] };
 }
 
 export const SOURCE_EXTENSIONS = ['', '.ts', '.js', '.mjs', '.mts', '.tsx', '.jsx', '.json', '.astro'];
@@ -60,9 +53,6 @@ export function firstExisting(base: string) {
   return undefined;
 }
 
-// The file an import specifier points at: relative paths, project aliases
-// (`@/consts.ts`), and the usual extension guessing. Bare package names
-// resolve to nothing — node_modules isn't the user's code to edit.
 export function resolveImportPath(projectPath: string, fromFile: string, spec: string) {
   const specifier = String(spec || '');
   if (!specifier) {
@@ -78,7 +68,8 @@ export function resolveImportPath(projectPath: string, fromFile: string, spec: s
   if (specifier.startsWith('.')) {
     return firstExisting(path.resolve(path.dirname(fromFile), specifier));
   }
-  for (const [prefix, targets] of projectAliases(projectPath)) {
+  const config = readAliasConfig(projectPath);
+  for (const [prefix, targets] of config.aliases) {
     if (!prefix || !specifier.startsWith(prefix)) {
       continue;
     }
@@ -90,21 +81,29 @@ export function resolveImportPath(projectPath: string, fromFile: string, spec: s
       }
     }
   }
+  if (config.aliases.length > 0 || !config.declared) {
+    const conventional = /^[@~]\/(.+)$/.exec(specifier);
+    const rest = conventional?.[1];
+    if (rest !== undefined) {
+      const found = firstExisting(path.join(projectPath, 'src', rest));
+      if (found) {
+        return found;
+      }
+    }
+  }
   if (specifier.startsWith('/')) {
     return firstExisting(path.join(projectPath, specifier.slice(1)));
   }
   return undefined;
 }
 
-// 1-based line of `name`'s top-level declaration, so the editor can open on it.
 export function declarationLine(text: string, name: string) {
-  if (!name) {
+  const identifier = String(name ?? '').replace(/[^\w$]/g, '');
+  if (!identifier) {
     return 0;
   }
   const re = new RegExp(
-    // `[ \t]*`, not `\s*`: with the m flag `\s` eats the newlines before the
-    // declaration, and the match would start on a blank line above it.
-    `^[ \\t]*(?:export\\s+)?(?:const|let|var|function|class)\\s+` + `${String(name).replace(/[^\w$]/g, '')}\\b`,
+    `^[ \\t]*(?:export\\s+)?(?:const|let|var|function|class)\\s+${identifierMentionSource(identifier)}`,
     'm',
   );
   const match = re.exec(text);
@@ -114,7 +113,6 @@ export function declarationLine(text: string, name: string) {
   return text.slice(0, match.index).split('\n').length;
 }
 
-// The `paths` of a tsconfig, as [prefix, [targets]] with the trailing `*` gone.
 export function parseAliases(input: unknown): readonly (readonly [string, readonly string[]])[] {
   const paths = toRecord(toRecord(toRecord(input)?.['compilerOptions'])?.['paths']);
   if (!paths) {

@@ -1,6 +1,4 @@
 import { cmsIncludesGeneral } from '../lib/contentPaths';
-// The CMS panel's IPC: the collections and entries a project keeps as files,
-// read and written as data, with their asset references and field metadata.
 
 import { MAIN_LIMITS, readSource, directoryBudget } from '../lib/mainLimits';
 import { createProjectText, writeProjectText } from '../../../../src/features/cms/cmsHost';
@@ -29,6 +27,9 @@ import {
   readCmsJson,
 } from './cmsFiles';
 import type { MainHost } from '../../../../src/features/cms/cmsHost';
+import { runSliced, type SlicedWork } from '../lib/slicedWork';
+import { readProjectFolders } from '../lib/projectFolders';
+import { cmsFilesFor, configOf, isAstroSource } from '../../shared/properties/projectFolders';
 
 export function registerCmsHandlers(host: Pick<MainHost, 'ipcMain' | 'send' | 'shell'>): void {
   registerCmsListHandler(host);
@@ -39,56 +40,76 @@ export function registerCmsHandlers(host: Pick<MainHost, 'ipcMain' | 'send' | 's
 }
 
 function registerCmsListHandler({ ipcMain }: Pick<MainHost, 'ipcMain'>): void {
-  // Data modules and root constants files may hold one record of site settings.
-  // Other source files retain the stricter collection rule, so internal utility
-  // constants do not become CMS entries.
-  ipcMain.handle('cms:list', async (_event, projectPath) => {
-    const root = path.join(projectPath, 'src');
-    const files: CmsFile[] = [];
-    if (!fs.existsSync(root)) {
-      return { files };
-    }
-    const checkDirectory = directoryBudget(root);
-    const walk = (directory: string, rel: string, depth: number): void => {
-      let entries = [];
-      try {
-        entries = fs.readdirSync(directory, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      checkDirectory(directory, entries.length);
-      assert(depth <= MAIN_LIMITS.directoryDepthMax, 'cms:list: the budget bounds depth');
-      for (const entry of entries) {
-        if (entry.name.startsWith('.') || entry.name === 'node_modules') {
-          continue;
-        }
-        const full = path.join(directory, entry.name);
-        const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) {
-          // src/assets holds files the site imports (images, Lottie JSON), not content.
-          if (entryRel !== 'assets') {
-            walk(full, entryRel, depth + 1);
-          }
-        } else if (/\.(cjs|cts|js|jsx|mjs|mts|ts|tsx)$/i.test(entry.name)) {
-          if (!/\.d\.[cm]?ts$/i.test(entry.name)) {
-            files.push(
-              ...readCmsSource(full, entryRel, {
-                page: false,
-                includeGeneralOnly: cmsIncludesGeneral(entryRel),
-              }),
-            );
-          }
-        } else if (/\.astro$/i.test(entry.name)) {
-          files.push(...readCmsSource(full, entryRel, { page: true }));
-        } else if (/\.json$/i.test(entry.name) && !CMS_SKIP.test(entry.name)) {
-          files.push(readCmsJson(full, entryRel, rel, entry.name));
-        }
-      }
-    };
-    walk(root, '', 0);
-    files.sort((left, right) => left.rel.localeCompare(right.rel));
+  ipcMain.handle('cms:list', async (_event, projectPath) => runSliced(cmsListSliced(projectPath)));
+}
+
+function* cmsListSliced(projectPath: string): SlicedWork<{ readonly files: CmsFile[] }> {
+  const root = path.join(projectPath, 'src');
+  const files: CmsFile[] = [];
+  if (!fs.existsSync(root)) {
     return { files };
-  });
+  }
+  const checkDirectory = directoryBudget(root);
+  function* walk(directory: string, rel: string, depth: number, only: { readonly astroOnly: boolean } = { astroOnly: false }): SlicedWork<void> {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    checkDirectory(directory, entries.length);
+    assert(depth <= MAIN_LIMITS.directoryDepthMax, 'cms:list: the budget bounds depth');
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') {
+        continue;
+      }
+      const full = path.join(directory, entry.name);
+      const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (entryRel !== 'assets') {
+          yield* walk(full, entryRel, depth + 1, only);
+        }
+      } else if (!only.astroOnly || isAstroSource(entry.name)) {
+        files.push(...cmsEntriesOf(full, entryRel, { includeGeneral: cmsIncludesGeneral(entryRel) }));
+        yield;
+      }
+    }
+  }
+  const folders = configOf(readProjectFolders(projectPath));
+  const chosen = cmsFilesFor(folders);
+  if (chosen === undefined) {
+    yield* walk(root, '', 0);
+  } else {
+    yield* walk(root, '', 0, { astroOnly: true });
+    for (const file of chosen.filter((other) => !isAstroSource(other))) {
+      assert(file.startsWith('src/'), 'cms:list: a chosen data file is under src/');
+      const full = path.join(projectPath, ...file.split('/'));
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+        files.push(...cmsEntriesOf(full, file.slice('src/'.length), { includeGeneral: true }));
+        yield;
+      }
+    }
+  }
+  files.sort((left, right) => left.rel.localeCompare(right.rel));
+  return { files };
+}
+
+function cmsEntriesOf(full: string, entryRel: string, options: { readonly includeGeneral: boolean }): CmsFile[] {
+  const name = path.basename(full);
+  if (/\.(cjs|cts|js|jsx|mjs|mts|ts|tsx)$/i.test(name)) {
+    if (/\.d\.[cm]?ts$/i.test(name)) {
+      return [];
+    }
+    return readCmsSource(full, entryRel, { page: false, includeGeneralOnly: options.includeGeneral });
+  }
+  if (/\.astro$/i.test(name)) {
+    return readCmsSource(full, entryRel, { page: true });
+  }
+  if (/\.json$/i.test(name) && !CMS_SKIP.test(name)) {
+    const directory = entryRel.includes('/') ? entryRel.slice(0, entryRel.lastIndexOf('/')) : '';
+    return [readCmsJson(full, entryRel, directory, name)];
+  }
+  return [];
 }
 
 function registerCmsReadHandler({ ipcMain }: Pick<MainHost, 'ipcMain'>): void {
@@ -99,8 +120,6 @@ function registerCmsReadHandler({ ipcMain }: Pick<MainHost, 'ipcMain'>): void {
       return { data: parseData(readJson(abs)) };
     }
     const file = readSource(abs);
-    // A page's data lives in its frontmatter; everything below it is markup the
-    // scanners must never see.
     const page = isAstroRel(fileRel);
     const source = page ? frontmatterOf(file) : file;
     if (source === undefined) {
@@ -126,11 +145,6 @@ function registerCmsReadHandler({ ipcMain }: Pick<MainHost, 'ipcMain'>): void {
 }
 
 function registerCmsAssetRefHandler({ ipcMain }: Pick<MainHost, 'ipcMain'>): void {
-  // Points a data file's field at a picture. A file under public/ is served as it
-  // is and needs nothing written; one under src/ is imported, so the import is
-  // made — or the file's existing one for that image reused, since importing the
-  // same picture twice under two names is noise — and the name handed back for
-  // the value.
   ipcMain.handle('cms:assetRef', async (_event, { projectPath, rel, assetRel }) => {
     const { fileRel } = splitCmsRel(rel);
     const abs = cmsAbs(projectPath, fileRel);
@@ -176,8 +190,6 @@ function registerCmsAssetRefHandler({ ipcMain }: Pick<MainHost, 'ipcMain'>): voi
 }
 
 function registerCmsWriteHandler({ ipcMain, send }: Pick<MainHost, 'ipcMain' | 'send'>): void {
-  // Writes the collection back, matching the file's existing indentation so
-  // the diff stays limited to what the user actually changed.
   ipcMain.handle('cms:write', async (_event, { projectPath, rel, data }) => {
     const { fileRel, exportName } = splitCmsRel(rel);
     if (exportName) {
@@ -185,11 +197,7 @@ function registerCmsWriteHandler({ ipcMain, send }: Pick<MainHost, 'ipcMain' | '
       if (!fs.existsSync(abs)) {
         throw new Error(`src/${fileRel} no longer exists.`);
       }
-      // Only the edited span is rewritten — imports, comments and the file's
-      // other exports are left exactly as they were.
       const file = readSource(abs);
-      // Only the frontmatter is handed to the writer for a page, and only its
-      // span is spliced back — the markup below is never re-serialized.
       const page = isAstroRel(fileRel);
       const span = page ? frontmatterSpan(file) : undefined;
       if (page && !span) {
@@ -206,17 +214,12 @@ function registerCmsWriteHandler({ ipcMain, send }: Pick<MainHost, 'ipcMain' | '
       }
       const next = span ? file.slice(0, span.start) + written + file.slice(span.end) : written;
       writeProjectText(abs, next);
-      // Editing a page's own frontmatter changes a file the editor may have
-      // open. Our writes are invisible to the watcher, so say so directly —
-      // otherwise the model would keep the old data and write it back over this.
       if (page) {
         send('fs:changed', { files: [abs] });
       }
       return { ok: true as const };
     }
     const abs = cmsAbs(projectPath, rel);
-    // A save still in flight when the collection is deleted must not recreate
-    // the file — the editor closes a moment after the delete lands.
     if (!fs.existsSync(abs)) {
       throw new Error(`src/${rel} no longer exists.`);
     }
@@ -235,8 +238,6 @@ function registerCmsWriteHandler({ ipcMain, send }: Pick<MainHost, 'ipcMain' | '
 }
 
 function registerCmsCreateHandlers({ ipcMain, send, shell }: Pick<MainHost, 'ipcMain' | 'send' | 'shell'>): void {
-  // New collections land in src/data/, the conventional home for Astro content
-  // that isn't a content collection.
   ipcMain.handle('cms:create', async (_event, { projectPath, name }) => {
     const slug = String(name)
       .trim()
@@ -273,9 +274,6 @@ function registerCmsCreateHandlers({ ipcMain, send, shell }: Pick<MainHost, 'ipc
     return { ok: true as const };
   });
 
-  // Deleting a collection rewrites the pages that imported it (see cmsRefs.js):
-  // the import becomes `const clients = []`, which leaves every
-  // `clients.map(...)` on the page working and rendering nothing.
 
   ipcMain.handle('cms:usage', async (_event, { projectPath, rel }) => {
     const abs = cmsAbs(projectPath, splitCmsRel(rel).fileRel);
@@ -283,8 +281,6 @@ function registerCmsCreateHandlers({ ipcMain, send, shell }: Pick<MainHost, 'ipc
   });
 
   ipcMain.handle('cms:delete', async (_event, { projectPath, rel }) => {
-    // An export shares its file with other code, so there's no file to trash and
-    // removing the statement is a code edit, not a content one.
     if (splitCmsRel(rel).exportName) {
       throw new Error('This collection is an export inside a source file — remove it in code.');
     }
@@ -300,8 +296,6 @@ function registerCmsCreateHandlers({ ipcMain, send, shell }: Pick<MainHost, 'ipc
       fs.writeFileSync(cmsMetaPath(projectPath), JSON.stringify(meta, null, 2) + '\n', 'utf8');
     }
     send('cms:changed', {});
-    // Our own writes are invisible to the watcher, so tell the app directly —
-    // an open page holding the old import needs to reload.
     if (hits.length) {
       send('fs:changed', { files: hits.map((hit) => hit.file) });
     }

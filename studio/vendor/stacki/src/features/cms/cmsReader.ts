@@ -34,10 +34,6 @@ export function cmsCollection(rel: string, data: unknown, error?: string): Colle
   return error === undefined ? collectionOf({ ...file, data }) : collectionOf({ ...file, error });
 }
 
-// The name a collection goes by, as the panel shows it. One inside a source file
-// is addressed as `consts.ts#CAMPUSES`, and a file's single values as
-// `consts.ts#*general`; neither address is a name. The single values go by
-// the file's own name.
 function collectionName(file: string): string {
   const hash = file.indexOf('#');
   if (hash === -1) {
@@ -47,9 +43,6 @@ function collectionName(file: string): string {
   return inside === '*general' ? file.slice(0, hash) : inside;
 }
 
-// One active read and one pending refresh bound watcher bursts
-// (src/lib/coalescedRun.ts: a burst costs at most two reads). The writer's
-// revision prevents a read that started before an edit from replacing that edit.
 class CmsReader {
   private state: ReadState = { kind: 'open' };
   private readonly reads = createCoalescedRun(() => this.flushThenRead());
@@ -67,8 +60,6 @@ class CmsReader {
   private disposed(): boolean {
     return this.state.kind === 'disposed';
   }
-  // One tick: unsaved edits reach disk first — a failed save is never replaced
-  // by a reload — then one read.
   private async flushThenRead(): Promise<void> {
     if (this.disposed()) {
       return;

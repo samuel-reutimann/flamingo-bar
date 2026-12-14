@@ -1,9 +1,10 @@
+// i18n-ignore-file: server-side diagnostics the Studio server returns as received text; the server has no language provider and the browser shows them as the failure detail (docs/i18n-playbook.md section 3, text from a server).
 import { readGitWorkspace } from '../history/gitWorkspaceStorage';
 import { gitWorkspaceAvailability } from '../history/gitWorkspaceAvailability';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { NativeRepository } from '../github/nativeRepository';
 import type { PublishAvailability } from '../../../vendor/stacki/shared/properties/publishState';
-import { parsePublishSource } from '../../../vendor/stacki/shared/properties/publishConfig';
+import { deploysFromStacki, parsePublishSource } from '../../../vendor/stacki/shared/properties/publishConfig';
 import { readMetadataSource } from '../settings/projectMetadata';
 import { readPublishedStatusTree, readDeployedStatusRevision } from './publishStatusRemote';
 import { PublishStatusSource } from './publishStatusSource';
@@ -80,7 +81,7 @@ async function readAvailability(
         (sha) => (!changed && sha === remote.sha ? ('current' as const) : ('pending' as const)),
         () => 'unknown' as const,
       )
-    : config.hosting.provider === 'none'
+    : !deploysFromStacki(config)
       ? ('unconfigured' as const)
       : ('unknown' as const);
   return {

@@ -1,23 +1,5 @@
-// Collection lists exported from a visual builder keep their settings as data:
-//
-//   const items1 = queryItems(collections["campus"] || [],
-//     { "sort": [{ "field": "sort-order", "direction": "asc" }],
-//       "filter": { "filterFor": "ALL", "fields": [{ "fieldPath": "category", "operatorName": "eq", "value": "Care" }] },
-//       "limit": 6 }, collectionData);
-//
-// A helper (here `queryItems`) applies them at runtime. The settings are an
-// object literal in the page, so they are read from it and written back into
-// it, entry for entry, keeping every key this module does not own. Any of the
-// filter, sort, limit and offset may instead be a prop (`"filter":
-// propFilters`), each use of the component passing its own; then the prop's
-// default holds the setting edited here (loopProps.ts reads the props).
-//
-// The collection is found by following the first argument through the
-// frontmatter to the `getCollection` that reads it: `collections["campus"]`
-// is the `campus` entry of a `collections` object whose value reads
-// `getCollection("campus")` (filtered and reshaped on the way, which only
-// changes how an item is shaped, not which collection it is).
 
+import { issue, type Issue } from './issue';
 import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
 import {
@@ -25,7 +7,6 @@ import {
   isDateValue,
   isFieldPath,
   isItemId,
-  LOOP_QUERY_LIMITS,
   type LoopCondition,
   type LoopFieldKind,
   type LoopLiteral,
@@ -36,27 +17,17 @@ import {
 import { destructuredDefault, parseExpression, type Js, type JsEntry, type ParsedFrontmatter } from './loopSyntax';
 import { propNamed } from './loopProps';
 
-/** The settings a component prop can hold. */
 export const LOOP_SETTINGS = ['filter', 'sort', 'limit', 'offset', 'curated'] as const;
 export type LoopSetting = (typeof LOOP_SETTINGS)[number];
 
-/**
- * Where one setting is written: in the options (`inline`), in a prop's default
- * (`prop`: `key` as a page passes it, `local` as the options name it), or not
- * at all yet (`none`).
- */
 export type SettingHome =
   { readonly kind: 'inline' } | { readonly kind: 'prop'; readonly key: string; readonly local: string; readonly literal: Span } | { readonly kind: 'none' };
 
-/** Where an options query lives in the frontmatter, so an edit rewrites just that. */
 export interface OptionsHome {
   readonly kind: 'options';
-  /** The function that applies the options, as the page calls it. */
   readonly reader: string;
-  /** The options object literal. */
   readonly options: Span;
   readonly settings: Readonly<Record<LoopSetting, SettingHome>>;
-  /** Where an item keeps its fields: `fields` in a builder export's reshaped items, `data` as Astro gives them. */
   readonly itemPath: readonly string[];
 }
 
@@ -66,11 +37,9 @@ interface Span {
 }
 
 const OPTION_KEYS = new Set(['sort', 'filter', 'limit', 'offset', 'skip', 'curated', 'curatedItemIds']);
-const COLLECTION_STEPS_MAX = 12;
 
 type Lookup = (name: string) => Js | undefined;
 
-/** The query an options call says, or undefined when `init` is not one. */
 export function readOptionsQuery(
   init: Js,
   context: {
@@ -110,25 +79,18 @@ export function readOptionsQuery(
     itemPath: listed.itemPath,
   };
   const picked = curatedOf(settings.values.curated, entryValue(options.entries, 'curatedItemIds'));
-  // Picked items linked to a property stay picked items with none picked yet,
-  // so the list keeps showing Selected rather than switching itself back.
   const selection = picked ?? (settings.homes.curated.kind === 'prop' ? [] : undefined);
   if (selection !== undefined) {
-    // Picked items: the helper starts from them, so they are the list.
     return { query: { ...emptyQuery(source), selection }, home };
   }
   const query = dynamicQuery(settings.values, { source, filter, kind });
   return query === undefined ? undefined : { query, home };
 }
 
-/** The options key a setting is written under; a builder may say `skip` for the offset. */
 export function settingEntry(entries: readonly JsEntry[], setting: LoopSetting): JsEntry | undefined {
   return entries.find((entry) => entry.key === setting) ?? (setting === 'offset' ? entries.find((entry) => entry.key === 'skip') : undefined);
 }
 
-// Each setting's value and where it is written. A setting naming a prop is
-// read from that prop's default; one naming anything else, or a prop without
-// a default, is outside what the list settings can show.
 function settingsOf(
   entries: readonly JsEntry[],
   frontmatter: string,
@@ -164,8 +126,6 @@ function settingsOf(
   return { values, homes };
 }
 
-// Filters, sort, start and limit, as the options state them; undefined when
-// one of them is outside what the list settings can show.
 function dynamicQuery(
   values: Readonly<Record<LoopSetting, Js | undefined>>,
   read: { readonly source: LoopSource; readonly filter: FilterReading; readonly kind: (path: string) => LoopFieldKind | undefined },
@@ -173,7 +133,7 @@ function dynamicQuery(
   const sorts = sortsOf(values.sort, read.kind);
   const offset = wholeOf(values.offset) ?? 0;
   const limit = wholeOf(values.limit);
-  if (sorts === undefined || offset > LOOP_QUERY_LIMITS.offsetMax || (limit !== undefined && limit > LOOP_QUERY_LIMITS.limitMax)) {
+  if (sorts === undefined) {
     return undefined;
   }
   const query: LoopQuery = {
@@ -187,26 +147,21 @@ function dynamicQuery(
     projection: undefined,
     parameter: { kind: 'data' },
   };
-  assert(query.conditions.length <= LOOP_QUERY_LIMITS.conditionsMax, 'An options query has bounded conditions');
+  assert(query.conditions === read.filter.conditions, 'An options query keeps every condition');
   return query;
 }
 
-/**
- * The collection a list expression reads, and where its items keep their
- * fields: `data` as Astro gives them, or what the last `.map` reshaped them
- * to (`({ id, fields: … })` → `fields`). Undefined when a step reshapes items
- * into anything else, or the expression is not a collection's.
- */
 export function listCollectionOf(
   start: Js,
   context: { readonly lookup: (name: string) => Js | undefined; readonly importedFrom: (local: string, spec: string) => string | undefined },
 ): { readonly collection: string; readonly itemPath: readonly string[] } | undefined {
   let current: Js | undefined = start;
   const keys: string[] = [];
-  // The outermost `.map` is the last applied: it decides the shape.
   let itemPath: readonly string[] | undefined;
-  for (let step = 0; current !== undefined && step < COLLECTION_STEPS_MAX; step++) {
+  const seen = new Set<Js>();
+  while (current !== undefined && !seen.has(current)) {
     const node: Js = current;
+    seen.add(node);
     if (node.kind === 'binary' && (node.operator === '||' || node.operator === '??')) {
       current = node.left;
     } else if (node.kind === 'await') {
@@ -230,7 +185,7 @@ export function listCollectionOf(
         }
         itemPath = shaped;
       }
-      current = node.callee.object; // `.filter(…)`: still the same collection.
+      current = node.callee.object;
     } else {
       return undefined;
     }
@@ -238,7 +193,6 @@ export function listCollectionOf(
   return undefined;
 }
 
-// `entry => ({ id: …, fields: … })` keeps fields under `fields`.
 function shapeOf(callback: Js | undefined): readonly string[] | undefined {
   const body = callback?.kind === 'function' ? callback.body : undefined;
   if (body?.kind !== 'object') {
@@ -250,10 +204,9 @@ function shapeOf(callback: Js | undefined): readonly string[] | undefined {
   return body.entries.some((entry) => entry.key === 'data') ? ['data'] : undefined;
 }
 
-// `"curated": {"itemIds": [...]}` or `"curatedItemIds": [...]`, when it picks any.
 function curatedOf(curated: Js | undefined, flat: Js | undefined): readonly string[] | undefined {
   const list = curated?.kind === 'object' ? entryValue(curated.entries, 'itemIds') : flat;
-  if (list?.kind !== 'array' || list.items.length === 0 || list.items.length > LOOP_QUERY_LIMITS.selectionMax) {
+  if (list?.kind !== 'array' || list.items.length === 0) {
     return undefined;
   }
   const ids = list.items.flatMap((item) => (item.kind === 'string' && isItemId(item.value) ? [item.value] : []));
@@ -284,14 +237,10 @@ function filterObject(value: Extract<Js, { readonly kind: 'object' }>, frontmatt
     return undefined;
   }
   const items = fields?.items ?? [];
-  if (items.length > LOOP_QUERY_LIMITS.conditionsMax) {
-    return undefined;
-  }
   const conditions = items.map((item) => conditionOf(item, kind) ?? { kind: 'custom' as const, code: frontmatter.slice(item.from, item.to) });
   return { match, conditions };
 }
 
-// One `{ fieldPath, operatorName, value }` as a condition, or undefined to keep it verbatim.
 function conditionOf(item: Js, kind: (path: string) => LoopFieldKind | undefined): LoopCondition | undefined {
   if (item.kind !== 'object') {
     return undefined;
@@ -326,7 +275,7 @@ function conditionOf(item: Js, kind: (path: string) => LoopFieldKind | undefined
     case 'lte':
       return comparisonOf(field, operator.value, value);
     default:
-      return undefined; // `in`, `nin`, `notin`, a value from the current item: kept as written.
+      return undefined;
   }
 }
 
@@ -338,7 +287,6 @@ function equalityOf(field: string, operator: 'eq' | 'ne', value: Js | undefined,
         ? value.value === 'true'
         : undefined;
   if (switched !== undefined) {
-    // `eq true` is "is on"; `ne true` keeps items with no value, as "is off" means.
     if (switched && operator === 'eq') {
       return { kind: 'test', field, operator: 'isTrue' };
     }
@@ -352,7 +300,7 @@ function literalOf(value: Js | undefined, fieldKind: LoopFieldKind | undefined):
   if (value?.kind === 'number') {
     return { kind: 'number', number: value.value };
   }
-  if (value?.kind !== 'string' || value.value.length > LOOP_QUERY_LIMITS.valueCharsMax) {
+  if (value?.kind !== 'string') {
     return undefined;
   }
   return fieldKind === 'number' && Number.isFinite(Number(value.value)) && value.value.trim() !== ''
@@ -379,7 +327,7 @@ function sortsOf(value: Js | undefined, kind: (path: string) => LoopFieldKind | 
   if (value === undefined) {
     return [];
   }
-  if (value.kind !== 'array' || value.items.length > LOOP_QUERY_LIMITS.sortsMax) {
+  if (value.kind !== 'array') {
     return undefined;
   }
   const sorts: LoopSort[] = [];
@@ -404,26 +352,16 @@ function wholeOf(value: Js | undefined): number | undefined {
   return number !== undefined && Number.isSafeInteger(number) && number >= 0 ? number : undefined;
 }
 
-/**
- * A filter a page passes a component's prop (`filters={{"filterFor": …}}`),
- * or undefined when the value is anything the Filters editor cannot show.
- */
 export function readFilterValue(text: string, kind: (path: string) => LoopFieldKind | undefined): FilterReading | undefined {
   const parsed = parseExpression(text);
   return parsed === undefined ? undefined : filterOf(parsed.expression, parsed.source, kind);
 }
 
-/** A sort a page passes a component's prop, or undefined when it is not one. */
 export function readSortValue(text: string, kind: (path: string) => LoopFieldKind | undefined): readonly LoopSort[] | undefined {
   const parsed = parseExpression(text);
   return parsed === undefined ? undefined : sortsOf(parsed.expression, kind);
 }
 
-/**
- * A whole options object for `query`, as a list rewritten into the data form
- * is written (optionsBinding.ts). Filter and sort are always written, so the
- * object reads back as options even when nothing narrows the list.
- */
 export function optionsLiteral(query: LoopQuery): string {
   assert(dataFormProblem(query) === undefined, 'Only a query the data can say is written as data');
   const entries = [`"filter": ${filterText(query)}`, `"sort": ${sortText(query.sorts)}`];
@@ -439,26 +377,24 @@ export function optionsLiteral(query: LoopQuery): string {
   return `{${entries.join(', ')}}`;
 }
 
-/** Why a query cannot be kept as data, or undefined when it can. */
-export function dataFormProblem(query: LoopQuery): string | undefined {
+export function dataFormProblem(query: LoopQuery): Issue | undefined {
   if (query.source.kind !== 'astro') {
-    return 'Only content collection lists can link their settings to properties.';
+    return issue('editor.optionsQuery.onlyCollections');
   }
   if (query.random) {
-    return 'A shuffled list can’t link its settings to properties.';
+    return issue('editor.optionsQuery.shuffled');
   }
   for (const condition of query.conditions) {
     if (condition.kind === 'custom') {
-      return 'A filter written as code can’t be linked to a property. Remove it first.';
+      return issue('editor.optionsQuery.customFilter');
     }
     if (condition.operator === 'inPast' || condition.operator === 'inFuture') {
-      return 'A filter comparing with today’s date can’t be linked to a property.';
+      return issue('editor.optionsQuery.dateFilter');
     }
   }
   return undefined;
 }
 
-/** The items a page picks through a component's prop, or undefined when the value is not a pick. */
 export function readCuratedValue(text: string): readonly string[] | undefined {
   const parsed = parseExpression(text);
   const value = parsed?.expression;
@@ -469,31 +405,19 @@ export function readCuratedValue(text: string): readonly string[] | undefined {
   return curatedOf(value, undefined);
 }
 
-/** The filter value a prop is given, in the helper's own data form. */
 export function filterValueText(query: Pick<LoopQuery, 'match' | 'conditions'>): string {
   return filterText(query);
 }
 
-/** The sort value a prop is given. */
 export function sortValueText(sorts: readonly LoopSort[]): string {
   return sortText(sorts);
 }
 
-// ---------------------------------------------------------------------------
-// Writing.
-// ---------------------------------------------------------------------------
 
-/**
- * The frontmatter with the options (and, for a prop, its default) saying
- * `query`. Every entry this module does not own is kept as written; owned
- * entries are rewritten, and a limit or start is added only when set.
- */
 export function rewrittenOptions(frontmatter: string, home: OptionsHome, original: Extract<Js, { readonly kind: 'object' }>, query: LoopQuery): string {
   assert(original.from === home.options.from, 'The options rewritten are the ones read');
   assert(query.source.kind === 'astro', 'An options query reads an Astro collection');
   const filter = filterText(query);
-  // Picked items go in `curated` (the helper keeps their order); a dynamic
-  // list empties it, as a builder does when the list is switched back.
   const texts: Readonly<Record<LoopSetting, string>> = {
     filter,
     sort: sortText(query.sorts),
@@ -502,8 +426,6 @@ export function rewrittenOptions(frontmatter: string, home: OptionsHome, origina
     curated: curatedText(query.selection ?? []),
   };
   const owned = new Map<string, string>();
-  // A setting a prop holds is written as the prop's default; its options
-  // entry, which names the prop, is kept as written.
   const edits: { readonly span: Span; readonly text: string }[] = [];
   for (const setting of LOOP_SETTINGS) {
     const settingHome = home.settings[setting];
@@ -538,7 +460,6 @@ export function rewrittenOptions(frontmatter: string, home: OptionsHome, origina
   }
   const optionsText = `{${entries.join(', ')}}`;
   edits.push({ span: home.options, text: optionsText });
-  // From the end, so an earlier span still points at its text.
   edits.sort((left, right) => right.span.from - left.span.from);
   let out = frontmatter;
   for (const edit of edits) {
@@ -548,13 +469,11 @@ export function rewrittenOptions(frontmatter: string, home: OptionsHome, origina
   return out;
 }
 
-// An entry as written: its key, as it was quoted, and its value.
 function entryText(frontmatter: string, entry: JsEntry): string {
   const value = frontmatter.slice(entry.value.from, entry.value.to);
   return entry.key === undefined ? value : `${JSON.stringify(entry.key)}: ${value}`;
 }
 
-/** The picked items as a prop's value or an options entry holds them. */
 export function curatedText(ids: readonly string[]): string {
   return `{"itemIds": ${JSON.stringify(ids)}}`;
 }
@@ -601,7 +520,6 @@ function conditionText(condition: LoopCondition): string {
       return entry('gt', condition.value);
     case 'inPast':
     case 'inFuture':
-      // The panel does not offer these here; reaching this is a programmer error.
       assert(false, `An options query cannot say ${condition.operator}`);
       return '';
     default: {

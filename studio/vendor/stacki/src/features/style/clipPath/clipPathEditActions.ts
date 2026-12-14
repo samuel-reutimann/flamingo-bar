@@ -1,7 +1,3 @@
-// Editing actions, the next stages of the pipeline: pointer and polygon
-// selection, drag support and finishing, transforms, loading a selection,
-// history, deleting and duplicating points, choosing a preset or breakpoint,
-// and edits typed in the code view (ClipPath.tsx).
 
 import { assert } from '../../../../shared/core/assert';
 import { type Point, type ClipShape, type KeyboardModifiers, type HandleTarget, type PolygonSelectionDrag, type ShapeTransformDrag } from './clipPathTypes';
@@ -43,7 +39,6 @@ import { type EditorAfterPastedCacheActions, handleSelectionActions } from './cl
 
 export type EditorAfterHandleSelectionActions = EditorAfterPastedCacheActions & ReturnType<typeof handleSelectionActions>;
 
-// Selecting handles from the pointer and the keyboard.
 export function pointerSelectionActions(editor: EditorAfterHandleSelectionActions) {
   const { selectedHandlesRef, setHandleSelection, selectedHandleRef, setSelectedHandle } = editor;
   const { selectHandle, canvasRef } = editor;
@@ -95,7 +90,6 @@ export function pointerSelectionActions(editor: EditorAfterHandleSelectionAction
 
 export type EditorAfterPointerSelectionActions = EditorAfterHandleSelectionActions & ReturnType<typeof pointerSelectionActions>;
 
-// The marquee selection of polygon points.
 export function polygonSelectionActions(editor: EditorAfterPointerSelectionActions) {
   const { handleBoundsRef, polygonDisplayProjectionsRef, shapeRef, setHandleSelection } = editor;
   const polygonDisplayPointForSelection = (points: Point[], index: number): Point => {
@@ -137,7 +131,6 @@ export function polygonSelectionActions(editor: EditorAfterPointerSelectionActio
 
 export type EditorAfterPolygonSelectionActions = EditorAfterPointerSelectionActions & ReturnType<typeof polygonSelectionActions>;
 
-// Pointer capture, the undo commit, and closing what a drag leaves open.
 export function dragSupportActions(editor: EditorAfterPolygonSelectionActions) {
   const { activePointerIdRef, activePointerCaptureRef, historyRef, historyIndexRef } = editor;
   const { setIsPresetOpen, codeTransitionTimerRef, setIsCodeTransitioning } = editor;
@@ -148,7 +141,6 @@ export function dragSupportActions(editor: EditorAfterPolygonSelectionActions) {
       try {
         captureTarget.releasePointerCapture(pointerId);
       } catch {
-        /* pointer capture can already be gone after pointerup/cancel */
       }
     }
     activePointerIdRef.current = undefined;
@@ -184,7 +176,6 @@ export function dragSupportActions(editor: EditorAfterPolygonSelectionActions) {
 
 export type EditorAfterDragSupportActions = EditorAfterPolygonSelectionActions & ReturnType<typeof dragSupportActions>;
 
-// Ending a handle drag and a marquee drag.
 export function dragFinishActions(editor: EditorAfterDragSupportActions) {
   const { keyboardModifiersRef, dragTargetRef, setShape, commit, clearSnapGuides } = editor;
   const { releaseActivePointerCapture, radiusUnlockKeyPressedRef, selectedHandleRef } = editor;
@@ -239,7 +230,6 @@ export function dragFinishActions(editor: EditorAfterDragSupportActions) {
 
 export type EditorAfterDragFinishActions = EditorAfterDragSupportActions & ReturnType<typeof dragFinishActions>;
 
-// Moving and resizing a whole shape by its bounding box.
 export function transformDragActions(editor: EditorAfterDragFinishActions) {
   const { keyboardModifiersRef, showSnapGuides, clearSnapGuides } = editor;
   const shapeFromTransformDrag = (drag: ShapeTransformDrag, point: Point, modifiers: KeyboardModifiers = keyboardModifiersRef.current) => {
@@ -259,8 +249,6 @@ export function transformDragActions(editor: EditorAfterDragFinishActions) {
     if (!drag.corner) {
       return undefined;
     }
-    // Resize toward the opposite corner by default (it stays pinned). Hold Option/Alt to resize
-    // from the shape's center instead.
     const anchor = modifiers.altKey
       ? {
           x: drag.bounds.left + drag.bounds.width / 2,
@@ -291,7 +279,6 @@ export function transformDragActions(editor: EditorAfterDragFinishActions) {
 
 export type EditorAfterTransformDragActions = EditorAfterDragFinishActions & ReturnType<typeof transformDragActions>;
 
-// Ending a shape drag, and loading a shape read from the selection.
 export function selectionLoadActions(editor: EditorAfterTransformDragActions) {
   const { shapeTransformDragRef, setShape, commit, clearSnapGuides } = editor;
   const { releaseActivePointerCapture, clearPendingWrite, localWritePendingRef } = editor;
@@ -346,7 +333,6 @@ export function selectionLoadActions(editor: EditorAfterTransformDragActions) {
 
 export type EditorAfterSelectionLoadActions = EditorAfterTransformDragActions & ReturnType<typeof selectionLoadActions>;
 
-// Undo and redo.
 export function historyActions(editor: EditorAfterSelectionLoadActions) {
   const { historyIndexRef, markLocalShapeChange, clearPastedShapeSvgCache, historyRef } = editor;
   const { setShape, syncPolygonPointColorsForShape, syncPresetForShape } = editor;
@@ -386,7 +372,6 @@ export function historyActions(editor: EditorAfterSelectionLoadActions) {
 
 export type EditorAfterHistoryActions = EditorAfterSelectionLoadActions & ReturnType<typeof historyActions>;
 
-// Deleting the selected polygon points.
 export function pointDeleteActions(editor: EditorAfterHistoryActions) {
   const { shapeRef, getActivePolygonSelection, selectedHandleRef, polygonPointColorsRef } = editor;
   const { markLocalShapeChange, setHandleSelection, syncPolygonPointColors, setShape } = editor;
@@ -442,7 +427,6 @@ export function pointDeleteActions(editor: EditorAfterHistoryActions) {
 
 export type EditorAfterPointDeleteActions = EditorAfterHistoryActions & ReturnType<typeof pointDeleteActions>;
 
-// Duplicating polygon points, and opening the preset menu.
 export function pointDuplicateActions(editor: EditorAfterPointDeleteActions) {
   const { shapeRef, markLocalShapeChange, insertPolygonPointColor, setShape, commit } = editor;
   const { syncPresetForShape, setHandleSelection, getActivePolygonSelection } = editor;
@@ -508,7 +492,6 @@ export function pointDuplicateActions(editor: EditorAfterPointDeleteActions) {
 
 export type EditorAfterPointDuplicateActions = EditorAfterPointDeleteActions & ReturnType<typeof pointDuplicateActions>;
 
-// Choosing a preset shape.
 export function presetChoiceActions(editor: EditorAfterPointDuplicateActions) {
   const { markLocalShapeChange, clearPastedShapeSvgCache, selectHandle, clearSnapGuides } = editor;
   const { setCircleRadiusAngle, shapeScaleUseVariableRef, shapeScaleVariableNameRef } = editor;
@@ -524,8 +507,6 @@ export function presetChoiceActions(editor: EditorAfterPointDuplicateActions) {
     if (!preset) {
       return;
     }
-    // Picking the shape already in use changes nothing: replacing the user's
-    // own inset with the preset's would reset a value they never edited.
     if (matchPreset(shapeRef.current) === name) {
       setIsPresetOpen(false);
       window.requestAnimationFrame(() => presetButtonRef.current?.focus());
@@ -548,10 +529,6 @@ export function presetChoiceActions(editor: EditorAfterPointDuplicateActions) {
       setShapeScaleVariableName(DEFAULT_SHAPE_SCALE_VARIABLE_NAME);
       setShapeOffsetLeftVariableName(DEFAULT_SHAPE_OFFSET_LEFT_VARIABLE_NAME);
       setShapeOffsetTopVariableName(DEFAULT_SHAPE_OFFSET_TOP_VARIABLE_NAME);
-      // The default shape is an SVG, converted the way pasting it would be under
-      // Scale and the variables just reset, so choosing Shape and pasting the same
-      // SVG write the same clip-path; the SVG stays the cache's source, so Fit
-      // switches between its exact conversions.
       const cache = cacheFromPastedShapeSvgSource(DEFAULT_SHAPE_SVG);
       assert(cache !== undefined, 'choosePreset: the default shape SVG converts');
       assert(shapesClose(cache.stretch, preset), 'choosePreset: the stored Shape preset is the default SVG stretched');
@@ -574,7 +551,6 @@ export function presetChoiceActions(editor: EditorAfterPointDuplicateActions) {
 
 export type EditorAfterPresetChoiceActions = EditorAfterPointDuplicateActions & ReturnType<typeof presetChoiceActions>;
 
-// Resetting the breakpoint's clip-path, class selection, and the source label.
 export function breakpointActions(editor: EditorAfterPresetChoiceActions) {
   const { onClearRef, setIsClipPathLabelMenuOpen, clearPendingWrite } = editor;
   const { localWritePendingRef, lastWrittenRef, setClipPathStyleOrigin, styleRef } = editor;
@@ -582,7 +558,6 @@ export function breakpointActions(editor: EditorAfterPresetChoiceActions) {
   const { selectedClassNamesRef, selectionIsDefaultRef, setSelectedClassNames } = editor;
   const { closePresetDropdown, clipPathStyleOrigin } = editor;
   const resetCurrentBreakpointClipPath = async () => {
-    // Embedded mode: the parent owns the write target, so clear through it.
     if (onClearRef.current) {
       setIsClipPathLabelMenuOpen(false);
       clearPendingWrite();
@@ -614,8 +589,6 @@ export function breakpointActions(editor: EditorAfterPresetChoiceActions) {
     }
   };
 
-  // Toggle/order logic now lives in the shared ClassPicker; this just applies the
-  // resulting selection and re-reads the style for the new selector.
   const handleClassSelectionChange = (next: string[]) => {
     selectedClassNamesRef.current = next;
     selectionIsDefaultRef.current = false;
@@ -626,8 +599,6 @@ export function breakpointActions(editor: EditorAfterPresetChoiceActions) {
   };
 
   const onClipPathLabelClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    // Current → reset menu (Option-click resets immediately). Inherited → a
-    // read-only "Value comes from:" popover. None → nothing.
     if (clipPathStyleOrigin === 'none') {
       return;
     }
@@ -644,7 +615,6 @@ export function breakpointActions(editor: EditorAfterPresetChoiceActions) {
 
 export type EditorAfterBreakpointActions = EditorAfterPresetChoiceActions & ReturnType<typeof breakpointActions>;
 
-// Editing the shape as code.
 export function codeEditActions(editor: EditorAfterBreakpointActions) {
   const { codeTransitionTimerRef, setIsCodeTransitioning, setCodeValue, shape } = editor;
   const { markLocalShapeChange, clearPastedShapeSvgCache, selectHandle } = editor;

@@ -1,9 +1,46 @@
+import type { RemoteWireDocument } from '../properties/cmsRemoteTypeWire';
+import type { FontInspection, FontPlan, FontsChanged, FontsResult, FontsState } from '../properties/fonts/fontsContract';
+import type { FontCatalog } from '../properties/fonts/fontCatalog';
+import type { PackageFonts } from '../properties/fonts/fontProviderRequests';
+import type { FontCapabilities } from '../properties/fonts/fontCapabilities';
+import type { FontSample } from '../properties/fonts/fontChanges';
+import type { LiteralChanged, LiteralPlan, SettingTrace, TraceResult } from '../properties/settingTrace/settingTraceContract';
+import type { RedirectsChanged, RedirectsPlan, RedirectsResult, RedirectsSource, RedirectsState } from '../properties/redirects/redirectsContract';
+import type { ConfigChanged, ConfigOptionsState, ConfigPlan, ConfigResult, ConfigSource } from '../properties/configOptions/configOptionsContract';
+import type { JobStatus, PackageDetails, PackageFlag, PackagesPlan, PackagesResult, PackagesState, SearchHit } from '../properties/packages/packagesContract';
+import type { SeoChanged, SeoResult, SeoSourceText, SeoState } from '../properties/seo/seoContract';
+import type { GeneratedReply } from '../properties/seo/seoGenerated';
+import type { PasteImportResult } from '../properties/pasteImport';
+import type { MessageRef } from '../core/i18n/messageReference';
+import type { BreakpointSyncApplied, BreakpointSyncScan, BreakpointUsage } from '../properties/breakpointSyncPlan';
+import type { MicrophoneReport } from '../properties/microphone';
+import type { DictationStatus, DownloadOutcome } from '../properties/voice/dictationModel';
+import type { ClassUsageReply } from '../properties/classUsage';
+import type { PendingStyleMove, StyleMoveResolution } from '../properties/styleMoveJournal';
+import type { AiResults } from './aiChat';
+import type { ClaudeBillingReply } from './claudeBillingChannel';
+import type { AgentResults } from './projectAgentChannels';
+import type { CodeFormatReply, CodeIntelReply } from './codeIntel';
+import type { FileExplorerResults, FileGitState } from './fileExplorer';
+import type { FormattingResults } from './formattingChannels';
+import type { LintAuditsResults } from './lintAuditsChannels';
+import type { DesignSessionResults } from './designSession';
+import type { AppFileAnswer } from '../properties/appFiles';
+import type { AppAccessToken, AppAuthStatus } from '../properties/appAuth';
+import type { AppNetResponse } from '../properties/appNet';
 import type { AccountState } from './publishAccount';
-import type { CmsConnectionList, CmsSaveResult, SanityLoginState } from '../properties/cmsConnections';
+import type { PreviewHealth } from './previewHealth';
+import type { DevNetworkReply, DevNetworkState } from './devNetwork';
+import type { DevRestartReply } from './devServerControl';
+import type { AstroCopyCheck, AstroCopyReply, NestedSitesChoice, SiteFolderChoice } from './astroCopy';
+import type { FolderOpenChoice } from './folderOpen';
+import type { DeepLinkMessage, DeepLinkOutcome, ProjectOpenLink } from './deepLinkChannel';
+import type { CmsCheckResult, CmsConnectionList, CmsSaveResult, SanityLoginState } from '../properties/cmsConnections';
+import type { SanitySite } from '../properties/sanitySite';
+import type { ConstantEditReply, ConstantListingReply } from '../properties/cmsConstants';
 import type {
   RemoteCollection,
   RemoteAsset,
-  RemoteDocument,
   RemoteReferenceOption,
   RemoteRevision,
   RemoteDocumentList,
@@ -11,25 +48,65 @@ import type {
   RemoteResult,
 } from '../properties/cmsRemote';
 import type { LinkPreview } from '../properties/linkPreview';
+import type { MediaAccountChoices } from '../properties/mediaAccounts';
+import type { AppRelease, AppRepository, AppStaged, AppSummary, AppUpdateOutcome, AppsResult } from '../properties/apps';
+import type { AppFolderBroken } from '../properties/appFolders';
+import type { MarketplaceIndex } from '../properties/appMarketplace';
+import type { AppRepositoryPlaceReply } from '../properties/appPlace';
+import type { MediaConnectionList, MediaListing, MediaResult, MediaSaveResult } from '../properties/mediaHosting';
+import type { VideoUploadTicket } from '../properties/mediaHosting';
+import type { DataSample, PageTemplatePlan } from '../properties/pageTemplate';
+import type { EmDashProject } from '../properties/emdash';
+import type { EmDashInstallPlan, EmDashInstallResult } from '../properties/emdashInstall';
 import type { AstroRemoteEditAnswer, AstroRemoteReadAnswer } from '../properties/astroContent';
 import type { RepositoryResult } from '../ipc/publishRepository';
 import type { PublishDiscovery } from '../properties/publishDiscovery';
 import type { DesktopPublishState, PublishAvailability } from '../properties/publishState';
+import type { WorkerSetupResult } from '../properties/publishWorkerSetup';
+import type { NetlifySiteResult } from '../properties/publishNetlify';
+import type { CustomPublishResult } from '../properties/publishDeployLink';
+import type { ComponentOpError } from '../properties/componentOps';
+import type { ComponentRenameSummary } from '../properties/componentRename';
+import type { PageSettingsApplied, PageSettingsSummary } from '../properties/pageSettings';
+import type { AdapterPlan } from '../properties/adapterPlan';
+import type { HostingApplied, HostingFacts, HostingPlan } from '../properties/siteHosting';
+import type { IntegrationApplied, IntegrationPlan, IntegrationsView } from '../properties/siteIntegrations';
+import type { PageBulkRemoveApplied, PageBulkRemoveSummary } from '../properties/pageBulkRemove';
+import type { WireTemplateReading } from '../properties/pageTemplateReading';
+import type { ComponentRemovalPreview } from '../properties/componentRemoval';
 import type { MetadataFile } from '../properties/projectMetadata';
+import type { InstructionListing, InstructionWriteResult } from '../properties/instructions';
+import type { LengthUnit } from '../properties/lengthUnit';
 import type { SelectorRemoval, SelectorReport } from '../properties/selectorUsage';
 import type { ConversionResult } from './assetConversion';
 import type { CommitDiffResult } from './gitCommitDiff';
-import type { StudioStatus, StudioInstallResult } from './studioSetup';
+import type { CommitAvatarResult } from './commitAvatars';
+import type { GitHubUserSearchResult } from './githubUserSearch';
+import type { StudioStatus, StudioInstallResult, StudioAuthResult } from './studioSetup';
 import type { StudioInstallProgress } from './studioProgress';
+import type { StudioRestoreResult, StudioUpgradeCheck, StudioUpgradeResult } from './studioUpgrade';
+import type { UpdateEvent, UpdateState } from './updateState';
+import type { AppSecretScan } from '../properties/appSecrets';
+import type { SecretsListing, SecretsResult, SecretValue } from '../properties/secrets';
+import type { McpCodexState, McpListing, McpResult, McpText } from '../properties/mcp';
+import type { McpServerConfig } from '../properties/mcpConfig';
+import type { AppSettingValues } from '../properties/appSettings';
+import type { AppEditOutcome, AppMember, AppPerson } from '../properties/appsRpc';
+import type { AppRepositoryStatus, AppShareOutcome, AppVisibilityOutcome, MarketplacePrecheck, MarketplaceSubmissionOutcome } from '../properties/appPublish';
 
 export interface StudioEventResults {
   readonly 'studio:progress': StudioInstallProgress;
+  readonly 'update:state': UpdateEvent;
 }
 import type { ComponentProperties } from '../properties/propertyEditing';
+import type { PropertyRemovalPreview } from '../properties/propertyRemoval';
 import type { PreviewVerdict } from '../page/previewToken';
 import type { Result } from '../core/result';
 import type { Digest } from '../core/brand';
 import type { Data } from '../core/boundary';
+import type { GitHubStartInspection, GitHubStartProblem, GitHubStartRepository } from './githubStart';
+import type { DependencyInstallState } from './dependencyInstall';
+import type { DynamicComponentsReply } from '../page/dynamicComponents';
 import {
   type WireAssetEntry,
   type WireCmsFile,
@@ -60,7 +137,6 @@ import {
   type WireSchemaField,
   type WireStyleFile,
 } from './ipcWire';
-// Every wire shape is still answered here, where callers import it from.
 export type * from './ipcWire';
 
 export type WirePageRead =
@@ -73,15 +149,8 @@ export type WirePageRead =
       readonly bail: undefined | WireParseBail;
     };
 
-/** A page read from disk: the parse plus the SHA-256 of the exact bytes read. */
 export type WirePageDiskRead = WirePageRead & { readonly checksum: string };
 
-/** A page write that did not happen, or may have. Every variant left the page
- * file untouched, except `write-race`, where another writer replaced it after
- * Stacki's write, and `uncertain`, where the write may have landed and a
- * comparison could not tell (plan §3.5). `backpressured` means the page's
- * actor queue was full: the edit was never accepted and stays unsaved (plan
- * §7). A refusal of the edit itself is `rejected` (WirePageEditError). */
 export type WirePageWriteFailure =
   | { readonly code: 'missing'; readonly message: string }
   | { readonly code: 'filesystem'; readonly message: string }
@@ -89,9 +158,6 @@ export type WirePageWriteFailure =
   | { readonly code: 'uncertain'; readonly message: string }
   | { readonly code: 'backpressured'; readonly message: string };
 
-/** Why a visual edit did not apply (step 6). `rejected` carries the actor's
- * reason, for the notice (plan §7), and the checksum on disk when it could be
- * read; the rest are the page-write failures. */
 export type WirePageEditError =
   | {
       readonly code: 'rejected';
@@ -101,8 +167,6 @@ export type WirePageEditError =
     }
   | WirePageWriteFailure;
 
-/** An applied edit: the page as written, and the inverse hunks Undo submits
- * against its checksum (byte spans of these bytes). */
 export type WirePageEdit =
   | ({
       readonly ok: true;
@@ -113,16 +177,34 @@ export type WirePageEdit =
     } & WirePageDiskRead)
   | { readonly ok: false; readonly error: WirePageEditError };
 
-export interface IpcResults {
+export interface IpcResults extends AiResults, AgentResults, FileExplorerResults, FormattingResults, LintAuditsResults, DesignSessionResults {
+  readonly 'ai:billing': ClaudeBillingReply;
+  readonly 'codeIntel:request': CodeIntelReply;
+  readonly 'code:format': CodeFormatReply;
   readonly 'project:createDefaultsCanvas': { readonly file: string };
   readonly 'project:removeDefaultsCanvas': undefined;
+  readonly 'instructions:create': InstructionWriteResult;
+  readonly 'instructions:createFolder': InstructionWriteResult;
+  readonly 'instructions:list': InstructionListing;
+  readonly 'instructions:read': InstructionWriteResult;
+  readonly 'instructions:reveal': { readonly ok: true };
+  readonly 'instructions:write': InstructionWriteResult;
   readonly 'project:metadata': Result<MetadataFile>;
   readonly 'project:writeMetadata': Result<MetadataFile>;
+  readonly 'project:pickFolder':
+    { readonly kind: 'canceled' } | { readonly kind: 'picked'; readonly path: string } | { readonly kind: 'outside'; readonly message: string };
+  readonly 'roles:identity': { readonly login: undefined | string };
+  readonly 'github:searchUsers': GitHubUserSearchResult;
   readonly 'studio:status': StudioStatus;
   readonly 'studio:install': StudioInstallResult;
+  readonly 'studio:setAuth': StudioAuthResult;
+  readonly 'studio:upgrade': StudioUpgradeResult;
+  readonly 'studio:upgradeCheck': StudioUpgradeCheck;
+  readonly 'studio:restore': StudioRestoreResult;
   readonly 'component:properties': Result<ComponentProperties>;
   readonly 'component:editProperties': Result<ComponentProperties & { readonly undo: string }>;
   readonly 'component:revertProperties': Result<{ readonly undo: string }>;
+  readonly 'component:previewPropertyRemoval': Result<PropertyRemovalPreview>;
   readonly 'assets:delete':
     | {
         readonly ok: false;
@@ -151,6 +233,7 @@ export interface IpcResults {
       }
     | {
         readonly ok: true;
+        readonly rel: string;
       };
   readonly 'assets:pickUpload': {
     readonly added: number;
@@ -161,6 +244,9 @@ export interface IpcResults {
   readonly 'assets:convert': ConversionResult;
   readonly 'assets:rename': {
     readonly ok: true;
+  };
+  readonly 'assets:importPasted': {
+    readonly results: ReadonlyArray<PasteImportResult>;
   };
   readonly 'assets:upload': {
     readonly added: number;
@@ -179,6 +265,7 @@ export interface IpcResults {
         readonly asset: string;
         readonly value?: never;
       };
+  readonly 'cms:constants': ConstantListingReply;
   readonly 'cms:create': {
     readonly rel: string;
   };
@@ -186,6 +273,7 @@ export interface IpcResults {
     readonly ok: true;
     readonly rewritten: ReadonlyArray<string>;
   };
+  readonly 'cms:editConstants': ConstantEditReply;
   readonly 'cms:list': {
     readonly files: ReadonlyArray<WireCmsFile>;
   };
@@ -211,10 +299,26 @@ export interface IpcResults {
     readonly rel: string;
     readonly name: string;
     readonly checksum: Digest;
+    readonly folders: readonly string[];
   };
+  readonly 'component:planRename': Result<ComponentRenameSummary>;
+  readonly 'component:rename': Result<ComponentRenameSummary & { readonly undo: string }>;
+  readonly 'component:revertRename': Result<{ readonly files: number }>;
+  readonly 'component:duplicate': Result<
+    { readonly kind: 'component' | 'folder'; readonly path: string; readonly name: string; readonly files: number },
+    ComponentOpError
+  >;
+  readonly 'component:planRemove': Result<ComponentRemovalPreview, ComponentOpError>;
+  readonly 'component:remove': Result<{ readonly name: string; readonly files: number; readonly undo: string }, ComponentOpError>;
+  readonly 'component:restoreRemoved': Result<{ readonly files: number; readonly metadata: 'restored' | 'kept' | 'untouched' }, ComponentOpError>;
   readonly 'component:discard': {
     readonly outcome: 'deleted' | 'edited' | 'missing';
   };
+  readonly 'component:classUsage': ClassUsageReply;
+  readonly 'styleMove:record': { readonly ok: true };
+  readonly 'styleMove:clear': { readonly ok: true };
+  readonly 'styleMove:pending': { readonly pending: PendingStyleMove | undefined };
+  readonly 'styleMove:resolve': StyleMoveResolution;
   readonly 'component:usage': {
     readonly files: ReadonlyArray<WireUsageFile>;
     readonly total: number;
@@ -248,15 +352,19 @@ export interface IpcResults {
     readonly entries: ReadonlyArray<WireEntry>;
     readonly readOnly: boolean;
     readonly reason?: undefined | string;
+    readonly reasonRef?: undefined | MessageRef;
     readonly idsAreGuesses?: boolean;
     readonly idNote?: undefined | string;
+    readonly idNoteRef?: undefined | MessageRef;
     readonly shape?: string;
     readonly parsed?: boolean;
     readonly parserNote?: undefined | string;
+    readonly parserNoteRef?: undefined | MessageRef;
     readonly collection: WireCollection;
   };
   readonly 'content:remoteEdit': RemoteResult<AstroRemoteEditAnswer>;
   readonly 'content:remoteRead': RemoteResult<AstroRemoteReadAnswer>;
+  readonly 'cmsRest:request': RemoteResult<unknown>;
   readonly 'content:rename': {
     readonly renamed: boolean;
     readonly pointers: number;
@@ -278,6 +386,8 @@ export interface IpcResults {
     readonly entry: Data;
     readonly error?: undefined | string;
   };
+  readonly 'audit:render': { readonly ok: true; readonly status: number; readonly html: string } | { readonly ok: false; readonly message: string };
+  readonly 'audit:measure': { readonly ok: true; readonly measurement: unknown } | { readonly ok: false; readonly message: string };
   readonly 'content:sampleValue': {
     readonly value: Data;
     readonly error?: undefined | string;
@@ -296,12 +406,14 @@ export interface IpcResults {
   readonly 'css:addSection': {
     readonly ok: boolean;
     readonly error?: string;
+    readonly errorRef?: MessageRef | undefined;
     readonly stale?: boolean;
     readonly title?: string;
   };
   readonly 'css:addVariables': {
     readonly ok: boolean;
     readonly error?: string;
+    readonly errorRef?: MessageRef | undefined;
     readonly name?: string;
     readonly changed?: boolean;
   };
@@ -309,10 +421,12 @@ export interface IpcResults {
     readonly ok: boolean;
     readonly stale?: boolean;
     readonly error?: string;
+    readonly errorRef?: MessageRef | undefined;
   };
   readonly 'css:moveVariables': {
     readonly ok: boolean;
     readonly error?: string;
+    readonly errorRef?: MessageRef | undefined;
     readonly name?: string;
     readonly changed?: boolean;
   };
@@ -320,22 +434,44 @@ export interface IpcResults {
     readonly ok: boolean;
     readonly stale?: boolean;
     readonly error?: string;
+    readonly errorRef?: MessageRef | undefined;
+  };
+  readonly 'breakpointSync:scan': {
+    readonly ok: boolean;
+    readonly scan?: BreakpointSyncScan;
+    readonly error?: string;
+  };
+  readonly 'breakpointSync:usage': {
+    readonly ok: boolean;
+    readonly usage?: BreakpointUsage;
+    readonly error?: string;
+  };
+  readonly 'breakpointSync:apply': BreakpointSyncApplied;
+  readonly 'breakpointSync:restore': {
+    readonly ok: boolean;
+    readonly restored?: number;
+    readonly skipped?: number;
+    readonly error?: string;
   };
   readonly 'css:renameVariables': {
     readonly ok: boolean;
     readonly files?: number;
     readonly occurrences?: number;
+    readonly paths?: ReadonlyArray<string>;
     readonly error?: string;
+    readonly errorRef?: MessageRef | undefined;
   };
   readonly 'css:setSectionTitle': {
     readonly ok: boolean;
     readonly stale?: boolean;
     readonly error?: string;
+    readonly errorRef?: MessageRef | undefined;
   };
   readonly 'css:setVariable': {
     readonly ok: boolean;
     readonly stale?: boolean;
     readonly error?: string;
+    readonly errorRef?: MessageRef | undefined;
   };
   readonly 'css:variables':
     | {
@@ -356,6 +492,8 @@ export interface IpcResults {
     readonly requires: undefined | string;
     readonly launchedFromGui: boolean;
   };
+  readonly 'dev:inspect': PreviewHealth;
+  readonly 'dev:network': DevNetworkState;
   readonly 'dev:probe': {
     readonly ok: boolean;
     readonly status: number;
@@ -379,6 +517,8 @@ export interface IpcResults {
         readonly bare: boolean;
         readonly external?: never;
       };
+  readonly 'dev:setNetwork': DevNetworkReply;
+  readonly 'dev:restartServer': DevRestartReply;
   readonly 'dev:stop': {
     readonly ok: true;
   };
@@ -407,6 +547,7 @@ export interface IpcResults {
     | {
         readonly restored: boolean;
         readonly error: string;
+        readonly errorRef?: MessageRef | undefined;
         readonly parkedFrom: undefined | string;
         readonly ok: true;
         readonly from: string;
@@ -446,6 +587,7 @@ export interface IpcResults {
     readonly atEnd: boolean;
   };
   readonly 'git:commitDiff': CommitDiffResult;
+  readonly 'git:avatars': CommitAvatarResult;
   readonly 'git:merge': WireMergeOutcome;
   readonly 'git:park': {
     readonly ok: true;
@@ -453,8 +595,19 @@ export interface IpcResults {
     readonly branch: undefined | string;
   };
   readonly 'git:repositories': readonly string[];
-  readonly 'git:clone': IpcResults['project:openDialog'];
+  readonly 'git:clone':
+    | { readonly canceled: true }
+    | { readonly canceled: false; readonly error: string; readonly errorRef?: MessageRef | undefined }
+    | { readonly canceled: false; readonly projectPath: string }
+    | { readonly canceled: false; readonly nested: NestedSitesChoice };
   readonly 'git:connect': IpcResults['git:publish'];
+  readonly 'github:startStatus': { readonly connected: boolean };
+  readonly 'github:startRepositories': readonly GitHubStartRepository[];
+  readonly 'github:startInspect': Result<GitHubStartInspection, GitHubStartProblem>;
+  readonly 'github:startCreate': Result<{ readonly projectPath: string }, GitHubStartProblem>;
+  readonly 'deps:ensure': DependencyInstallState;
+  readonly 'deps:retry': DependencyInstallState;
+  readonly 'deps:output': { readonly log: string; readonly running: boolean };
   readonly 'publish:start': DesktopPublishState;
   readonly 'publish:state': DesktopPublishState;
   readonly 'publish:availability': PublishAvailability;
@@ -462,24 +615,85 @@ export interface IpcResults {
   readonly 'publish:repository': RepositoryResult;
   readonly 'publish:discover': PublishDiscovery;
   readonly 'publish:account': AccountState;
+  readonly 'publish:workerSetup': WorkerSetupResult;
+  readonly 'publish:netlifySite': NetlifySiteResult;
+  readonly 'publish:custom': CustomPublishResult;
   readonly 'cmsConnections:list': CmsConnectionList;
   readonly 'cmsConnections:save': CmsSaveResult;
   readonly 'cmsConnections:remove': CmsConnectionList;
+  readonly 'cmsConnections:check': CmsCheckResult;
   readonly 'cmsConnections:sanityLogin': SanityLoginState;
+  readonly 'cmsConnections:sanitySite': SanitySite;
   readonly 'cmsRemote:collections': RemoteResult<readonly RemoteCollection[]>;
   readonly 'cmsRemote:documents': RemoteResult<RemoteDocumentList>;
   readonly 'cmsRemote:create': RemoteResult<RemoteDocumentSummary>;
   readonly 'cmsRemote:delete': RemoteResult<number>;
   readonly 'cmsRemote:move': RemoteResult<RemoteDocumentList>;
-  readonly 'cmsRemote:document': RemoteResult<RemoteDocument>;
-  readonly 'cmsRemote:template': RemoteResult<RemoteDocument>;
-  readonly 'cmsRemote:write': RemoteResult<RemoteDocument>;
-  readonly 'cmsRemote:act': RemoteResult<RemoteDocument | undefined>;
+  readonly 'cmsRemote:document': RemoteResult<RemoteWireDocument>;
+  readonly 'cmsRemote:template': RemoteResult<RemoteWireDocument>;
+  readonly 'cmsRemote:write': RemoteResult<RemoteWireDocument>;
+  readonly 'cmsRemote:act': RemoteResult<RemoteWireDocument | undefined>;
   readonly 'cmsRemote:history': RemoteResult<readonly RemoteRevision[]>;
-  readonly 'cmsRemote:restore': RemoteResult<RemoteDocument>;
+  readonly 'cmsRemote:restore': RemoteResult<RemoteWireDocument>;
   readonly 'cmsRemote:references': RemoteResult<readonly RemoteReferenceOption[]>;
   readonly 'cmsRemote:upload': RemoteResult<RemoteAsset | undefined>;
   readonly 'cmsRemote:linkPreview': RemoteResult<LinkPreview | undefined>;
+  readonly 'apps:list': AppsResult<readonly AppSummary[]>;
+  readonly 'apps:pickFile': AppsResult<AppStaged | undefined>;
+  readonly 'apps:stageGitHub': AppsResult<AppStaged>;
+  readonly 'apps:githubRepositories': AppsResult<readonly AppRepository[]>;
+  readonly 'apps:githubReleases': AppsResult<readonly AppRelease[]>;
+  readonly 'apps:commit': AppsResult<AppSummary>;
+  readonly 'apps:discard': { readonly ok: true };
+  readonly 'apps:uninstall': AppsResult<readonly AppSummary[]>;
+  readonly 'apps:checkUpdates': AppsResult<readonly AppUpdateOutcome[]>;
+  readonly 'apps:applyUpdate': AppsResult<AppSummary>;
+  readonly 'apps:folders': AppsResult<readonly AppFolderBroken[]>;
+  readonly 'apps:revealFolder': { readonly ok: true };
+  readonly 'apps:marketplace': AppsResult<MarketplaceIndex>;
+  readonly 'apps:installMarketplace': AppsResult<AppSummary>;
+  readonly 'apps:setAutoUpdate': AppsResult<readonly AppSummary[]>;
+  readonly 'apps:repositoryVisibility': AppsResult<AppRepositoryPlaceReply>;
+  readonly 'apps:scanSecrets': AppsResult<AppSecretScan>;
+  readonly 'apps:repositoryStatus': AppsResult<AppRepositoryStatus>;
+  readonly 'apps:makePublic': AppsResult<AppVisibilityOutcome>;
+  readonly 'apps:addLicense': AppsResult<AppRepositoryStatus>;
+  readonly 'apps:share': AppsResult<AppShareOutcome>;
+  readonly 'apps:switchSource': AppsResult<AppSummary>;
+  readonly 'apps:checkMarketplace': AppsResult<MarketplacePrecheck>;
+  readonly 'apps:submitMarketplace': AppsResult<MarketplaceSubmissionOutcome>;
+  readonly 'apps:readSettings': AppsResult<AppSettingValues>;
+  readonly 'apps:writeSettings': AppsResult<AppSettingValues>;
+  readonly 'apps:fileStamps': { readonly stamps: readonly ({ readonly mtimeMs: number; readonly sizeBytes: number } | undefined)[] };
+  readonly 'apps:storageGet': AppsResult<{ readonly value: string | undefined }>;
+  readonly 'apps:storageSet': AppsResult<AppEditOutcome>;
+  readonly 'apps:storageKeys': AppsResult<readonly string[]>;
+  readonly 'apps:storageWatch': { readonly ok: true };
+  readonly 'apps:person': AppsResult<AppPerson>;
+  readonly 'apps:people': AppsResult<readonly AppMember[]>;
+  readonly 'apps:hostVersion': { readonly version: string };
+  readonly 'apps:canvasSnapshot': AppsResult<{ readonly url: string; readonly width: number; readonly height: number }>;
+  readonly 'apps:files': AppsResult<AppFileAnswer>;
+  readonly 'apps:authConnect': AppsResult<AppAuthStatus>;
+  readonly 'apps:authStatus': AppsResult<readonly AppAuthStatus[]>;
+  readonly 'apps:authToken': AppsResult<AppAccessToken>;
+  readonly 'apps:authDisconnect': AppsResult<readonly AppAuthStatus[]>;
+  readonly 'apps:netFetch': AppsResult<AppNetResponse>;
+  readonly 'mediaHosting:connections': MediaConnectionList;
+  readonly 'mediaHosting:save': MediaSaveResult;
+  readonly 'mediaHosting:remove': MediaConnectionList;
+  readonly 'mediaHosting:discover': MediaResult<MediaAccountChoices>;
+  readonly 'mediaHosting:connectAccount': MediaSaveResult;
+  readonly 'mediaHosting:list': MediaResult<MediaListing>;
+  readonly 'mediaHosting:videoUpload': MediaResult<VideoUploadTicket>;
+  readonly 'mediaHosting:pickUpload': MediaResult<MediaListing | undefined>;
+  readonly 'mediaHosting:upload': MediaResult<MediaListing>;
+  readonly 'mediaHosting:createFolder': MediaResult<MediaListing>;
+  readonly 'mediaHosting:rename': MediaResult<MediaListing>;
+  readonly 'mediaHosting:delete': MediaResult<MediaListing>;
+  readonly 'mediaHosting:reorder': MediaResult<MediaListing>;
+  readonly 'mediaHosting:replace': MediaResult<MediaListing | undefined>;
+  readonly 'assets:replace': MediaResult<boolean>;
   readonly 'git:publish': {
     readonly ok: true;
     readonly url: undefined | string;
@@ -495,6 +709,7 @@ export interface IpcResults {
     readonly ok: boolean;
     readonly missing?: boolean;
     readonly message?: string;
+    readonly messageRef?: MessageRef | undefined;
   };
   readonly 'git:restoreProject': {
     readonly ok: boolean;
@@ -504,6 +719,7 @@ export interface IpcResults {
     WireStatusFile &
       WireFileDescription & {
         readonly from: undefined | string;
+        readonly state?: FileGitState | undefined;
       }
   >;
   readonly 'git:unpark':
@@ -514,8 +730,28 @@ export interface IpcResults {
     | {
         readonly restored: boolean;
         readonly error: string;
+        readonly errorRef?: MessageRef | undefined;
       };
   readonly 'git:worktrees': ReadonlyArray<WireWorktreeInfo>;
+  readonly 'dictation:status': DictationStatus;
+  readonly 'dictation:download': DownloadOutcome;
+  readonly 'dictation:cancel': {
+    readonly ok: true;
+  };
+  readonly 'dictation:remove': {
+    readonly kind: 'removed';
+  };
+  readonly 'dictation:reveal': {
+    readonly ok: true;
+  };
+  readonly 'locale:set': {
+    readonly saved: boolean;
+  };
+  readonly 'microphone:openSettings': {
+    readonly ok: true;
+  };
+  readonly 'microphone:request': MicrophoneReport;
+  readonly 'microphone:status': MicrophoneReport;
   readonly 'native:copy': {
     readonly ok: true;
   };
@@ -534,6 +770,78 @@ export interface IpcResults {
   readonly 'page:delete': {
     readonly ok: true;
   };
+  readonly 'pageTemplate:create': RemoteResult<{ readonly pagePath: string }>;
+  readonly 'pageTemplate:plan': RemoteResult<PageTemplatePlan>;
+  readonly 'pageTemplate:sample': RemoteResult<DataSample>;
+  readonly 'project:setEnv': RemoteResult<{ readonly gitignore: 'already-ignored' | 'added' }>;
+  readonly 'secrets:list': SecretsResult<SecretsListing>;
+  readonly 'secrets:read': SecretsResult<SecretValue>;
+  readonly 'secrets:apply': SecretsResult<SecretsListing>;
+  readonly 'secrets:ignore': SecretsResult<SecretsListing>;
+  readonly 'mcp:read': McpResult<McpListing>;
+  readonly 'mcp:readText': McpResult<McpText>;
+  readonly 'mcp:reveal': McpResult<McpServerConfig>;
+  readonly 'mcp:apply': McpResult<McpListing>;
+  readonly 'mcp:saveText': McpResult<McpListing>;
+  readonly 'mcp:readCodex': McpCodexState;
+  readonly 'mcp:revealCodex': McpResult<McpServerConfig>;
+  readonly 'mcp:applyCodex': McpResult<McpCodexState>;
+  readonly 'emdash:project': EmDashProject;
+  readonly 'seo:read': SeoState;
+  readonly 'seo:change': SeoResult<SeoChanged>;
+  readonly 'seo:setUp': SeoResult<SeoChanged>;
+  readonly 'seo:revert': SeoResult<SeoChanged>;
+  readonly 'seo:readSource': SeoResult<SeoSourceText>;
+  readonly 'seo:saveSource': SeoResult<SeoChanged>;
+  readonly 'fonts:read': FontsResult<FontsState>;
+  readonly 'fonts:inspect': FontsResult<FontInspection>;
+  readonly 'fonts:choose': FontsResult<FontInspection>;
+  readonly 'fonts:preview': FontsResult<FontPlan>;
+  readonly 'fonts:setUp': FontsResult<FontsChanged>;
+  readonly 'fonts:revert': FontsResult<FontsChanged>;
+  readonly 'fonts:previewChange': FontsResult<FontPlan>;
+  readonly 'fonts:change': FontsResult<FontsChanged>;
+  readonly 'fonts:recover': FontsResult<FontsChanged>;
+  readonly 'fonts:catalog': FontsResult<FontCatalog>;
+  readonly 'fonts:packageFonts': FontsResult<PackageFonts>;
+  readonly 'fonts:onlinePreview': FontsResult<{ readonly bytes: Uint8Array }>;
+  readonly 'fonts:sample': FontsResult<FontSample>;
+  readonly 'fonts:capabilities': FontsResult<FontCapabilities>;
+  readonly 'fonts:fileSample': FontsResult<FontSample>;
+  readonly 'redirects:read': RedirectsResult<RedirectsState>;
+  readonly 'redirects:preview': RedirectsResult<RedirectsPlan>;
+  readonly 'redirects:change': RedirectsResult<RedirectsChanged>;
+  readonly 'redirects:revert': RedirectsResult<RedirectsChanged>;
+  readonly 'redirects:readSource': RedirectsResult<RedirectsSource>;
+  readonly 'redirects:saveSource': RedirectsResult<RedirectsChanged>;
+  readonly 'trace:read': TraceResult<SettingTrace>;
+  readonly 'trace:preview': TraceResult<LiteralPlan>;
+  readonly 'trace:change': TraceResult<LiteralChanged>;
+  readonly 'trace:revert': TraceResult<LiteralChanged>;
+  readonly 'config:read': ConfigResult<ConfigOptionsState>;
+  readonly 'config:preview': ConfigResult<ConfigPlan>;
+  readonly 'config:change': ConfigResult<ConfigChanged>;
+  readonly 'config:revert': ConfigResult<ConfigChanged>;
+  readonly 'config:readSource': ConfigResult<ConfigSource>;
+  readonly 'config:saveSource': ConfigResult<ConfigChanged>;
+  readonly 'packages:read': PackagesResult<PackagesState>;
+  readonly 'packages:consent': PackagesResult<PackagesState>;
+  readonly 'packages:check': PackagesResult<PackagesState>;
+  readonly 'packages:search': PackagesResult<readonly SearchHit[]>;
+  readonly 'packages:details': PackagesResult<PackageDetails>;
+  readonly 'packages:flags': PackagesResult<readonly PackageFlag[]>;
+  readonly 'packages:plan': PackagesResult<PackagesPlan>;
+  readonly 'packages:start': PackagesResult<{ readonly id: string }>;
+  readonly 'packages:job': PackagesResult<JobStatus>;
+  readonly 'packages:cancel': PackagesResult<{ readonly cancelled: true }>;
+  readonly 'seo:generated': GeneratedReply;
+  readonly 'seo:build': GeneratedReply;
+  readonly 'seo:cancelBuild': { readonly ok: true };
+  readonly 'emdash:installPlan': EmDashInstallPlan;
+  readonly 'emdash:install': EmDashInstallResult;
+  readonly 'emdash:installCancel': { readonly ok: true };
+  readonly 'emdash:adminUrl': { readonly url: string | undefined };
+  readonly 'page:dynamicComponents': DynamicComponentsReply;
   readonly 'page:dynamicPaths':
     | {
         readonly entries: ReadonlyArray<never>;
@@ -554,6 +862,22 @@ export interface IpcResults {
     readonly relative: string;
     readonly srcRelative: undefined | string;
   };
+  readonly 'page:planSettings': Result<PageSettingsSummary>;
+  readonly 'page:applySettings': Result<PageSettingsApplied>;
+  readonly 'page:revertSettings': Result<{ readonly files: number }>;
+  readonly 'page:planRemoveMany': Result<PageBulkRemoveSummary>;
+  readonly 'page:removeMany': Result<PageBulkRemoveApplied>;
+  readonly 'page:readTemplate': WireTemplateReading;
+  readonly 'page:retargetTemplate': Result<PageSettingsApplied>;
+  readonly 'page:setRendering': Result<PageSettingsApplied>;
+  readonly 'page:planAdapter': Result<AdapterPlan>;
+  readonly 'page:addAdapter': Result<PageSettingsApplied>;
+  readonly 'site:readHosting': Result<HostingFacts>;
+  readonly 'site:planHosting': Result<HostingPlan>;
+  readonly 'site:applyHosting': Result<HostingApplied>;
+  readonly 'site:readIntegrations': Result<IntegrationsView>;
+  readonly 'site:planIntegration': Result<IntegrationPlan>;
+  readonly 'site:applyIntegration': Result<IntegrationApplied>;
   readonly 'page:move': {
     readonly newPath: string;
   };
@@ -583,7 +907,6 @@ export interface IpcResults {
         readonly ref: string;
         readonly reused: false;
       };
-  // Whether a canvas rendering's files are still the bytes its stamps name (step 7).
   readonly 'preview:check': PreviewVerdict;
   readonly 'preview:stop': {
     readonly ok: true;
@@ -604,22 +927,14 @@ export interface IpcResults {
   readonly 'project:injectedRoutes': {
     readonly routes: ReadonlyArray<WireInjectedRoute>;
   };
-  readonly 'project:openDialog':
-    | {
-        readonly canceled: true;
-        readonly error?: never;
-        readonly projectPath?: never;
-      }
-    | {
-        readonly canceled: false;
-        readonly error: string;
-        readonly projectPath?: never;
-      }
-    | {
-        readonly canceled: false;
-        readonly projectPath: string;
-        readonly error?: never;
-      };
+  readonly 'project:openSiteDialog': SiteFolderChoice;
+  readonly 'project:inspectFolder': FolderOpenChoice;
+  readonly 'project:takeOpenedFolders': readonly FolderOpenChoice[];
+  readonly 'deepLink:take': readonly DeepLinkMessage[];
+  readonly 'deepLink:answer': DeepLinkOutcome;
+  readonly 'deepLink:projectLink': ProjectOpenLink;
+  readonly 'project:checkAstroCopy': AstroCopyCheck;
+  readonly 'project:createAstroCopy': AstroCopyReply;
   readonly 'project:parentDialog':
     | {
         readonly canceled: true;
@@ -656,6 +971,7 @@ export interface IpcResults {
         | {
             readonly options: ReadonlyArray<string>;
           };
+      readonly rootComponent: undefined | string;
       readonly hasRest: boolean;
       readonly path: string;
       readonly name: string;
@@ -680,6 +996,7 @@ export interface IpcResults {
         | {
             readonly options: ReadonlyArray<string>;
           };
+      readonly rootComponent: undefined | string;
       readonly hasRest: boolean;
       readonly path: string;
       readonly name: string;
@@ -688,6 +1005,7 @@ export interface IpcResults {
     }>;
     readonly pageFolders: ReadonlyArray<string>;
     readonly trailingSlash: string;
+    readonly lengthUnit: LengthUnit;
   };
   readonly 'recents:add': {
     readonly ok: true;
@@ -715,6 +1033,10 @@ export interface IpcResults {
   readonly 'recents:remove': {
     readonly ok: true;
   };
+  readonly 'update:act': {
+    readonly ok: true;
+  };
+  readonly 'update:read': UpdateState;
   readonly 'selection:copy':
     | {
         readonly ok: false;
@@ -727,10 +1049,12 @@ export interface IpcResults {
   readonly 'settings:get': {
     readonly sound: boolean;
     readonly usageCountsEnabled: boolean;
+    readonly appsPersonHidden: boolean;
   };
   readonly 'settings:set': {
     readonly sound: boolean;
     readonly usageCountsEnabled: boolean;
+    readonly appsPersonHidden: boolean;
     readonly saved: boolean;
   };
   readonly 'shell:openExternal': {

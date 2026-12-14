@@ -1,54 +1,18 @@
-// The page as the editor knows it: the regions its markers enclose, the paths
-// tagged onto rendered elements, the instance being edited, and the preview
-// token that says which rendering the frame shows. Lowest of the frame's
-// modules; the measuring, reporting and hit-testing above it read this state.
 
 import { assert } from '../../shared/core/assert';
 import type { Box, Rect, TaggedPlace } from './frameBasics';
 import { PRELOAD_LIMITS, isChildNode, isComment, isElement, isText } from './frameBasics';
+import { isIterationData, recordIterationMarks } from './frameIterations';
+import { parentPath } from './framePaths';
+import { PREVIEW_STAMP_PREFIX, parseStampData, type FrameRenderProblem } from '../../shared/page/previewToken';
 
-// --- Node outlines --------------------------------------------------------
-// Pages served through the app's marker plugin wrap every model node in
-// <!--avb-s:path--> / <!--avb-e:path--> comment pairs. Record each pair's
-// run of sibling DOM nodes, then take the markers out.
-//
-// Comments, not elements: a <template> counts for :nth-child, :first-child,
-// + and ~ like anything else, so the markers this replaced shifted the
-// page's own structural selectors for as long as they were in the DOM —
-// through first paint, since they can only be removed once the run has been
-// recorded. A comment is invisible to all of those. A node in a named slot
-// is marked the same way: its markers have to carry the `slot` attribute to
-// travel with it, and a <Fragment slot="…" set:html> carries the attribute
-// while putting nothing but the comment in the slot.
-//
-// A <template> is still READ as a marker below. Nothing writes one any more,
-// but a page served by a dev server that started before this app was updated
-// still has them, and a canvas that suddenly could not read its own markers
-// would be a blank navigator with no way to tell why.
-//
-// The app tracks paths; their rects are pushed back on scroll/resize/DOM
-// changes, and hovering the page reports the deepest node under the cursor.
-export const regions = new Map<string, Node[][]>(); // path -> [ [node, ...], ... ]
+export const regions = new Map<string, Node[][]>();
 export let trackedPaths: string[] = [];
-// The file the app is addressing: empty for the page, or a component's
-// namespace while one is open. Every .astro under src carries markers now,
-// so hover and click must resolve within the file being edited.
 export let activeScope = '';
 export const inScope = (nodePath: string) => (activeScope ? nodePath.startsWith(activeScope) : !nodePath.includes('|'));
 
-// Which rendered copy of the open component is being edited. A component
-// used inside a loop renders once per item, and drilling into one card
-// means THAT card — so everything below (outlines, hit testing, the classes
-// the style panel reads) narrows to the nodes that one instance put on the
-// page. Its siblings stay as dim and as unclickable as the rest of it.
 export let focusPath = '';
 export let focusOcc = 0;
-// A run whose every node has left the document isn't an instance any more:
-// a patched page collects fresh runs and leaves the old ones in the map.
-// Content decides it when the run has any: a patch that removes a card can
-// leave the blank text beside it in place, and that whitespace alone kept
-// the removed card's run answering for its path. A run of nothing but
-// whitespace (a comment's region) is live while that whitespace is.
 const isLive = (run: Node[]) => {
   const content = run.filter((node) => isElement(node) || (isText(node) && node.textContent.trim() !== ''));
   if (content.length > 0) {
@@ -56,20 +20,12 @@ const isLive = (run: Node[]) => {
   }
   return run.some((node) => node.isConnected);
 };
-// Undefined until asked, then the answer: no roots (nothing to narrow) or
-// the run of nodes the focused instance rendered. Recomputed whenever the
-// DOM moves — a patched page rebuilds the regions these come from.
 let focusCache: { readonly roots: Node[] | undefined } | undefined;
 
-// The focused instance is worked out again on its next read: the page moved,
-// was rebuilt, or the app focused another.
 export function resetFocusCache(): void {
   focusCache = undefined;
 }
 
-// What the app tracks, set as one by its `avb:track` message: the paths it
-// watches, the scope that decides what is hit-testable, and the instance
-// being edited.
 export function setTracking(next: { readonly paths: string[]; readonly scope: string; readonly focus: string; readonly occurrence: number }): void {
   trackedPaths = next.paths;
   activeScope = next.scope;
@@ -83,36 +39,9 @@ export const focusRoots = (): Node[] | undefined => {
   focusCache = { roots: undefined };
   if (focusPath) {
     const runs = (regions.get(focusPath) || []).filter(isLive);
-    // Any run at all is the instance that was opened, and everything below —
-    // outlines, hit testing, what a scroll-to aims at — should mean THAT one.
-    // This used to require two: with `<Button/>` written three times in a
-    // page, each has its own path, so the one that was opened has a single
-    // run, no narrowing happened, and the component's own paths resolved to
-    // all three instances at once — three outlines on screen, and a scroll
-    // that went to whichever came first in the document.
-    //
-    // Zero runs still doesn't narrow: a layout's marker pair is split across
-    // <head> and <body> and never pairs up, and narrowing to nothing would
-    // hide the page.
     if (runs.length) {
       focusCache = { roots: runs[focusOcc] || runs[0] };
     } else {
-      // No marker pair at all: the instance is addressed by attribute — a
-      // component rendered into another one's slot, or one whose root is a
-      // conditional. Its places are the tagged elements, and the occurrence
-      // picks the one that was opened, exactly as the click that opened it
-      // counted them.
-      //
-      // Without this, nothing narrowed while such a component was open, and
-      // every path inside it meant every instance on the page: 53 elements
-      // answer to Button's `button_text`, so its outline was the union of all
-      // of them — a box a thousand pixels tall — and the button itself
-      // reported four boxes, one per copy, with the selected one among them
-      // only by luck.
-      //
-      // The nested reads inside taggedPlaces ask focusRoots again; the cache
-      // already holds no roots by then, so they narrow to nothing and this
-      // decides the answer, rather than recurring.
       const places = taggedPlaces(focusPath);
       const one = places[focusOcc] || places[0];
       if (one) {
@@ -129,9 +58,24 @@ export const inFocus = (node: Node): boolean => {
   }
   return roots.some((root) => root === node || (root.nodeType === 1 && root.contains(node)));
 };
-// The occurrences of a path that are on the page, narrowed to the focused
-// instance when there is one. Rects, classes and occurrence numbering all
-// read this, so "the second copy" means the same thing to all of them.
+export const copyNodesOf = (nodePath: string, occurrence: number | undefined): readonly Node[] | undefined => {
+  if (occurrence === undefined) {
+    return undefined;
+  }
+  assert(Number.isSafeInteger(occurrence), 'copyNodesOf: a copy is a whole number');
+  assert(occurrence >= 0, 'copyNodesOf: a copy is not negative');
+  const runs = runsOf(nodePath);
+  if (runs !== undefined && runs.length > 0) {
+    return runs.length === 1 ? undefined : (runs[occurrence] ?? runs[0]);
+  }
+  const places = taggedPlaces(nodePath);
+  if (places.length <= 1) {
+    return undefined;
+  }
+  const place = places[occurrence] ?? places[0];
+  return place === undefined ? undefined : [place.el];
+};
+
 export const runsOf = (nodePath: string): Node[][] | undefined => {
   const runs = regions.get(nodePath);
   if (!runs) {
@@ -140,70 +84,60 @@ export const runsOf = (nodePath: string): Node[][] | undefined => {
   const live = runs.filter(isLive);
   return focusRoots() ? live.filter((run) => run.some(inFocus)) : live;
 };
-// Whether the markers have been walked yet. The app can ask about a node
-// before then — a selection made while the page is still parsing, or in the
-// instant after a patch — and the honest answer is "not yet", not "no such
-// element". Every answer carries this so the asker can tell the two apart,
-// and the announcement below tells it when to try again.
 export let mapped = false;
 export const announceMapped = () => {
   mapped = true;
   try {
     window.parent.postMessage({ type: 'avb:canvas-ready' }, '*');
   } catch {
-    /* no parent to tell */
   }
   announceRender();
 };
 
-// --- The preview token (plan §9, step 7) ----------------------------------
-// Every file the dev plugin marks carries one stamp, <!--avb-d:<sha256>:<file>-->,
-// naming the bytes it was marked from. The stamps on the page are the
-// manifest of this rendering, and its token — the SHA-256 of the manifest's
-// canonical text — rides on every located event, so the app can refuse a
-// click from a rendering the files have since moved past. Mirrors
-// shared/page/previewToken.ts, which this sandboxed preload cannot require; the
-// contract test (test/electron/previewServer/previewBridge.test.ts) pins the two to each
-// other. The patcher gathers the stamps at the document's end after each
-// patch; the page arrives with them wherever each file rendered.
-const STAMP_PREFIX = 'avb-d:';
+const STAMP_PREFIX = PREVIEW_STAMP_PREFIX;
 export const STAMP_ATTRIBUTE = 'data-avb-d';
-const STAMPS_MAX = 20000; // LIMITS.previewMarkersMax
-const MANIFEST_FILES_MAX = 512; // LIMITS.previewManifestFilesMax
 export let renderToken: string | undefined = undefined;
 let renderStamps: { readonly file: string; readonly checksum: string }[] | undefined;
 let renderSeq = 0;
 export function canvasTextSourceMatches(file: string, checksum: string): boolean {
   return renderStamps?.some((stamp) => stamp.file === file && stamp.checksum === checksum) ?? false;
 }
-// Undefined when the page's stamps cannot form one manifest: too many, or
-// one file stamped with two checksums (a rendering mixing versions of it).
-const readManifest = (): { file: string; checksum: string }[] | undefined => {
+
+type ManifestReading =
+  | { readonly kind: 'manifest'; readonly stamps: readonly { readonly file: string; readonly checksum: string }[] }
+  | { readonly kind: 'problem'; readonly problem: FrameRenderProblem };
+
+const MANIFEST_SLICE_MS = 8;
+const MANIFEST_SLICE_CHECK_ELEMENTS = 512;
+
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+const readManifest = async (seq: number): Promise<ManifestReading | undefined> => {
   const byFile = new Map<string, string>();
-  let stamps = 0;
-  const record = (data: string): boolean => {
-    stamps += 1;
-    if (stamps > STAMPS_MAX) {
-      return false;
+  const record = (data: string): FrameRenderProblem | undefined => {
+    const stamp = parseStampData(data);
+    if (stamp === undefined) {
+      return undefined;
     }
-    if (!data.startsWith(STAMP_PREFIX)) {
-      return true;
+    const seen = byFile.get(stamp.file);
+    if (seen !== undefined && seen !== stamp.checksum) {
+      return 'conflicting-stamps';
     }
-    const rest = data.slice(STAMP_PREFIX.length);
-    const checksum = rest.slice(0, 64);
-    const file = rest.slice(65);
-    if (!/^[0-9a-f]{64}$/.test(checksum) || rest[64] !== ':' || !file) {
-      return true;
-    }
-    const seen = byFile.get(file);
-    if (seen !== undefined && seen !== checksum) {
-      return false;
-    }
-    byFile.set(file, checksum);
-    return true;
+    byFile.set(stamp.file, stamp.checksum);
+    return undefined;
   };
   const stack: Node[] = [document];
-  while (stack.length) {
+  let sliceStartedMs = performance.now();
+  for (let visited = 1; stack.length > 0; visited++) {
+    if (visited % MANIFEST_SLICE_CHECK_ELEMENTS === 0) {
+      if (MANIFEST_SLICE_MS < performance.now() - sliceStartedMs) {
+        await yieldToEventLoop();
+        if (seq !== renderSeq) {
+          return undefined;
+        }
+        sliceStartedMs = performance.now();
+      }
+    }
     const parent = stack.pop();
     if (!parent) {
       break;
@@ -212,19 +146,13 @@ const readManifest = (): { file: string; checksum: string }[] | undefined => {
       if (isElement(node)) {
         const carried = node.getAttribute(STAMP_ATTRIBUTE);
         if (carried !== null) {
-          if (STAMPS_MAX * (65 + 1_024) < carried.length) {
-            return undefined;
-          }
-          // Newlines cannot occur in a stamped path, unlike spaces, so a file
-          // such as `Hero Card.astro` remains one token while inherited stamps
-          // can still travel together through component props.
-          const tokens = carried.split('\n').filter(Boolean);
-          if (STAMPS_MAX < tokens.length) {
-            return undefined;
-          }
-          for (const token of tokens) {
-            if (!record(token)) {
-              return undefined;
+          for (const token of carried.split('\n')) {
+            if (token.length === 0) {
+              continue;
+            }
+            const problem = record(token);
+            if (problem !== undefined) {
+              return { kind: 'problem', problem };
             }
           }
         }
@@ -234,82 +162,91 @@ const readManifest = (): { file: string; checksum: string }[] | undefined => {
       if (!isComment(node) || !node.data.startsWith(STAMP_PREFIX)) {
         continue;
       }
-      if (!record(node.data)) {
-        return undefined;
+      const problem = record(node.data);
+      if (problem !== undefined) {
+        return { kind: 'problem', problem };
       }
     }
   }
-  if (byFile.size > MANIFEST_FILES_MAX) {
-    return undefined;
-  }
-  return [...byFile.keys()].sort((left, right) => (left < right ? -1 : left === right ? 0 : 1)).map((file) => ({ file, checksum: byFile.get(file) ?? '' }));
-};
-const announceRender = () => {
-  renderSeq += 1;
-  const seq = renderSeq;
-  renderToken = undefined; // Until this rendering's digest is known, events carry none.
-  renderStamps = undefined;
-  const stamps = readManifest();
-  const subtle = globalThis.crypto?.subtle;
-  if (!stamps || !subtle) {
-    return;
-  }
-  const canonical = stamps.map((stamp) => `${stamp.checksum} ${stamp.file}\n`).join('');
-  subtle.digest('SHA-256', new TextEncoder().encode(canonical)).then(
-    (digest) => {
-      if (seq !== renderSeq) {
-        return;
-      } // A newer rendering has announced itself.
-      const bytes = Array.from(new Uint8Array(digest));
-      renderToken = bytes.map((byte) => byte.toString(16).padStart(2, '0')).join('');
-      renderStamps = stamps;
-      reportRender();
-    },
-    () => {
-      /* no digest, no token: the app refuses this rendering's events */
-    },
-  );
+  const files = [...byFile.keys()].sort((left, right) => (left < right ? -1 : left === right ? 0 : 1));
+  return { kind: 'manifest', stamps: files.map((file) => ({ file, checksum: byFile.get(file) ?? '' })) };
 };
 
-// The first announcement can precede the editor's message listener on a fast
-// iframe load. Re-send the verified rendering when the editor registers the
-// frame, without rehashing or briefly clearing its token.
+let renderListener: (() => void) | undefined;
+export function setRenderListener(listener: () => void): void {
+  renderListener = listener;
+}
+
+let renderProblem: FrameRenderProblem | undefined;
+const reportRenderProblem = (problem: FrameRenderProblem): void => {
+  renderProblem = problem;
+  try {
+    window.parent.postMessage({ type: 'avb:render-problem', problem }, '*');
+  } catch {
+  }
+};
+
+const announceRender = (): void => {
+  renderSeq += 1;
+  const seq = renderSeq;
+  renderToken = undefined;
+  renderStamps = undefined;
+  renderProblem = undefined;
+  void finishRender(seq);
+};
+
+const finishRender = async (seq: number): Promise<void> => {
+  const reading = await readManifest(seq);
+  if (reading === undefined || seq !== renderSeq) {
+    return;
+  }
+  if (reading.kind === 'problem') {
+    reportRenderProblem(reading.problem);
+    return;
+  }
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    reportRenderProblem('no-digest');
+    return;
+  }
+  const stamps = [...reading.stamps];
+  const canonical = stamps.map((stamp) => `${stamp.checksum} ${stamp.file}\n`).join('');
+  let digest: ArrayBuffer;
+  try {
+    digest = await subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  } catch {
+    if (seq === renderSeq) {
+      reportRenderProblem('no-digest');
+    }
+    return;
+  }
+  if (seq !== renderSeq) {
+    return;
+  }
+  const bytes = Array.from(new Uint8Array(digest));
+  renderToken = bytes.map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  renderStamps = stamps;
+  reportRender();
+  renderListener?.();
+};
+
 export function reportRender(): void {
   if (renderToken === undefined || renderStamps === undefined) {
+    if (renderProblem !== undefined) {
+      reportRenderProblem(renderProblem);
+    }
     return;
   }
   try {
     window.parent.postMessage({ type: 'avb:render', token: renderToken, stamps: renderStamps }, '*');
   } catch {
-    /* no parent to tell */
   }
 }
 
-// Element nodes also carry their path as an attribute, because the node
-// references above go stale: the page's own scripts are free to rebuild
-// the DOM, and text-animation libraries do exactly that — GSAP SplitText
-// rewrites a paragraph as one clone per line, leaving the original element
-// (the one recorded here) holding just the last line. Attributes ride
-// along on clones, so the path can be re-resolved live. It has to be an
-// attribute rather than leaving marker *nodes* in the DOM: an element marker
-// would change what :first-child/:nth-child match.
 export const PATH_ATTR = 'data-avb-p';
 
-// An element can carry more than one path, space separated. The page
-// addresses a slotted element by its page path (written into the markup by
-// the serializer, since a slotted node can't be wrapped in markers); the
-// component that renders the slot addresses that same element by its own
-// path. Whichever file is open picks its namespace out of the list.
 export const pathsOf = (element: Element): string[] => (element.getAttribute(PATH_ATTR) || '').split(' ').filter(Boolean);
-// Which tags this file put on an element itself, as opposed to the ones the
-// page arrived with. The serializer writes a tag into the markup wherever a
-// marker pair can't go — a slotted node, a word in an inline run, a component
-// whose root is a conditional — and those belong to the file. The ones added
-// here are bookkeeping, and only bookkeeping is ours to withdraw.
 const ourTags = new WeakMap<Element, Set<string>>();
-// The shortest path this element carries in each component file — a marker
-// run tags every element it holds, so one element can carry several paths in
-// the same file, and the shortest of them is the highest node it stands for.
 const nsOf = (element: Element): Map<string, string> => {
   const out = new Map<string, string>();
   for (const nodePath of pathsOf(element)) {
@@ -327,12 +264,19 @@ const nsOf = (element: Element): Map<string, string> => {
   return out;
 };
 
-// The nearest ancestor that stands for a node this one is nested UNDER, in
-// the same file. Undefined means this element is where that file's rendering
-// begins — the root of a component instance.
+const writtenPaths = (element: Element): string[] => {
+  const mine = ourTags.get(element);
+  return pathsOf(element).filter((nodePath) => !mine?.has(nodePath));
+};
+
 const nsParent = (element: Element, file: string, inner: string): Element | undefined => {
+  const own = writtenPaths(element).filter((nodePath) => nodePath.startsWith(file));
   let up = taggedAncestor(element);
   while (up) {
+    const carried = pathsOf(up);
+    if (own.some((nodePath) => carried.includes(nodePath))) {
+      return undefined;
+    }
     const theirs = nsOf(up).get(file);
     if (theirs !== undefined && inner.startsWith(`${theirs}.`)) {
       return up;
@@ -341,45 +285,8 @@ const nsParent = (element: Element, file: string, inner: string): Element | unde
   }
   return undefined;
 };
-// The nearest strict ancestor that carries a path, if any.
 export const taggedAncestor = (element: Element): Element | undefined => element.parentElement?.closest(`[${PATH_ATTR}]`) ?? undefined;
 
-// What the page calls a component instance belongs on the element the
-// instance rendered as its root. It does not always land there: the
-// serializer hands the page's path to the component as a prop, and the
-// component decides where its `...rest` goes. A form field forwards it to the
-// <select>, so a FormSelect was named on the control and not on the <label>
-// around it — and everything downstream meant the control. The outline drew
-// around the box and left the field's own label outside it, and a click on
-// that label reached past the component to whatever contained it.
-//
-// Only for an element that is inside a component's rendering and is not the
-// root of any of them. An element that IS a root already answers for its own
-// instance, and its page path is its own name: a page section is the root of
-// Section.astro and sits inside the layout's slot, so it carries a path in
-// the layout's namespace too — climbing that would put the section's name on
-// <body>.
-//
-// The path is added to the root rather than moved off the element the
-// component put it on: that element still answers to it in the component's
-// own file, and the outermost of the two is what the boxes and the hit
-// testing already prefer.
-// Whether a page path on this element ARRIVED here — the caller's name for an
-// instance, riding in on `{...rest}` — as opposed to being the element's own
-// name.
-//
-// The serializer writes an element's own path first and whatever came in on
-// the spread after it, and the tags this file adds are known (`ourTags`), so
-// what is left is what the page was served with. A page path at the head of
-// that list is the element's own name: the page wrote `<section>` and the
-// serializer tagged that very element, and there is nothing to work out.
-//
-// Without this, a plain section slotted into a layout was promoted — it
-// carries a path in the LAYOUT's namespace, because the collector tags
-// everything inside a marker run, and it is not the root of that namespace,
-// so the climb ran all the way to <html>. A Webflow export is exactly that
-// shape: nine sections, all nine names ending up on <html>, and selecting
-// any one of them outlined the entire page.
 const rodeIn = (element: Element, path: string): boolean => {
   const mine = ourTags.get(element);
   const written = pathsOf(element).filter((nodePath) => !mine?.has(nodePath));
@@ -402,7 +309,7 @@ const promoteInstanceTags = () => {
       if (!nsParent(element, candidateFile, inner)) {
         file = undefined;
         break;
-      } // a root: leave it alone
+      }
       if (!file) {
         file = candidateFile;
       }
@@ -410,8 +317,6 @@ const promoteInstanceTags = () => {
     if (!file) {
       continue;
     }
-    // nsParent returns a strict ancestor, so the climb ends within the
-    // element's depth in the document.
     let at = element;
     let innerOf = nsOf(at).get(file);
     let up = innerOf === undefined ? undefined : nsParent(at, file, innerOf);
@@ -421,6 +326,9 @@ const promoteInstanceTags = () => {
       up = innerOf === undefined ? undefined : nsParent(at, file, innerOf);
     }
     if (at === element) {
+      continue;
+    }
+    if (writtenPaths(at).some((nodePath) => !nodePath.includes('|'))) {
       continue;
     }
     for (const nodePath of page) {
@@ -442,22 +350,41 @@ const addPath = (element: Element, nodePath: string): void => {
   }
   mine.add(nodePath);
 };
-// The elements a path is on, one per copy — outermost only. A path can land
-// on an element AND on something inside it: inside slot content the marker
-// is written onto the markup (see serializeNodeMarked), and a component that
-// spreads its rest props puts it on whatever element it spreads onto, which
-// may sit inside the one the collector tagged. Those are one copy addressed
-// twice, and counting them as two made a node with a single instance report
-// "copy 2" for a click in the wrong half of itself — and the classes and
-// spacing lists, which are one entry per occurrence, disagree with the boxes.
 export const elementsWithPath = (nodePath: string): Element[] => {
   const all: Element[] = Array.from(elementsTaggedForPath(nodePath)).filter((element) => pathsOf(element).includes(nodePath) && inFocus(element));
-  return all.filter((element) => !all.some((other) => other !== element && other.contains(element)));
+  return outermostElements(all);
 };
 
-// A source class edit changes every rendering of that node, including loop
-// copies outside the focused instance. Measurement still uses the focused set.
-export const allElementsWithPath = (nodePath: string, countMax: number): Element[] | undefined => {
+export const firstElementsByPath = (): ReadonlyMap<string, Element> => {
+  const first = new Map<string, Element>();
+  for (const element of Array.from(document.querySelectorAll(`[${PATH_ATTR}]`))) {
+    if (!inFocus(element)) {
+      continue;
+    }
+    for (const nodePath of pathsOf(element)) {
+      if (!first.has(nodePath)) {
+        first.set(nodePath, element);
+      }
+    }
+  }
+  return first;
+};
+
+function outermostElements(all: readonly Element[]): Element[] {
+  const outermost: Element[] = [];
+  let container: Element | undefined;
+  for (const element of all) {
+    if (container !== undefined && container.contains(element)) {
+      continue;
+    }
+    outermost.push(element);
+    container = element;
+  }
+  assert(outermost.length <= all.length, 'The outermost elements are a subset');
+  return outermost;
+}
+
+export const allElementsWithPath = (nodePath: string): Element[] => {
   const all: Element[] = [];
   const tagged = elementsTaggedForPath(nodePath);
   for (let index = 0; index < tagged.length; index += 1) {
@@ -469,23 +396,15 @@ export const allElementsWithPath = (nodePath: string, countMax: number): Element
       continue;
     }
     all.push(element);
-    if (all.length > countMax) {
-      return undefined;
-    }
   }
-  return all.filter((element) => !all.some((other) => other !== element && other.contains(element)));
+  return outermostElements(all);
 };
 
 function elementsTaggedForPath(nodePath: string): NodeListOf<Element> {
-  // Let the browser filter ordinary paths before allocating arrays or parsing
-  // tags in JavaScript. This stays live, so clones and morphs need no cache
-  // invalidation. Unusual file names use the original exact-token filter rather
-  // than interpolating untrusted quotes, escapes or whitespace into a selector.
   const selector = /[^A-Za-z0-9_./:|@-]/.test(nodePath) ? `[${PATH_ATTR}]` : `[${PATH_ATTR}~="${nodePath}"]`;
   return document.querySelectorAll(selector);
 }
 
-// The path a node marks, or undefined when it isn't a marker. `kind` is 's'/'e'.
 const markerPath = (node: Node, kind: 's' | 'e'): string | undefined => {
   if (isComment(node)) {
     const tag = `avb-${kind}:`;
@@ -497,21 +416,27 @@ const markerPath = (node: Node, kind: 's' | 'e'): string | undefined => {
   return undefined;
 };
 
+const runOrders = new WeakMap<readonly Node[], number>();
+let runOrderNext = 0;
+
+export const runOrder = (run: readonly Node[]): number | undefined => runOrders.get(run);
+
 export const collectRegions = () => {
+  forgetHollowRegions();
+  forgetLostCopies();
   pruneRegions();
-  const { starts, markers } = findMarkers();
-  // What each path was found to hold this pass, so a tag left on an element
-  // the region no longer contains can be taken off again (untagStale).
+  const { starts, markers, iterations } = findMarkers();
   const collected = new Map<string, Set<Node>>();
-  // This pass's runs, gathered apart from what earlier passes recorded and
-  // then put in their place whole (see replaceRuns).
   const fresh = new Map<string, Node[][]>();
   for (const start of starts) {
     const nodePath = markerPath(start, 's');
     if (nodePath === undefined) {
       continue;
-    } // a start marker always carries a path
+    }
     const run = runAfter(start, nodePath);
+    runOrders.set(run, runOrderNext);
+    runOrderNext += 1;
+    assert(Number.isSafeInteger(runOrderNext), 'collectRegions: run order stays a safe integer');
     let set = collected.get(nodePath);
     if (!set) {
       set = new Set();
@@ -524,19 +449,244 @@ export const collectRegions = () => {
   }
   replaceRuns(fresh, collected);
   untagStale(collected);
-  for (const node of markers) {
+  recordIterationMarks(iterations);
+  for (const node of [...markers, ...iterations]) {
     if (isChildNode(node)) {
       node.remove();
     }
   }
   promoteInstanceTags();
-  focusCache = undefined; // new runs — the focused instance may be among them
+  collectHollowRegions();
+  collectLostCopies();
+  focusCache = undefined;
 };
 
-// Runs that have left the document go first. A patched page collects
-// again, and what it collected last time is either the same nodes (the
-// patch morphed them in place) or nodes that are gone — never a second
-// copy of the node, however many times the page is edited.
+const hollowPaths = new Set<string>();
+
+const forgetHollowRegions = () => {
+  for (const nodePath of hollowPaths) {
+    regions.delete(nodePath);
+  }
+  hollowPaths.clear();
+};
+
+const collectHollowRegions = () => {
+  const elements = Array.from(document.querySelectorAll(`[${PATH_ATTR}]`));
+  const carried = new Set<string>();
+  for (const element of elements) {
+    for (const nodePath of pathsOf(element)) {
+      carried.add(nodePath);
+    }
+  }
+  const found = new Map<string, Map<string, Node[]>>();
+  const holders = new Map<Node, number>();
+  const callers = new Map<Node, ReadonlySet<string>>();
+  for (const element of elements) {
+    const holder = element.parentNode;
+    if (holder === null) {
+      continue;
+    }
+    for (const nodePath of pathsOf(element)) {
+      let child = nodePath;
+      for (let level = 0; level < PRELOAD_LIMITS.domDepthMax; level++) {
+        const parent = parentPath(child);
+        if (parent === undefined || carried.has(parent) || regions.has(parent)) {
+          break;
+        }
+        assert(parent.length < child.length, 'collectHollowRegions: a parent path is shorter than its child');
+        const copies = found.get(parent) ?? new Map<string, Node[]>();
+        found.set(parent, copies);
+        const holderIndex = holders.get(holder) ?? holders.size;
+        holders.set(holder, holderIndex);
+        const key = hollowCopyKey(holderIndex, nodePath, pathsOf(element), callerNamespaces(holder, callers));
+        const run = copies.get(key) ?? [];
+        copies.set(key, run);
+        if (run.at(-1) !== element) {
+          run.push(element);
+        }
+        child = parent;
+      }
+    }
+  }
+  for (const [nodePath, copies] of found) {
+    const runs = Array.from(copies.values(), hollowRunSpan);
+    assert(runs.length > 0, 'collectHollowRegions: a derived path has at least one run');
+    regions.set(nodePath, runs);
+    hollowPaths.add(nodePath);
+  }
+};
+
+function hollowRunSpan(elements: readonly Node[]): Node[] {
+  const first = elements[0];
+  const last = elements.at(-1);
+  assert(first !== undefined, 'hollowRunSpan: a derived copy has an element');
+  assert(last !== undefined, 'hollowRunSpan: a derived copy has a last element');
+  const span: Node[] = [];
+  for (let node: Node | undefined = first; node !== undefined; node = node.nextSibling ?? undefined) {
+    span.push(node);
+    if (node === last) {
+      return span;
+    }
+  }
+  return [...elements];
+}
+
+function callerNamespaces(holder: Node, memo: Map<Node, ReadonlySet<string>>): ReadonlySet<string> {
+  const known = memo.get(holder);
+  if (known !== undefined) {
+    return known;
+  }
+  const namespaces = new Set<string>(['']);
+  let up: Element | undefined = isElement(holder) ? (holder.closest(`[${PATH_ATTR}]`) ?? undefined) : undefined;
+  for (let depth = 0; up !== undefined && depth < PRELOAD_LIMITS.domDepthMax; depth++) {
+    for (const nodePath of pathsOf(up)) {
+      namespaces.add(namespaceOf(nodePath));
+    }
+    up = taggedAncestor(up);
+  }
+  assert(namespaces.has(''), 'callerNamespaces: the page is always a caller');
+  memo.set(holder, namespaces);
+  return namespaces;
+}
+
+const namespaceOf = (nodePath: string): string => nodePath.slice(0, nodePath.lastIndexOf('|') + 1);
+
+function hollowCopyKey(holderIndex: number, nodePath: string, paths: readonly string[], callers: ReadonlySet<string>): string {
+  const namespace = namespaceOf(nodePath);
+  assert(callers.has(''), 'hollowCopyKey: the page is a caller');
+  const others = paths
+    .filter((other) => namespaceOf(other) !== namespace)
+    .filter((other) => callers.has(namespaceOf(other)))
+    .sort();
+  return `${holderIndex} ${others.join(' ')}`;
+}
+
+const lostRuns = new Set<Node[]>();
+
+const forgetLostCopies = () => {
+  if (lostRuns.size === 0) {
+    return;
+  }
+  for (const [nodePath, runs] of regions) {
+    const kept = runs.filter((run) => !lostRuns.has(run));
+    if (kept.length === runs.length) {
+      continue;
+    }
+    if (kept.length > 0) {
+      regions.set(nodePath, kept);
+    } else {
+      regions.delete(nodePath);
+    }
+  }
+  lostRuns.clear();
+};
+
+interface MarkedReach {
+  readonly held: ReadonlySet<Node>;
+  readonly around: ReadonlySet<Node>;
+  readonly keys: Set<string>;
+  readonly strays: { readonly element: Element; readonly key: string }[];
+}
+
+function markedReach(runs: readonly (readonly Node[])[]): MarkedReach {
+  const held = new Set<Node>(runs.flat());
+  const around = new Set<Node>();
+  for (const node of held) {
+    let up: Node | undefined = node.parentNode ?? undefined;
+    for (let depth = 0; up !== undefined && !around.has(up) && depth < PRELOAD_LIMITS.domDepthMax; depth++) {
+      around.add(up);
+      up = up.parentNode ?? undefined;
+    }
+  }
+  return { held, around, keys: new Set(), strays: [] };
+}
+
+function insideHeld(element: Element, held: ReadonlySet<Node>): boolean {
+  let at: Node | undefined = element;
+  for (let depth = 0; at !== undefined && depth < PRELOAD_LIMITS.domDepthMax; depth++) {
+    if (held.has(at)) {
+      return true;
+    }
+    at = at.parentNode ?? undefined;
+  }
+  return false;
+}
+
+function copyCallerKey(element: Element, nodePath: string, callers: ReadonlySet<string>): string {
+  const namespace = namespaceOf(nodePath);
+  return writtenPaths(element)
+    .filter((other) => namespaceOf(other) !== namespace)
+    .filter((other) => callers.has(namespaceOf(other)))
+    .sort()
+    .join(' ');
+}
+
+const collectLostCopies = () => {
+  const reaches = new Map<string, MarkedReach>();
+  const callers = new Map<Node, ReadonlySet<string>>();
+  for (const element of Array.from(document.querySelectorAll(`[${PATH_ATTR}]`))) {
+    const holder = element.parentNode;
+    if (holder === null) {
+      continue;
+    }
+    for (const nodePath of writtenPaths(element)) {
+      const runs = regions.get(nodePath);
+      if (runs === undefined || hollowPaths.has(nodePath)) {
+        continue;
+      }
+      const reach = reaches.get(nodePath) ?? markedReach(runs);
+      reaches.set(nodePath, reach);
+      const key = copyCallerKey(element, nodePath, callerNamespaces(holder, callers));
+      if (insideHeld(element, reach.held) || reach.around.has(element)) {
+        reach.keys.add(key);
+      } else {
+        reach.strays.push({ element, key });
+      }
+    }
+  }
+  for (const [nodePath, reach] of reaches) {
+    const separate = reach.keys.size === 0 ? [] : reach.strays.filter((stray) => !reach.keys.has(stray.key));
+    if (separate.length > 0) {
+      addLostCopies(nodePath, separate);
+    }
+  }
+};
+
+function addLostCopies(nodePath: string, strays: MarkedReach['strays']): void {
+  const holders = new Map<Node, number>();
+  const copies = new Map<string, Element[]>();
+  for (const { element, key } of strays) {
+    const holder = element.parentNode ?? element;
+    const holderIndex = holders.get(holder) ?? holders.size;
+    holders.set(holder, holderIndex);
+    const copy = `${holderIndex} ${key}`;
+    const elements = copies.get(copy) ?? [];
+    copies.set(copy, elements);
+    if (!elements.some((outer) => outer.contains(element))) {
+      elements.push(element);
+    }
+  }
+  const added = Array.from(copies.values(), hollowRunSpan);
+  for (const run of added) {
+    lostRuns.add(run);
+  }
+  const all = [...(regions.get(nodePath) ?? []), ...added].sort(compareRuns);
+  assert(all.length > added.length, 'addLostCopies: the marked copies stay');
+  regions.set(nodePath, all);
+}
+
+function compareRuns(left: readonly Node[], right: readonly Node[]): number {
+  const [first] = left;
+  const [second] = right;
+  if (first === undefined || second === undefined) {
+    return 0;
+  }
+  const following = (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  return following ? -1 : 1;
+}
+
+export { parentPath } from './framePaths';
+
 const pruneRegions = () => {
   for (const [nodePath, runs] of regions) {
     const live = runs.filter(isLive);
@@ -548,16 +698,10 @@ const pruneRegions = () => {
   }
 };
 
-// One pass in document order over both marker forms — the deeper path has
-// to be seen last so that it wins the tag on an element they share.
-// Walked by hand rather than with a TreeWalker: this runs in the preload's
-// isolated world, and depending on nothing but firstChild/nextSibling
-// keeps it working whatever that world does or doesn't expose. It is also
-// the only thing standing between the page and no outlines at all —
-// startOutlines gives up entirely when nothing is recorded.
-const findMarkers = (): { starts: Node[]; markers: Node[] } => {
+const findMarkers = (): { starts: Node[]; markers: Node[]; iterations: Comment[] } => {
   const starts: Node[] = [];
   const markers: Node[] = [];
+  const iterations: Comment[] = [];
   const visit = (parent: Node, depth: number) => {
     if (depth > PRELOAD_LIMITS.domDepthMax) {
       return;
@@ -570,24 +714,18 @@ const findMarkers = (): { starts: Node[]; markers: Node[] } => {
       if (isStart || markerPath(node, 'e') !== undefined) {
         markers.push(node);
       }
+      if (isComment(node) && isIterationData(node.data)) {
+        iterations.push(node);
+      }
       if (isElement(node)) {
         visit(node, depth + 1);
       }
     }
   };
   visit(document, 0);
-  return { starts, markers };
+  return { starts, markers, iterations };
 };
 
-// The run a start marker opens, tagging each element in it with the path.
-//
-// The run ends at the matching close marker, and a run with no close
-// marker among its siblings is EMPTY — never "everything after it".
-// Both markers are written as siblings around the node, so a start
-// whose end isn't there has lost it, and the honest reading of that is
-// that the region holds nothing. Swallowing instead put the following
-// element inside the region, which then answered for clicks on it: the
-// docs footer reported a comment when its fine print was clicked.
 const runAfter = (start: Node, nodePath: string): Node[] => {
   let end: Node | undefined = undefined;
   for (let node = start.nextSibling; node; node = node.nextSibling) {
@@ -602,8 +740,6 @@ const runAfter = (start: Node, nodePath: string): Node[] => {
       break;
     }
     run.push(node);
-    // A chunk group's run contains its members, which are marked too —
-    // document order puts the deeper path last, so it wins the tag.
     if (isElement(node) && node.tagName !== 'TEMPLATE') {
       addPath(node, nodePath);
     }
@@ -611,43 +747,45 @@ const runAfter = (start: Node, nodePath: string): Node[] => {
   return run;
 };
 
-// The same place, collected again in one pass: it replaces itself.
-// Appending would make one node look like many — the same box drawn over
-// and over (and the overlays are translucent, so a node hovered after
-// fourteen edits was painted fourteen times, an opaque wash over the
-// page), and every count of "which copy" off by however many edits had
-// been made.
+const runOwners = new WeakMap<Node[][], Map<Node, number>>();
+
 const recordRun = (fresh: Map<string, Node[][]>, nodePath: string, run: Node[]) => {
   const runs = fresh.get(nodePath) ?? [];
   if (!fresh.has(nodePath)) {
     fresh.set(nodePath, runs);
   }
-  const again = runs.findIndex((other) => other.some((node) => run.includes(node)));
+  let owners = runOwners.get(runs);
+  if (owners === undefined) {
+    owners = new Map<Node, number>();
+    runOwners.set(runs, owners);
+  }
+  let again = -1;
+  for (const node of run) {
+    const owner = owners.get(node);
+    if (owner !== undefined && (again < 0 || owner < again)) {
+      again = owner;
+    }
+  }
+  let index = again;
   if (again >= 0) {
+    for (const node of runs[again] ?? []) {
+      if (owners.get(node) === again) {
+        owners.delete(node);
+      }
+    }
     runs[again] = run;
   } else {
+    index = runs.length;
     runs.push(run);
   }
+  for (const node of run) {
+    owners.set(node, index);
+  }
   if (run.length > 0) {
-    assert(runs.includes(run), 'recordRun: a collected run is recorded for its path');
+    assert(runs[index] === run, 'recordRun: a collected run is recorded for its path');
   }
 };
 
-// A path this pass found markers for is exactly the runs it found: what an
-// earlier pass recorded for it is dropped, not merged in. Merging assumed a
-// patch either morphs a node in place as the same place or takes it away,
-// but a patch reuses nodes by position. Moving two cards into a loop, or
-// taking them out again, turned cards into copies of other loop children;
-// the old runs stayed live and kept their paths, and the loop's second
-// child answered with the "43%" card, a copy of the FIRST child.
-//
-// A path with no markers this pass keeps its live runs (pruneRegions): a
-// page script may have moved its nodes where the anchor sync could not put
-// markers back, and an old run is still the best answer for those. Not a
-// run whose nodes this pass placed somewhere else, though: those nodes now
-// stand for another place, and the path they were is gone from the page.
-// Its narrowed node set goes into `collected`, so the tags it put on them
-// come off too (untagStale).
 const replaceRuns = (fresh: ReadonlyMap<string, Node[][]>, collected: Map<string, Set<Node>>) => {
   const claimed = new Set<Node>();
   for (const nodes of collected.values()) {
@@ -681,19 +819,6 @@ const replaceRuns = (fresh: ReadonlyMap<string, Node[][]>, collected: Map<string
   }
 };
 
-// A tag WE added is only good while the region still holds the element. They
-// used to accumulate and never come off, so one bad pass — a marker briefly
-// out of place — left an element permanently answering to a path it wasn't
-// in.
-//
-// The tags the markup came with are not ours to withdraw, and taking them
-// meant a click landing nowhere. Five buttons on a page all carry
-// `Button.astro|0.0.0` — the component's own root, the same path in every
-// instance — and only the ones a marker pair happened to wrap counted as
-// collected, so the rest lost the tag. Open Button.astro, click one of
-// those, and the canvas could not place the click at all: no path in the
-// open file, but something under the pointer, which reads as "looked away"
-// and closed the component you were editing.
 const untagStale = (collected: Map<string, Set<Node>>) => {
   for (const element of Array.from(document.querySelectorAll(`[${PATH_ATTR}]`))) {
     const mine = ourTags.get(element);
@@ -714,8 +839,6 @@ const untagStale = (collected: Map<string, Set<Node>>) => {
   }
 };
 
-// Grows `acc` (a left/top/right/bottom box, or undefined) by one node's box.
-// `depth` counts the `display: contents` elements descended through.
 export const addNode = (acc: Box | undefined, node: Node, depth = 0): Box | undefined => {
   if (!node.isConnected) {
     return acc;
@@ -729,11 +852,6 @@ export const addNode = (acc: Box | undefined, node: Node, depth = 0): Box | unde
       return acc;
     }
     rect = node.getBoundingClientRect();
-    // `display: contents` generates no box of its own, so the element
-    // measures zero however big its content is. Astro sets it on
-    // <astro-island>/<astro-slot>, which is every client: component — they
-    // selected fine (hover walks the DOM) but drew no outline. Fall back to
-    // the children, which do generate boxes.
     if (rect.width === 0 && rect.height === 0) {
       let grown = acc;
       for (const child of Array.from(node.childNodes)) {
@@ -742,7 +860,7 @@ export const addNode = (acc: Box | undefined, node: Node, depth = 0): Box | unde
       return grown;
     }
   } else if (isComment(node)) {
-    return acc; // a marker still sitting in a recorded run — no box to add
+    return acc;
   } else if (isText(node) && node.textContent.trim()) {
     const range = document.createRange();
     range.selectNode(node);
@@ -769,28 +887,16 @@ export const toRect = (box: Box): Rect => ({
   h: box.bottom - box.top,
 });
 
-// The tagged elements that are really PLACES, each with its box.
-//
-// No marker pair — a slotted element, or a word inside an inline run, carries
-// its path as an attribute instead: a marker beside either would land in the
-// wrong slot or add a space between words. Inside a loop that means one
-// tagged element per item, and they are the occurrences of that node.
-//
-// One list, read by the boxes AND by the click that picks one of them, so
-// "the second copy" means the same thing to both. It didn't: the outlines
-// counted tagged elements and the click counted marker runs, of which a
-// tagged node has none — so clicking the second link in a list reported
-// occurrence 0 and the first one lit up.
-export const taggedPlaces = (nodePath: string): TaggedPlace[] => {
+export const taggedPlaces = (nodePath: string): TaggedPlace[] => placesOf(elementsWithPath(nodePath));
+
+export const placesOf = (elements: readonly Element[]): TaggedPlace[] => {
   const out: TaggedPlace[] = [];
-  for (const element of elementsWithPath(nodePath)) {
+  for (const element of elements) {
     const acc = addNode(undefined, element);
     if (acc) {
       out.push({ el: element, rect: toRect(acc) });
     }
   }
-  // A line splitter leaves hollow copies of an element behind; they are not
-  // places, and counting them would shift every occurrence after them.
   const real = out.filter((place) => place.rect.w > 0 && place.rect.h > 0);
   return real.length ? real : out;
 };

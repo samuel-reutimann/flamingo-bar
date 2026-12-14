@@ -1,12 +1,14 @@
 import { useDefaultsKeyboard } from '../../../vendor/stacki/src/features/componentDefaults/useDefaultsKeyboard';
 import { canvasNodeAt } from '../../../vendor/stacki/src/features/componentDefaults/defaultsCanvasModel';
-import { getEditorRole } from '../roles/roleStore';
+import { getStudioRole } from '../roles/roleStore';
+import { can } from '../../../vendor/stacki/shared/properties/projectRoles';
 import { pathFor } from '../project/previewSelection';
 import { isDefaultsCanvas } from '../../../vendor/stacki/shared/properties/defaultsCanvas';
 import { useEffect, useRef } from 'react';
 import { useDefaultsCanvas } from '../../../vendor/stacki/src/features/componentDefaults/useDefaultsCanvas';
 import { studioDefaultsHost } from './defaultsHost';
 import { parsePage } from '../source/source';
+import { resolveImport } from '../source/imports';
 import type { EditorProps } from '../../app/Editor';
 import type { useEditor } from '../project/useEditor';
 
@@ -41,6 +43,7 @@ export function useStudioDefaultsCanvas(props: EditorProps, model: ReturnType<ty
       props.view.setTab('settings');
     },
     read: (session) => readDefaultsCanvas(props.file, model.document, session.file),
+    resolveImport: (session, specifier) => Promise.resolve(resolveImport(session.file, specifier)),
     leave: async () => {
       await model.document?.whenSaved();
       restore.current = true;
@@ -78,7 +81,7 @@ export function useStudioDefaultsCanvas(props: EditorProps, model: ReturnType<ty
 }
 
 async function startForNode(props: EditorProps, model: ReturnType<typeof useEditor>, canvas: ReturnType<typeof useDefaultsCanvas>, id: string) {
-  if (getEditorRole() === 'client' || !model.document) {
+  if (!can(getStudioRole(), 'component:edit') || !model.document) {
     return;
   }
   await model.document.whenSaved();

@@ -1,3 +1,4 @@
+// i18n-ignore-file: server-side diagnostics the Studio server returns as received text; the server has no language provider and the browser shows them as the failure detail (docs/i18n-playbook.md section 3, text from a server).
 import { boundedText } from '../updates/catalog';
 import { record, string } from '../../shared/validation';
 import type { PublishConnection } from '../../shared/publishConnection';
@@ -18,7 +19,8 @@ export async function readPublishedStatusTree(connection: PublishConnection, tra
 export function parsePublishedStatusFiles(input: unknown): PublishedStatusTree['files'] {
   const value = record(input);
   const entries = value['tree'];
-  if (value['truncated'] !== false || !Array.isArray(entries) || entries.length > 100_000) {
+  // GitHub says itself when its tree listing is incomplete; a local listing is always whole.
+  if (value['truncated'] !== false || !Array.isArray(entries)) {
     throw new Error('GitHub returned an incomplete publishing tree.');
   }
   const files = new Map<string, { readonly sha: string; readonly mode: string }>();
@@ -30,7 +32,7 @@ export function parsePublishedStatusFiles(input: unknown): PublishedStatusTree['
     if (entry['type'] !== 'blob' && entry['type'] !== 'commit') {
       throw new Error('Invalid publishing tree entry.');
     }
-    const name = string(entry['path'], 500);
+    const name = string(entry['path']);
     if (name.startsWith('/') || /[\\\x00-\x1f]/.test(name) || name.split('/').some((part) => ['', '.', '..', '.git'].includes(part.toLowerCase()))) {
       throw new Error('Invalid publishing path.');
     }

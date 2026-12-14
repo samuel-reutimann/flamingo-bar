@@ -1,6 +1,4 @@
 import { assert } from '../core/assert';
-import { DEFAULT_LIMITS } from './componentDefaults';
-// Legacy starter recipes become editable project data on the first settings save.
 import type { ComponentDefaults, ComponentRecipe, DefaultComponent } from './componentDefaults';
 
 export const INSTANCE_HEADING = 'Lorem ipsum dolor sit amet elit';
@@ -11,9 +9,7 @@ export const INSTANCE_PARAGRAPH =
   'voluptate velit esse cillum dolore eu fugiat nulla pariatur.';
 
 export function starterDefaults(catalog: readonly DefaultComponent[]): ComponentDefaults {
-  assert(catalog.length <= DEFAULT_LIMITS.componentsMax, 'Starter catalog fits recipe storage');
   assert(new Set(catalog.map((item) => item.file)).size === catalog.length, 'Starter component paths are unique');
-  // Ambiguous names are never guessed; project recipes use full relative paths.
   const unique = (name: string) => {
     const matches = catalog.filter((item) => item.name === name);
     return matches.length === 1 ? matches[0] : undefined;

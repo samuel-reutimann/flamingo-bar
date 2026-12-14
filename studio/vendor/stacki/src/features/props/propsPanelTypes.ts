@@ -1,28 +1,41 @@
+import type { DataHomeHost } from './dataHome/dataHomeHost';
 import type { PropValuePolicy } from './propValuePolicy';
-// The shapes the settings panel is built from: the selected node, the panel's
-// props, and the props each kind of node's panel takes (PropsPanel.tsx).
+import type { TemplateCodeSelection } from '../../editor/templateCodeRow';
 
 import type { PageNode, PairedNode, ChunkGroupNode, Attr, ValueNode, ImportDecl } from '../../../shared/page/pageNode';
 import type { LoopTarget } from '../../editor/loopQueryPlan';
 import type { PropDeclaration } from '../../editor/propDeclaration';
 import type { ListProp } from '../../editor/listProps';
+import type { PropPlacements } from '../../editor/editGestures';
 import type { LoopApplyResult } from './LoopSettings';
 import type { FieldDefinition, PropValues } from './propRules';
 import type { SetProp, SetProps } from './propAttributes';
-import type { SetText, TagOption, TagFieldProps } from './propNodeEditors';
+import type { Rename, SetText, TagOption, TagFieldProps } from './propNodeEditors';
+import type { VariableRename } from '../../../shared/engine/variableRename';
 import type { SourceContext } from './propBindings';
 import type { RichContext, InlineNode } from './RichContent';
+import type { InlineCandidate } from './richContentModel';
+import type { PropFieldProvenance } from './propFieldExtras';
 import type { TextPiece } from './textConnect';
 import type { AssetDimensions } from '../../ui/AssetThumb';
 import type { AssetReference, PickedAsset } from '../../ui/AssetField';
 import React from 'react';
 import LinkField from './LinkField';
+import type { FrontmatterManagerHost } from './frontmatter/managerHost';
 
+export interface ContentValue {
+  readonly nodes: readonly InlineCandidate[];
+  readonly own: boolean;
+  readonly provenance?: PropFieldProvenance | undefined;
+  readonly onReset: () => void;
+}
 export type SelectedNode = PageNode | { readonly kind: 'frontmatter'; readonly id: string };
 export type ElementNode = (PairedNode | ChunkGroupNode) & { readonly props?: PropValues };
 export interface PropsPanelProps {
   readonly valuePolicy?: PropValuePolicy;
   readonly node?: SelectedNode | undefined;
+  readonly templateCode?: TemplateCodeSelection | undefined;
+  readonly onOpenCodePanel?: (() => void) | undefined;
   readonly focusClass?: number;
   readonly focusContent?: number;
   readonly isLayout?: boolean;
@@ -30,13 +43,15 @@ export interface PropsPanelProps {
   readonly currentLayoutName?: string;
   readonly onChangeLayout?: (name: string) => void;
   readonly schema?: readonly FieldDefinition[];
-  /** Props of the selected component that hold its list's settings (listProps.ts). */
   readonly listProps?: ReadonlyMap<string, ListProp> | undefined;
   readonly slotOptions?: readonly string[] | undefined;
   readonly takesSlotText?: boolean;
+  readonly contentValue?: ContentValue | undefined;
+  readonly offersStyle?: boolean | undefined;
   readonly tagOptions?: readonly TagOption[];
   readonly projectClasses?: readonly string[];
   readonly allowAttrs?: boolean;
+  readonly attributesTag?: string | undefined;
   readonly comment?: string;
   readonly onSetComment?: (value: string) => void;
   readonly loopContext?: RichContext | undefined;
@@ -44,26 +59,38 @@ export interface PropsPanelProps {
   readonly linkContext?: React.ComponentProps<typeof LinkField>['context'] | undefined;
   readonly onSetProp: SetProp;
   readonly onSetProps?: SetProps;
-  /** Writes an element's whole attribute list in a new order: an attributes prop's spread and the defaults before it. */
   readonly onReplaceProps?: ((nodeId: string, props: Readonly<Record<string, Attr>>) => void) | undefined;
-  readonly onSetAssetProp?: (nodeId: string, name: string, picked: PickedAsset, reference: AssetReference) => void;
+  readonly onSetAssetProp?: (
+    nodeId: string,
+    name: string,
+    picked: PickedAsset,
+    reference: AssetReference,
+    also?: PropValues,
+    placements?: PropPlacements,
+  ) => void;
   readonly onRenameProp: (previous: string, next: string) => void;
   readonly onChangeTag?: TagFieldProps['onChangeTag'];
   readonly onSetText: SetText;
   readonly onSetContent: (text: string) => void;
   readonly onSetInline: (nodes: readonly InlineNode[]) => void;
-  /** Restates the selected text or expression node as these pieces (TextConnectField.tsx); absent where the host cannot. */
+  readonly richTextContent?: boolean | undefined;
+  readonly richTextProps?: readonly string[] | undefined;
+  readonly inlineHtmlProps?: readonly string[] | undefined;
+  readonly onSetContentSource?: ((source: string) => void) | undefined;
+  readonly contentSource?: string | undefined;
+  readonly contentShown?: string | undefined;
   readonly onSetTextPieces?: ((pieces: readonly TextPiece[]) => void) | undefined;
   readonly onOpenCode?: () => void;
   readonly onSetFrontmatter?: (source: string) => void;
   readonly frontmatterSource?: string;
-  /** The open file's imports: what a loop's source is read against. */
   readonly frontmatterImports?: readonly ImportDecl[] | undefined;
-  /** Points the loop at a list; with a declaration, declares that List property first, in the same undo step. */
+  readonly onCommitLoopHead?: ((value: string, renames: readonly Rename[]) => string | undefined) | undefined;
+  readonly onRenameVariable?: ((rename: VariableRename) => string | undefined) | undefined;
   readonly onSetLoopSource?: (target: LoopTarget, sanityClient: 'available' | 'unavailable', declaration?: PropDeclaration) => LoopApplyResult;
-  /** Renames a list setting's property, or changes its tooltip; resolves with why it could not. */
   readonly onEditLoopProperty?: (key: string, edit: { readonly name: string; readonly description: string }) => Promise<string | undefined>;
   readonly onOpenSymbol?: (name: string) => void;
+  readonly dataHomes?: DataHomeHost | undefined;
+  readonly frontmatterManager?: FrontmatterManagerHost | undefined;
   readonly onToggleElse?: (value: boolean) => void;
   readonly projectPath?: string | undefined;
   readonly filePath?: string | undefined;

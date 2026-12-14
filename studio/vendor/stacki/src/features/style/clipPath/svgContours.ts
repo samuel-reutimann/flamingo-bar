@@ -1,6 +1,3 @@
-// From SVG to one clip shape: path commands applied, contours traced and
-// joined, axis-aligned outlines unioned on a grid, and the document read into
-// a shape() or polygon (ClipPath.tsx).
 
 import {
   type Point,
@@ -16,14 +13,7 @@ import {
   type ShapeScaleOptions,
 } from './clipPathTypes';
 import { assert } from '../../../../shared/core/assert';
-import {
-  DEFAULT_SHAPE_SCALE_OPTIONS,
-  SVG_PARSE_CELL_LIMIT,
-  SVG_PASTE_ELEMENTS_MAX,
-  SVG_PASTE_TEXT_LENGTH_MAX,
-  SVG_POINT_EPSILON,
-  NONE_SHAPE,
-} from './clipPathConstants';
+import { DEFAULT_SHAPE_SCALE_OPTIONS, SVG_PARSE_CELL_LIMIT, SVG_POINT_EPSILON, NONE_SHAPE } from './clipPathConstants';
 import { distanceSquared } from './clipPathMeasure';
 import { formatShapeValueFromCssSubpaths, parseClipPathInput } from './shapeFunctionModel';
 import {
@@ -81,7 +71,6 @@ export function parseSvgPathShape(element: Element) {
   return reader.finish();
 }
 
-// One command of a curved path. False when the path is not one this reads.
 export function applySvgShapeCommand(reader: SvgShapePathReader, cursor: SvgPathCursor): boolean {
   const relative = reader.command === reader.command.toLowerCase();
   const letter = reader.command.toUpperCase();
@@ -112,8 +101,6 @@ export function svgShapeTo(reader: SvgShapePathReader, x: number, y: number, { r
   return relative ? { x: current.x + x, y: current.y + y } : { x, y };
 }
 
-// A move-to ends the subpath being drawn and starts the next; numbers after it are
-// line-tos.
 export function svgShapeMove(reader: SvgShapePathReader, cursor: SvgPathCursor, { relative }: { relative: boolean }): boolean {
   const numbers = cursor.readNumbers(2);
   if (!numbers) {
@@ -123,7 +110,6 @@ export function svgShapeMove(reader: SvgShapePathReader, cursor: SvgPathCursor, 
   return true;
 }
 
-// Line-tos: to a point (L), along x (H), or along y (V).
 export function svgShapeLines(
   reader: SvgShapePathReader,
   cursor: SvgPathCursor,
@@ -149,8 +135,6 @@ export function svgShapeLines(
   return true;
 }
 
-// Cubic curves (C); a smooth one (S) reflects the previous curve's second control
-// point for its first.
 export function svgShapeCubics(reader: SvgShapePathReader, cursor: SvgPathCursor, { relative, smooth }: { relative: boolean; smooth: boolean }): boolean {
   while (cursor.hasNumber()) {
     const numbers = cursor.readNumbers(smooth ? 4 : 6);
@@ -174,7 +158,6 @@ export function svgShapeCubics(reader: SvgShapePathReader, cursor: SvgPathCursor
   return true;
 }
 
-// Quadratic curves (Q); a smooth one (T) reflects the previous curve's control point.
 export function svgShapeQuadratics(reader: SvgShapePathReader, cursor: SvgPathCursor, { relative, smooth }: { relative: boolean; smooth: boolean }): boolean {
   while (cursor.hasNumber()) {
     const numbers = cursor.readNumbers(smooth ? 2 : 4);
@@ -197,7 +180,6 @@ export function svgShapeQuadratics(reader: SvgShapePathReader, cursor: SvgPathCu
   return true;
 }
 
-// Elliptical arcs, drawn as the cubic curves that approximate them.
 export function svgShapeArcs(reader: SvgShapePathReader, cursor: SvgPathCursor, { relative }: { relative: boolean }): boolean {
   while (cursor.hasNumber()) {
     const numbers = cursor.readNumbers(7);
@@ -444,8 +426,6 @@ export function unionAxisAlignedSvgContours(contours: Point[][]): SvgClipPathOut
 
 export const svgGridCellKey = (xIndex: number, yIndex: number) => `${xIndex}:${yIndex}`;
 
-// The cell between grid lines (xIndex, yIndex): its corners, or undefined when a
-// line is missing.
 export function svgGridCell(xs: number[], ys: number[], xIndex: number, yIndex: number) {
   const xStart = xs[xIndex];
   const xEnd = xs[xIndex + 1];
@@ -457,8 +437,6 @@ export function svgGridCell(xs: number[], ys: number[], xIndex: number, yIndex: 
   return { xStart, xEnd, yStart, yEnd };
 }
 
-// The grid cells (by key) whose centres fall inside any of the contours. Undefined
-// when the grid is malformed.
 export function filledSvgGridCells(xs: number[], ys: number[], contours: Point[][]): Set<string> | undefined {
   const filled = new Set<string>();
   for (let xIndex = 0; xIndex < xs.length - 1; xIndex += 1) {
@@ -476,8 +454,6 @@ export function filledSvgGridCells(xs: number[], ys: number[], contours: Point[]
   return filled;
 }
 
-// The outline of the filled cells: every cell side that has no filled neighbour
-// across it, oriented clockwise. Undefined when the grid is malformed.
 export function svgGridBoundaryEdges(xs: number[], ys: number[], filled: Set<string>): SvgBoundaryEdge[] | undefined {
   const isFilled = (xIndex: number, yIndex: number) => filled.has(svgGridCellKey(xIndex, yIndex));
   const edges: SvgBoundaryEdge[] = [];
@@ -575,19 +551,12 @@ export function normalizeSvgContourToPercent(points: Point[], viewBox: SvgViewBo
   return normalized.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y)) && normalized.length >= 3 ? normalized : undefined;
 }
 
-// Pasted SVG is untrusted text from the clipboard. It is read into an inert
-// document (DOMParser never runs scripts or loads resources), and is bounded on
-// both sides of the parse: the text before it, so the markup scan and the parse
-// stay cheap, and the element count after it, so the walk over the elements is
-// short. A document that carries script or embedded HTML is refused outright:
-// nothing in a clip path needs it, and refusing it means no later reader has to
-// think about it.
 export function parseSvgDocument(value: string) {
-  if (value.length > SVG_PASTE_TEXT_LENGTH_MAX) {
-    return undefined;
-  }
   const markup = extractSvgMarkup(value);
   if (!markup || typeof DOMParser === 'undefined') {
+    return undefined;
+  }
+  if (/<!(?:DOCTYPE|ENTITY)/i.test(markup)) {
     return undefined;
   }
 
@@ -596,9 +565,6 @@ export function parseSvgDocument(value: string) {
     return undefined;
   }
   const elements = document.getElementsByTagName('*');
-  if (elements.length > SVG_PASTE_ELEMENTS_MAX) {
-    return undefined;
-  }
   if (Array.from(elements).some(isActiveSvgContent)) {
     return undefined;
   }
@@ -608,8 +574,6 @@ export function parseSvgDocument(value: string) {
   return svg ? { document, svg } : undefined;
 }
 
-// Script, embedded HTML, and event-handler attributes: content that acts rather
-// than draws, which a pasted shape never needs.
 function isActiveSvgContent(element: Element): boolean {
   const tagName = svgTagName(element);
   if (tagName === 'script' || tagName === 'foreignobject' || tagName === 'iframe') {
@@ -715,9 +679,6 @@ export function parseSvgClipPathShape(
       subpaths.push(...elementSubpaths);
     }
   }
-  // An SVG with nothing drawn is not a shape. Without this the empty list fell
-  // through to the formatter's fallback, and pasting `<svg></svg>` wrote the
-  // default shape as if it had been drawn.
   if (subpaths.length === 0) {
     return undefined;
   }

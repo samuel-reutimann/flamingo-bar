@@ -1,20 +1,18 @@
-// Editing one grid track: its icon and value input, the size editor (a size
-// or a minmax), auto-fit, and the popover it opens in (GridSettings.tsx).
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Popup from '../../ui/Popup';
 import type { ReactNode } from 'react';
-import SegmentedControl, { type SegmentedOption } from './components/SegmentedControl';
+import SegmentedControl, { type SegmentedOption } from '../../ui/SegmentedControl';
 import useScrub from './components/useScrub';
 import VariableConnect from './VariableConnect';
 import { handleArrowStep } from './model/numberStep';
 import { panelSpan } from './model/panelBox';
 import { parseTrackSize, trackKind, type TrackSize } from './model/gridTemplate';
-import { WarnIcon } from './GridSettingsKit';
+import TipAnchor from '../../ui/TipAnchor';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
+import { commitInPlace } from './model/commitStyleInPlace';
 
-// Webflow's grid track glyphs: a GEAR for minmax/custom, an "A" for auto/content, and
-// a double-arrow for everything else (fr / lengths). The arrow points along the axis
-// (↔ columns, ↕ rows) and the faint grid lines flank that same axis.
 export const FAINT_ROW = 'M1 1H15V2H1V1ZM1 14H15V15H1V14Z';
 export const FAINT_COL = 'M1 1V15H2V1H1ZM14 1V15H15V1H14Z';
 export const GEAR_PATH =
@@ -66,7 +64,6 @@ export function TrackIcon({ track, axis }: { track: string; axis: 'column' | 'ro
   );
 }
 
-// A single track's value input (default size, or a minmax bound).
 export function TrackInput({
   value,
   placeholder,
@@ -80,6 +77,7 @@ export function TrackInput({
   busy: boolean;
   onCommit: (value: string) => void;
 }) {
+  const translate = useTranslate();
   const [text, setText] = useState(value);
   const focused = useRef(false);
   useEffect(() => {
@@ -87,8 +85,6 @@ export function TrackInput({
       setText(value);
     }
   }, [value]);
-  // No onInput: a track list has no preview channel, only the real write, so the drag
-  // moves the field's text and writes once on release rather than at pointer speed.
   const commitScrub = (next: string) => {
     setText(next);
     onCommit(next.trim());
@@ -102,7 +98,7 @@ export function TrackInput({
   return (
     <VariableConnect
       code
-      ariaLabel={`Connect ${ariaLabel} to a variable`}
+      ariaLabel={translate('style.trackEditor.connect', { name: ariaLabel })}
       disabled={busy}
       className="is-fill"
       prop="grid-template-columns"
@@ -136,12 +132,10 @@ export function TrackInput({
   );
 }
 
-// Enter blurs (which commits); ↑/↓ step the number under the caret (unit preserved) in
-// place. Returns the stepped text to apply immediately, or undefined.
 export function stepTrackInput(event: React.KeyboardEvent<HTMLInputElement>): string | undefined {
   const input = event.currentTarget;
   if (event.key === 'Enter') {
-    input.blur();
+    commitInPlace(input);
     return undefined;
   }
   const stepped = handleArrowStep(event);
@@ -154,18 +148,13 @@ export function stepTrackInput(event: React.KeyboardEvent<HTMLInputElement>): st
   return stepped.text;
 }
 
-export const SIZING_OPTIONS: ReadonlyArray<SegmentedOption<'default' | 'minmax'>> = [
-  { value: 'default', label: 'Default' },
-  { value: 'minmax', label: 'Min/Max' },
+export const sizingOptions = (translate: Translator): ReadonlyArray<SegmentedOption<'default' | 'minmax'>> => [
+  { value: 'default', label: translate('style.trackEditor.sizingDefault') },
+  { value: 'minmax', label: translate('style.trackEditor.sizingMinMax') },
 ];
 
 export type AutoFit = { on: boolean; can: boolean; onToggle: (on: boolean) => void };
 
-// The size a sizing-mode switch writes. When Auto-fit is on the track is
-// `repeat(auto-fit, <inner>)`; switching the mode operates on that INNER track and drops
-// the wrapper — writing the unwrapped value also unchecks Auto-fit (rawTemplate no
-// longer contains repeat(auto-fit, …)), instead of nesting the whole repeat() inside the
-// new minmax's max.
 export function switchedSize(track: string, mode: 'default' | 'minmax'): TrackSize {
   const match = track.match(/^repeat\(\s*auto-fit\s*,\s*(.+)\)\s*$/is);
   const base = match ? parseTrackSize((match[1] ?? '').trim()) : parseTrackSize(track);
@@ -173,9 +162,6 @@ export function switchedSize(track: string, mode: 'default' | 'minmax'): TrackSi
     if (base.mode === 'minmax') {
       return base;
     }
-    // Min 0px (Webflow's minmax default) so a track can shrink to nothing rather than
-    // being held open by its content — matches the count stepper's new-column default.
-    // The unit matters: a bare `0` makes Webflow read the grid-template as a custom value.
     return { mode: 'minmax', min: '0px', max: base.value || '1fr' };
   }
   if (base.mode === 'default') {
@@ -184,9 +170,8 @@ export function switchedSize(track: string, mode: 'default' | 'minmax'): TrackSi
   return { mode: 'default', value: base.max || base.min || 'auto' };
 }
 
-// The per-track editor: Default (a single size) or Min/Max (a minmax pair). Track lists
-// (not the auto sections) also get the Auto-fit toggle + its constraint warning.
 export function TrackSizeEditor({ track, busy, autoFit, onChange }: { track: string; busy: boolean; autoFit?: AutoFit; onChange: (size: TrackSize) => void }) {
+  const translate = useTranslate();
   const size = parseTrackSize(track);
   const switchMode = (mode: 'default' | 'minmax') => {
     if (mode !== size.mode) {
@@ -196,8 +181,14 @@ export function TrackSizeEditor({ track, busy, autoFit, onChange }: { track: str
   return (
     <div className="embed-editor_grid-track-editor">
       <div className="embed-editor_size-row">
-        <span className="embed-editor_size-label embed-editor_bg-caption">Sizing</span>
-        <SegmentedControl value={size.mode} options={SIZING_OPTIONS} onChange={switchMode} ariaLabel="Track sizing" disabled={busy} />
+        <span className="embed-editor_size-label embed-editor_bg-caption">{translate('style.trackEditor.sizing')}</span>
+        <SegmentedControl
+          value={size.mode}
+          options={sizingOptions(translate)}
+          onChange={switchMode}
+          ariaLabel={translate('style.trackEditor.trackSizing')}
+          disabled={busy}
+        />
       </div>
       <TrackSizeFields size={size} busy={busy} onChange={onChange} />
       {autoFit ? <AutoFitToggle autoFit={autoFit} busy={busy} /> : undefined}
@@ -205,16 +196,16 @@ export function TrackSizeEditor({ track, busy, autoFit, onChange }: { track: str
   );
 }
 
-// Default: one Size field; Min/Max: the two bounds.
 export function TrackSizeFields({ size, busy, onChange }: { size: TrackSize; busy: boolean; onChange: (size: TrackSize) => void }) {
+  const translate = useTranslate();
   if (size.mode === 'default') {
     return (
       <div className="embed-editor_size-row">
-        <span className="embed-editor_size-label embed-editor_bg-caption">Size</span>
+        <span className="embed-editor_size-label embed-editor_bg-caption">{translate('style.trackEditor.size')}</span>
         <TrackInput
           value={size.value}
           placeholder="1fr"
-          ariaLabel="Track size"
+          ariaLabel={translate('style.trackEditor.trackSize')}
           busy={busy}
           onCommit={(next) => onChange({ mode: 'default', value: next || 'auto' })}
         />
@@ -224,21 +215,21 @@ export function TrackSizeFields({ size, busy, onChange }: { size: TrackSize; bus
   return (
     <>
       <div className="embed-editor_size-row">
-        <span className="embed-editor_size-label embed-editor_bg-caption">Min</span>
+        <span className="embed-editor_size-label embed-editor_bg-caption">{translate('style.trackEditor.min')}</span>
         <TrackInput
           value={size.min}
           placeholder="auto"
-          ariaLabel="Track min"
+          ariaLabel={translate('style.trackEditor.trackMin')}
           busy={busy}
           onCommit={(next) => onChange({ mode: 'minmax', min: next || 'auto', max: size.max })}
         />
       </div>
       <div className="embed-editor_size-row">
-        <span className="embed-editor_size-label embed-editor_bg-caption">Max</span>
+        <span className="embed-editor_size-label embed-editor_bg-caption">{translate('style.trackEditor.max')}</span>
         <TrackInput
           value={size.max}
           placeholder="1fr"
-          ariaLabel="Track max"
+          ariaLabel={translate('style.trackEditor.trackMax')}
           busy={busy}
           onCommit={(next) => onChange({ mode: 'minmax', min: size.min, max: next || '1fr' })}
         />
@@ -248,8 +239,9 @@ export function TrackSizeFields({ size, busy, onChange }: { size: TrackSize; bus
 }
 
 export function AutoFitToggle({ autoFit, busy }: { autoFit: AutoFit; busy: boolean }) {
+  const translate = useTranslate();
   return (
-    <>
+    <TipAnchor text={!autoFit.can && !autoFit.on ? translate('style.trackEditor.autoFitWarning') : undefined}>
       <label className="embed-editor_grad-check embed-editor_grid-autofit">
         <input
           type="checkbox"
@@ -257,17 +249,9 @@ export function AutoFitToggle({ autoFit, busy }: { autoFit: AutoFit; busy: boole
           disabled={busy || (!autoFit.can && !autoFit.on)}
           onChange={(event) => autoFit.onToggle(event.target.checked)}
         />
-        <span>Auto-fit</span>
+        <span>{translate('style.trackEditor.autoFit')}</span>
       </label>
-      {!autoFit.can && !autoFit.on ? (
-        <div className="embed-editor_grid-warning">
-          <span className="embed-editor_grid-warning-icon">
-            <WarnIcon />
-          </span>
-          <span>Auto-fit can’t be enabled when there are auto, flexible (FR), minmax(auto, fr), minmax(auto, auto), or other auto-fit columns or rows.</span>
-        </div>
-      ) : undefined}
-    </>
+    </TipAnchor>
   );
 }
 
@@ -277,16 +261,9 @@ export interface PopoverPosition {
   readonly below: boolean;
 }
 
-// The size editor as an anchored POPUP (Webflow's track popover), not an inline
-// accordion — portaled over the modal, positioned below the clicked row (flips above
-// when there isn't room), with a caret pointing at it. Closes on outside click /
-// Escape / scroll.
 export function TrackPopover({ anchorElement, onClose, children }: { anchorElement: HTMLElement; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<PopoverPosition | undefined>(undefined);
-  // The panel's span, read at mount so the first layout (which measures this
-  // popover's height) already has the right width. The anchor lives inside the
-  // grid modal — itself portaled — so this falls back to the published box.
   const [span] = useState(() => panelSpan(anchorElement));
   useLayoutEffect(() => {
     const popover = ref.current;
@@ -317,15 +294,11 @@ export function TrackPopover({ anchorElement, onClose, children }: { anchorEleme
   );
 }
 
-// Below the anchor when the popover fits there, else above it; the caret points at
-// the anchor's middle.
 export function popoverPosition(anchorElement: HTMLElement, height: number, span: { left: number; width: number }): PopoverPosition {
   const anchor = anchorElement.getBoundingClientRect();
   const gap = 8;
   const below = anchor.bottom + gap + height <= window.innerHeight;
   const top = below ? anchor.bottom + gap : Math.max(gap, anchor.top - gap - height);
-  // The caret is absolutely positioned inside the popover, so its x is local
-  // to the popover's left edge — not the window's.
   const caretLeft = Math.min(Math.max(anchor.left + anchor.width / 2 - span.left, 16), span.width - 16);
   return { top, caretLeft, below };
 }

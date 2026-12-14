@@ -7,14 +7,13 @@ import { parsePublishedSiteURL } from '../../shared/properties/publishSite';
 import { cloudflareHeaders, cloudflareRequest } from './publishDiscoveryCloudflare';
 import { discoveryCommand } from './publishDiscoveryCommand';
 import { vercelPages } from './publishDiscoveryVercel';
+import { netlifySite, netlifySiteDomains } from './publishNetlify';
 
 export async function publishedProjectSiteURL(root: string, source: string | undefined): Promise<string | undefined> {
   const config = parsePublishSource(source);
   if (source !== undefined) {
     return publishedSiteURL(root, config.hosting);
   }
-  // The menu detects existing provider links before settings are saved. URL discovery
-  // must use that same destination without creating settings or guessing between projects.
   const result = await discoverPublishing(root, { provider: 'linked', account: '' });
   if (result.kind !== 'ready') {
     return undefined;
@@ -38,6 +37,8 @@ export async function publishedSiteURL(root: string, hosting: Hosting): Promise<
       return undefined;
     case 'vercel':
       return vercelSiteURL(root, hosting);
+    case 'netlify':
+      return preferredSiteDomain(netlifySiteDomains(await netlifySite(root, hosting)));
     case 'cloudflare':
     case 'cloudflare-workers': {
       const credentials = record(await discoveryCommand(root, 'wrangler', ['auth', 'token', '--json']));
@@ -60,7 +61,6 @@ export async function publishedSiteURL(root: string, hosting: Hosting): Promise<
 }
 
 async function workerSiteURL(project: string, read: (suffix: string) => Promise<unknown>): Promise<string | undefined> {
-  // Domain permissions can be narrower than Worker permissions; still try workers.dev.
   const domains = await read(`/workers/domains?service=${project}&environment=production`)
     .then((input) =>
       discoveryList(input).flatMap((entry) => {
@@ -71,7 +71,6 @@ async function workerSiteURL(project: string, read: (suffix: string) => Promise<
         if (value['environment'] !== 'production') {
           return [];
         }
-        // Older API responses omit enabled; those domains were always routable.
         const enabled = value['enabled'] === undefined ? true : boolean(value['enabled']);
         return enabled ? [value['hostname']] : [];
       }),
@@ -99,7 +98,6 @@ async function vercelSiteURL(root: string, hosting: Extract<Hosting, { readonly 
     if (value['gitBranch']) {
       return [];
     }
-    // A redirect is an alias, not the project's canonical public domain.
     return value['redirect'] ? [] : [value['name']];
   });
   return preferredSiteDomain(domains);
@@ -117,7 +115,7 @@ export function preferredSiteDomain(input: readonly unknown[]): string | undefin
     return parsePublishedSiteURL(`https://${domain}`);
   });
   const ordered = [...domains].sort((left, right) => {
-    const rank = (url: string) => Number(['.workers.dev', '.pages.dev', '.vercel.app'].some((suffix) => url.endsWith(suffix)));
+    const rank = (url: string) => Number(['.workers.dev', '.pages.dev', '.vercel.app', '.netlify.app'].some((suffix) => url.endsWith(suffix)));
     return rank(left) - rank(right) || left.localeCompare(right);
   });
   return ordered[0];

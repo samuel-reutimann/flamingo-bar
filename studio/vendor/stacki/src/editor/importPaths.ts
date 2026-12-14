@@ -1,5 +1,3 @@
-// Resolve source-relative imports without platform-specific path rules in the renderer.
-// Unknown aliases stay unresolved; callers must not mistake them for project paths.
 export function resolveSourceImport(
   file: string,
   specifier: string,

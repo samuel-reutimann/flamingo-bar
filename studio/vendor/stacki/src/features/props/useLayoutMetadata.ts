@@ -40,7 +40,6 @@ export function useLayoutMetadata(props: ElementPropsPanelProps): LayoutMetadata
       stop();
     };
   }, [enabled, projectPath, filePath]);
-  // A project/page switch must not display the previous page's resolved image.
   if (!enabled) {
     return undefined;
   }

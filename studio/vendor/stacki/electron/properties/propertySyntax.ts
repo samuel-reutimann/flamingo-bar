@@ -1,9 +1,10 @@
-// TypeScript owns syntax; source-range edits retain code outside the edited declaration.
 import ts from 'typescript';
 import { assert } from '../../shared/core/assert';
-import { PROPERTY_LIMITS } from '../../shared/properties/propertyEditing';
+import { PLATFORM_LIMITS } from '../../shared/core/limits';
+import { refusal } from '../../shared/properties/propertyErrors';
 import { err, ok, type Result } from '../../shared/core/result';
 import { isAstroProps, syntaxNodes } from '../parse/astroSyntax';
+import { frontmatterOf } from '../parse/astroFence';
 
 export interface SourceEdit {
   readonly start: number;
@@ -19,11 +20,10 @@ export interface PropertySyntax {
 }
 
 export function readPropertySyntax(source: string): PropertySyntax {
-  assert(source.length <= PROPERTY_LIMITS.sourceCharsMax, 'Component source is bounded');
-  const match = /^(?:\uFEFF)?---[^\S\r\n]*\r?\n([\s\S]*?)^---[^\S\r\n]*(?:\r?\n|$)/m.exec(source);
-  const found = match?.index === 0 ? match : undefined;
-  const frontmatter = found?.[1] ?? '';
-  const start = found ? found[0].indexOf('\n') + 1 : 0;
+  assert(source.length <= PLATFORM_LIMITS.stringUnitsMax, 'A component source is one string');
+  const found = frontmatterOf(source);
+  const frontmatter = found?.code ?? '';
+  const start = found?.codeStart ?? 0;
   assert(start >= 0, 'Frontmatter starts inside source');
   return {
     source,
@@ -36,7 +36,7 @@ export function readPropertySyntax(source: string): PropertySyntax {
 
 export function replaceFrontmatter(document: PropertySyntax, frontmatter: string): string {
   assert(document.end <= document.source.length, 'Frontmatter ends inside source');
-  assert(frontmatter.length <= PROPERTY_LIMITS.sourceCharsMax, 'New frontmatter is bounded');
+  assert(frontmatter.length <= PLATFORM_LIMITS.stringUnitsMax, 'New frontmatter is one string');
   if (document.start === 0) {
     return `---\n${frontmatter}\n---\n${document.source}`;
   }
@@ -44,18 +44,19 @@ export function replaceFrontmatter(document: PropertySyntax, frontmatter: string
 }
 
 export function applySourceEdits(source: string, edits: readonly SourceEdit[]): string {
-  assert(edits.length <= PROPERTY_LIMITS.nodesMax, 'Source edits are bounded');
-  // The owning edit pass mutates only its local output; callers retain their original source.
-  let output = source;
+  const ordered = [...edits].sort((first, second) => second.start - first.start);
+  const pieces: string[] = [];
   let boundary = source.length;
-  for (const edit of [...edits].sort((first, second) => second.start - first.start)) {
+  for (const edit of ordered) {
     assert(edit.start >= 0, 'Source edit starts inside source');
     assert(edit.end >= edit.start, 'Source edit has a positive range');
     assert(edit.end <= boundary, 'Source edits never overlap');
-    output = output.slice(0, edit.start) + edit.text + output.slice(edit.end);
+    pieces.push(source.slice(edit.end, boundary), edit.text);
     boundary = edit.start;
   }
-  return output;
+  pieces.push(source.slice(0, boundary));
+  assert(pieces.length === 2 * edits.length + 1, 'applySourceEdits: every edit and every gap is written once');
+  return pieces.reverse().join('');
 }
 
 export function syntaxError(source: string): string | undefined {
@@ -74,13 +75,13 @@ export function syntaxError(source: string): string | undefined {
 
 export function validatePropertyCode(type: string, expression: string): Result<void> {
   if (!type.trim()) {
-    return err({ code: 'type', message: 'Enter a TypeScript type.' });
+    return err(refusal('type', 'props.syntax.typeEmpty'));
   }
   const typeSource = `type PropertyType = ${type};`;
   const typeFile = ts.createSourceFile('type.ts', typeSource, ts.ScriptTarget.Latest, true);
   const declaration = typeFile.statements[0];
   if (typeFile.statements.length !== 1 || !declaration || !ts.isTypeAliasDeclaration(declaration)) {
-    return err({ code: 'type', message: 'Enter one TypeScript type, without declarations.' });
+    return err(refusal('type', 'props.syntax.typeSingle'));
   }
   const typeError = syntaxError(typeSource);
   if (typeError) {
@@ -90,10 +91,7 @@ export function validatePropertyCode(type: string, expression: string): Result<v
     const expressionSource = `const value = (${expression});`;
     const expressionFile = ts.createSourceFile('default.ts', expressionSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     if (expressionFile.statements.length !== 1) {
-      return err({
-        code: 'default',
-        message: 'Enter one default expression, without declarations.',
-      });
+      return err(refusal('default', 'props.syntax.defaultSingle'));
     }
     const expressionError = syntaxError(expressionSource);
     if (expressionError) {
@@ -103,7 +101,6 @@ export function validatePropertyCode(type: string, expression: string): Result<v
   return ok(undefined);
 }
 
-// The syntax walk and the `Astro.props` test live with the parsers, which read props too.
 export { isAstroProps, syntaxNodes };
 export function propertyKey(node: ts.PropertyName | ts.BindingName | undefined): string | undefined {
   if (!node) {
@@ -113,6 +110,10 @@ export function propertyKey(node: ts.PropertyName | ts.BindingName | undefined):
     return node.text;
   }
   return undefined;
+}
+
+export function propertyNameText(name: string): string {
+  return /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
 }
 
 export function defaultExpression(source: string): string {

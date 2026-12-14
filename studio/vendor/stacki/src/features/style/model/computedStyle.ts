@@ -1,36 +1,30 @@
 import { useStableStyleValue } from './useStableStyleValue';
-// What a control shows when nothing in the panel sets its property.
-//
-// The resolved model only knows what the project's CSS declares. A control whose
-// property nobody declares still isn't showing nothing on the page: `pointer-events`
-// may be `none` because a parent set it, `text-align` may be `center` from a `*` rule
-// the panel's matcher can't see past a component edge, and `display` is whatever the
-// user-agent stylesheet says for that tag. Guessing the CSS initial value gets all
-// three wrong.
-//
-// So the page is asked, the same way colours are (see computedColor.ts): the canvas
-// runs getComputedStyle on the selected element and hands back the values. Controls
-// use it to highlight options and show inherited source metadata. It never claims
-// that the selected selector owns the property; editing still uses the resolved model.
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { parseCascadeProperty, type CascadeProperty } from '../../../../shared/properties/cascadeOrigin';
 import { hasCanvas, onCanvasReady, queryCanvas } from '../../../editor/canvasQuery';
+import { assert } from '../../../../shared/core/assert';
 import { findNode, getHost, onHostChange } from './host';
+import { whileAwake } from './panelActivity';
 import { createQueryCache } from './queryCache';
 import { textStyleContext } from './styleQuery';
 
 const AUTHORED_PREFIX = 'authored:';
 const SOURCE_LABEL_PREFIX = 'source-label:';
 const SOURCE_PATH_PREFIX = 'source-path:';
-const PREFIXES = [AUTHORED_PREFIX, SOURCE_LABEL_PREFIX, SOURCE_PATH_PREFIX];
-const cache = createQueryCache(async (path, keys) => {
-  const expected = selectedTag();
+const CASCADE_PREFIX = 'cascade:';
+const DECLARED_PREFIX = 'declared:';
+const PREFIXES = [AUTHORED_PREFIX, SOURCE_LABEL_PREFIX, SOURCE_PATH_PREFIX, CASCADE_PREFIX, DECLARED_PREFIX];
+const ELEMENT_KEY_SEPARATOR = '\u0000';
+const cache = createQueryCache(async (elementKey, keys) => {
+  const { nodeId, path } = parseElementKey(elementKey);
+  const expected = tagOf(nodeId);
   const propertyOf = (key: string) => {
     const prefix = PREFIXES.find((prefix) => key.startsWith(prefix));
     return prefix ? key.slice(prefix.length) : key;
   };
   const props = [...new Set(keys.map(propertyOf))];
-  const answer = await queryCanvas(path, [], [], props, textStyleContext(path));
+  const answer = await queryCanvas(path, [], [], props, textStyleContext(path, nodeId));
   const tag = answer?.identity?.tag;
   if (tag && expected && tag !== expected) {
     return undefined;
@@ -39,11 +33,18 @@ const cache = createQueryCache(async (path, keys) => {
     keys.map((key) => {
       const property = propertyOf(key);
       const source = answer?.inheritedSources?.[property];
+      if (key.startsWith(CASCADE_PREFIX)) {
+        const origin = answer?.authoredOrigins[property];
+        return [key, origin === undefined ? undefined : JSON.stringify(origin)];
+      }
       if (key.startsWith(SOURCE_LABEL_PREFIX)) {
         return [key, source?.label];
       }
       if (key.startsWith(SOURCE_PATH_PREFIX)) {
         return [key, source?.path];
+      }
+      if (key.startsWith(DECLARED_PREFIX)) {
+        return [key, answer?.authoredProps[property]?.trim()];
       }
       const computed = answer?.computedProps[property];
       const value = key.startsWith(AUTHORED_PREFIX) ? answer?.authoredProps[property] || computed : computed;
@@ -54,28 +55,82 @@ const cache = createQueryCache(async (path, keys) => {
 
 function currentCache() {
   const host = getHost();
-  cache.setScope([host.projectPath, host.openFilePath, host.nodes, host.selectedId, host.device, host.historyTick]);
+  cache.setScope([host.projectPath, host.openFilePath, host.nodes, host.device, host.historyTick]);
   return cache;
 }
 
-/** Forget everything: the page changed under us, so the answers may have too. */
+function elementKeyOf(nodeId: string, path: string): string {
+  assert(nodeId.length > 0, 'elementKeyOf: a node id is never empty');
+  assert(!nodeId.includes(ELEMENT_KEY_SEPARATOR), 'elementKeyOf: a node id holds no separator');
+  return `${nodeId}${ELEMENT_KEY_SEPARATOR}${path}`;
+}
+
+function parseElementKey(elementKey: string): { readonly nodeId: string; readonly path: string } {
+  const separator = elementKey.indexOf(ELEMENT_KEY_SEPARATOR);
+  assert(separator > 0, 'parseElementKey: the key names a node');
+  return { nodeId: elementKey.slice(0, separator), path: elementKey.slice(separator + 1) };
+}
+
+const LEARNED_KEYS_MAX = 512;
+const learnedKeys = new Set<string>();
+
+function learnKey(key: string): void {
+  if (learnedKeys.size < LEARNED_KEYS_MAX) {
+    learnedKeys.add(key);
+  }
+}
+
+export function computedStylesSettled(nodeId: string): boolean {
+  const path = hasCanvas() ? renderedPathOf(nodeId) : undefined;
+  if (path === undefined || path.length === 0) {
+    return true;
+  }
+  const elementKey = elementKeyOf(nodeId, path);
+  const reading = currentCache();
+  return [...learnedKeys].every((key) => reading.read(elementKey, key).kind === 'settled');
+}
+
+export async function prefetchComputedStyles(nodeId: string): Promise<void> {
+  const path = hasCanvas() ? renderedPathOf(nodeId) : undefined;
+  if (path === undefined || path.length === 0) {
+    return;
+  }
+  const elementKey = elementKeyOf(nodeId, path);
+  const asking = currentCache();
+  await Promise.all([...learnedKeys].map((key) => asking.request(elementKey, key)));
+}
+
 export function forgetComputedStyles(): void {
   cache.clear();
 }
-// A new page's answers are not the old one's.
 onCanvasReady(forgetComputedStyles);
 
-function pathOfSelection(): string | undefined {
-  const host = getHost();
-  return host.selectedId ? host.pathOf?.(host.selectedId) : undefined;
+function selectionKey(): string | undefined {
+  const nodeId = getHost().selectedId;
+  if (nodeId === undefined || nodeId.length === 0) {
+    return undefined;
+  }
+  const path = renderedPathOf(nodeId);
+  return path ? elementKeyOf(nodeId, path) : undefined;
 }
 
-// The selected node's HTML tag, when it has one. A component instance's name is its
-// component ('Card'), which says nothing about the tag it renders, so only a plain
-// lowercase name counts — those are the ones a rendered tag can be checked against.
-function selectedTag(): string | undefined {
-  const host = getHost();
-  const node = host.selectedId ? findNode(host.nodes, host.selectedId) : undefined;
+const RENDERED_PATHS_MAX = 512;
+const renderedPaths = new Map<string, string>();
+
+function renderedPathOf(nodeId: string): string | undefined {
+  const path = getHost().pathOf?.(nodeId);
+  if (path === undefined || path.length === 0) {
+    return renderedPaths.get(nodeId);
+  }
+  if (renderedPaths.size >= RENDERED_PATHS_MAX) {
+    renderedPaths.clear();
+  }
+  renderedPaths.set(nodeId, path);
+  return path;
+}
+
+function tagOf(nodeId: string): string | undefined {
+  const node = findNode(getHost().nodes, nodeId);
   if (node?.kind !== 'element') {
     return undefined;
   }
@@ -83,63 +138,66 @@ function selectedTag(): string | undefined {
   return /^[a-z][a-z0-9-]*$/.test(name) ? name : undefined;
 }
 
-/** An answer from the page: what it said, and whether it is still being asked. */
 type Answer = { value: string; pending: boolean; path: string | undefined };
 
-/**
- * What the page has already said about `prop`, read straight from the store.
- *
- * Read during render rather than kept in state. State is a render behind: the
- * moment a property is cleared, the control re-renders asking about a property
- * it was not asking about before, and a `pending` flag living in state still
- * says `false` for that first render — long enough to fall through to the
- * fallback and, worse, to record the fallback as "what was showing". The store
- * is the truth and it is synchronous, so it is read synchronously.
- */
 function answeredNow(prop: string): Answer {
   if (!prop) {
     return { value: '', pending: false, path: undefined };
   }
-  // `hasCanvas` is checked HERE, not once on mount: the panel can render before
-  // the preview frame registers, and that first pass must not opt out for good.
-  const path = hasCanvas() ? pathOfSelection() : undefined;
-  // Nothing to ask — so nothing is pending either. No answer is ever coming, and
-  // a control waiting forever would never show anything.
+  const path = hasCanvas() ? selectionKey() : undefined;
   if (!path) {
     return { value: '', pending: false, path: undefined };
   }
+  learnKey(prop);
   const known = currentCache().read(path, prop);
   if (known.kind === 'pending') {
-    return { value: '', pending: true, path };
+    return { value: lastAnswers.get(lastAnswerKey(path, prop)) ?? '', pending: true, path };
   }
+  rememberAnswer(path, prop, known.answer ?? '');
   return { value: known.answer ?? '', pending: false, path };
 }
 
-// `pending` is the part worth having. '' means two different things — "the page
-// says nothing" and "the page has not been asked yet" — and a control that can't
-// tell them apart has to guess during the wait. See useHighlight.
+function answerSignature(answer: Answer): string {
+  return [answer.pending ? 'pending' : 'settled', answer.path ?? '', answer.value].join(ELEMENT_KEY_SEPARATOR);
+}
+
+const LAST_ANSWERS_MAX = 2048;
+const lastAnswers = new Map<string, string>();
+
+function lastAnswerKey(path: string, prop: string): string {
+  const host = getHost();
+  return [host.projectPath ?? '', host.openFilePath ?? '', path, prop].join(ELEMENT_KEY_SEPARATOR);
+}
+
+function rememberAnswer(path: string, prop: string, value: string): void {
+  const key = lastAnswerKey(path, prop);
+  if (lastAnswers.get(key) === value) {
+    return;
+  }
+  if (lastAnswers.size >= LAST_ANSWERS_MAX) {
+    lastAnswers.clear();
+  }
+  lastAnswers.set(key, value);
+}
+
 function useComputedAnswer(prop: string): Answer {
-  const [, bump] = useState(0);
-
-  useEffect(() => {
-    if (!prop) {
-      return undefined;
-    }
-    const sync = () => bump((count) => count + 1);
-    const offCache = cache.subscribe(sync);
-    // The selection moves, or the page re-renders under it: ask for the element
-    // that's selected now.
-    const off = onHostChange(sync);
-    return () => {
-      offCache();
-      off();
-    };
-  }, [prop]);
-
+  const subscribe = useCallback(
+    (listener: () => void): (() => void) => {
+      if (!prop) {
+        return () => undefined;
+      }
+      const offCache = cache.subscribe(whileAwake(listener));
+      const off = onHostChange(listener);
+      return () => {
+        offCache();
+        off();
+      };
+    },
+    [prop],
+  );
+  const signature = (): string => answerSignature(answeredNow(prop));
+  useSyncExternalStore(subscribe, signature, signature);
   const answer = answeredNow(prop);
-  // Asking is a side effect, so it waits until after the render that noticed the
-  // answer was missing. `request` is idempotent — already answered, or already
-  // queued for this flush, and it does nothing.
   useEffect(() => {
     if (answer.pending && answer.path) {
       void currentCache().request(answer.path, prop);
@@ -151,69 +209,108 @@ function useComputedAnswer(prop: string): Answer {
   return { ...answer, value };
 }
 
-/**
- * The selected element's computed value for `prop` — '' until the page answers (or
- * forever, when there's no canvas to ask). Pass '' to skip asking entirely, so a
- * control that already has an authored value costs nothing.
- */
 export function useComputedValue(prop: string): string {
   return useComputedAnswer(prop).value;
 }
 
-/** Preserve the winning declaration's units and variables in empty text fields.
- * Computed values remain the fallback for browser defaults and inaccessible CSS. */
 export function useStyleHint(prop: string): string {
   return useComputedAnswer(prop ? `${AUTHORED_PREFIX}${prop}` : '').value;
 }
 
-/** Source metadata shares the value cache, so selection and history changes
- * invalidate hints and provenance together, including late replies. */
+export function useDeclaredValue(prop: string): string {
+  return useComputedAnswer(prop ? `${DECLARED_PREFIX}${prop}` : '').value;
+}
+
 export function useInheritedSource(prop: string) {
   const label = useComputedAnswer(prop ? `${SOURCE_LABEL_PREFIX}${prop}` : '').value;
   const path = useComputedAnswer(prop ? `${SOURCE_PATH_PREFIX}${prop}` : '').value;
   return label ? { label, ...(path ? { path } : {}) } : undefined;
 }
 
-/**
- * The computed value for `prop`, but only when it's one of `values` — the options
- * this control can actually highlight. Anything else ('normal' for a justify-content
- * the page never sets, a resolved `14px` for a keyword control) returns '', leaving
- * the control's own default in charge.
- */
+function readCascadeProperty(text: string): CascadeProperty | undefined {
+  if (text.length === 0) {
+    return undefined;
+  }
+  try {
+    const raw: unknown = JSON.parse(text);
+    return parseCascadeProperty(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+export function useCascadeTruth(props: readonly string[]): ReadonlyMap<string, CascadeProperty> {
+  const textsKey = useSyncExternalStore(subscribeAnswers, () => cascadeTexts(props).join(UNIT_SEPARATOR));
+  const path = hasCanvas() ? selectionKey() : undefined;
+  useEffect(() => {
+    if (path === undefined) {
+      return;
+    }
+    for (const prop of props) {
+      void currentCache().request(path, `${CASCADE_PREFIX}${prop}`);
+    }
+  });
+  const propsKey = props.join(UNIT_SEPARATOR);
+  return useMemo(() => cascadeTruthOf(propsKey, textsKey), [propsKey, textsKey]);
+}
+
+function subscribeAnswers(listener: () => void): () => void {
+  const offCache = cache.subscribe(whileAwake(listener));
+  const off = onHostChange(listener);
+  return () => {
+    offCache();
+    off();
+  };
+}
+
+function cascadeTexts(props: readonly string[]): readonly string[] {
+  const path = hasCanvas() ? selectionKey() : undefined;
+  const reading = path === undefined ? undefined : currentCache();
+  return props.map((prop) => {
+    if (path === undefined || reading === undefined) {
+      return '';
+    }
+    learnKey(`${CASCADE_PREFIX}${prop}`);
+    const known = reading.read(path, `${CASCADE_PREFIX}${prop}`);
+    return known.kind === 'pending' ? '' : (known.answer ?? '');
+  });
+}
+
+const UNIT_SEPARATOR = '\u0001';
+
+function cascadeTruthOf(propsKey: string, textsKey: string): ReadonlyMap<string, CascadeProperty> {
+  const found = new Map<string, CascadeProperty>();
+  if (propsKey.length === 0) {
+    return found;
+  }
+  const names = propsKey.split(UNIT_SEPARATOR);
+  const answers = textsKey.split(UNIT_SEPARATOR);
+  names.forEach((name, index) => {
+    const parsed = readCascadeProperty(answers[index] ?? '');
+    if (parsed !== undefined) {
+      found.set(name, parsed);
+    }
+  });
+  return found;
+}
+
 export function useComputedChoice(prop: string, values: readonly string[]): string {
   const computed = useComputedValue(prop).toLowerCase();
   return computed && values.includes(computed) ? computed : '';
 }
 
-/**
- * Which option a control should highlight: the authored value, else what the page
- * computes, else `fallback` — and, while the page is still being asked, whatever
- * was being highlighted a moment ago.
- *
- * That last clause is the whole point. Clearing a property drops the cached
- * computed values (an edit is exactly what changes them, see EmbedEditor), so the
- * control goes from "authored" straight to "asked, no answer yet" with a round
- * trip to the canvas in between. Filling that gap with `fallback` is a guess, and
- * a wrong one whenever the value came from somewhere else — an element inheriting
- * `pointer-events: none` from a parent would jump to Auto and then, a beat later,
- * slide back to None. The sliding pill made every wrong guess a visible move.
- *
- * Holding the previous highlight costs nothing when the guess would have been
- * right, and stops the control announcing an answer it doesn't have yet. It only
- * holds while an answer is actually coming: with no canvas to ask, `fallback` is
- * the best there is and it is used immediately.
- */
 export function useHighlight(authored: string, prop: string, values: readonly string[], fallback: string): string {
   const answer = useComputedAnswer(authored || !prop ? '' : prop);
   const computed = answer.value.toLowerCase();
   const known = computed && values.includes(computed) ? computed : '';
   const settled = authored || known || (answer.pending ? '' : fallback);
-  // Seeded with the fallback: on the very first render there is nothing else to
-  // have been showing.
-  const last = useRef(settled || fallback);
-  const shown = settled || last.current;
+  const elementKey = getHost().selectedId ?? '';
+  const last = useRef({ elementKey, shown: settled || fallback });
+  const sameElement = last.current.elementKey === elementKey;
+  const held = sameElement && values.includes(last.current.shown) ? last.current.shown : fallback;
+  const shown = settled || held;
   useEffect(() => {
-    last.current = shown;
-  }, [shown]);
+    last.current = { elementKey, shown };
+  }, [elementKey, shown]);
   return shown;
 }

@@ -152,16 +152,11 @@ function useClipPathEditorPart3(editor: EditorAfterPointEditActions) {
 }
 
 export default function ClipPath(props: ClipPathProps = {}) {
-  // A copy: the composers widen the object they are given into the editor.
   const editor = useClipPathEditorPart3(useClipPathEditorPart2(useClipPathEditorPart1({ ...props })));
   usePanelValue(editor);
   return <ClipPathView editor={editor} />;
 }
 
-// Embedded in the Style panel, the editor opens on the panel's value for its
-// selector (ClipPathProps.initialValue), loaded as a selection read loads one,
-// before the first paint and before any write could run. The tool's own read
-// sees native class styles only, so for CSS it never finds this value.
 function usePanelValue(editor: ReturnType<typeof useClipPathEditorPart3>): void {
   const editorRef = useRef(editor);
   editorRef.current = editor;

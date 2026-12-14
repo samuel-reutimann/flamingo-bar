@@ -1,10 +1,16 @@
 import { LIMITS } from '../../../shared/core/limits';
 import type { EditorModel, EditorNode } from '../../editor/pageView';
 import { rendersOwnElement } from '../../editor/liveClasses';
+import { templateCodeOwnerOf, templateCodeSelectionOf } from '../../editor/templateCodeRow';
 
 export interface SourceRange {
   readonly from: number;
   readonly to: number;
+}
+
+export interface CodeReveal extends SourceRange {
+  readonly nodeId: string;
+  readonly code: string;
 }
 
 export interface ComponentSourceRange extends SourceRange {
@@ -22,6 +28,10 @@ export function sourceRangeForSelection(model: EditorModel | undefined, selected
       return { from: 0, to: end };
     }
     return undefined;
+  }
+  if (templateCodeOwnerOf(selectedId) !== undefined) {
+    const range = templateCodeSelectionOf(model.nodes, selectedId)?.range;
+    return range !== undefined && range.to <= sourceLength ? range : undefined;
   }
   const node = sourceNodeById(model.nodes, selectedId);
   return node ? sourceRangeForNode(node, sourceLength) : undefined;
@@ -70,7 +80,6 @@ function sourceSelectableNode(node: EditorNode, parent: EditorNode | undefined):
   if (parent === undefined) {
     return node;
   }
-  // Text has no box of its own in the preview. Its containing tag does.
   if (parent.kind === 'element') {
     return rendersOwnElement(parent) ? parent : node;
   }
@@ -103,6 +112,61 @@ export function componentSourceRanges(nodes: readonly EditorNode[], source: stri
     }
   }
   return ranges;
+}
+
+export interface SourceSelection {
+  readonly code: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly element: string | undefined;
+}
+
+export function textSelectionOf(source: string, range: SourceRange): SourceSelection | undefined {
+  if (range.from < 0 || range.to <= range.from || range.to > source.length) {
+    return undefined;
+  }
+  const code = source.slice(range.from, range.to);
+  return { code, startLine: sourceLineAt(source, range.from), endLine: sourceLineAt(source, range.to - 1), element: undefined };
+}
+
+export type CodeAddRequest = { readonly kind: 'text'; readonly selection: SourceSelection } | { readonly kind: 'node'; readonly id: string };
+
+export function offeredNodeOf(model: EditorModel | undefined, id: string): { readonly name: string | undefined } | undefined {
+  if (model === undefined) {
+    return undefined;
+  }
+  if (id === 'frontmatter') {
+    return { name: undefined };
+  }
+  const node = sourceNodeById(model.nodes, id);
+  if (node === undefined || node.kind === 'chunk-group') {
+    return undefined;
+  }
+  return { name: node.kind === 'component' ? node.name : node.kind === 'element' ? `<${node.name}>` : undefined };
+}
+
+export function nodeSelectionOf(source: string, model: EditorModel | undefined, id: string | undefined, path: string): SourceSelection | undefined {
+  const range = sourceRangeForSelection(model, id, source.length);
+  if (model === undefined || id === undefined || range === undefined || range.to <= range.from) {
+    return undefined;
+  }
+  const node = id === 'frontmatter' ? undefined : sourceNodeById(model.nodes, id);
+  const tagged = node?.kind === 'element' || node?.kind === 'component';
+  if (tagged && !/\.mdx?$/iu.test(path) && !source.startsWith(`<${node.name}`, range.from)) {
+    return undefined;
+  }
+  const own = node?.kind === 'text' ? trimmedRange(source, range) : range;
+  const lineStart = source.lastIndexOf('\n', own.from - 1) + 1;
+  const from = own.from > 0 && /^[ \t]*$/u.test(source.slice(lineStart, own.from)) ? lineStart : own.from;
+  const selection = textSelectionOf(source, { from, to: own.to });
+  return selection === undefined ? undefined : { ...selection, element: tagged ? node.name : undefined };
+}
+
+function trimmedRange(source: string, range: SourceRange): SourceRange {
+  const code = source.slice(range.from, range.to);
+  const from = range.from + (code.length - code.trimStart().length);
+  const to = range.to - (code.length - code.trimEnd().length);
+  return { from, to: Math.max(from, to) };
 }
 
 export function sourceLineLabel(source: string, range: SourceRange | undefined): string | undefined {
@@ -155,4 +219,34 @@ function sourceLineAt(source: string, offset: number): number {
     }
   }
   return line;
+}
+
+const OPENING_TAG_CHARS_MAX = 64 * 1024;
+
+export function attributeCodeRange(
+  source: string,
+  node: Pick<EditorNode, 'start' | 'end'>,
+  attribute: string,
+  snippet: { readonly code: string; readonly from: number; readonly to: number },
+): SourceRange | undefined {
+  if (typeof node.start !== 'number' || node.start < 0 || node.start >= source.length) {
+    return undefined;
+  }
+  if (snippet.from < 0 || snippet.to < snippet.from) {
+    return undefined;
+  }
+  const end = Math.min(source.length, typeof node.end === 'number' ? node.end : source.length, node.start + OPENING_TAG_CHARS_MAX);
+  const tag = source.slice(node.start, end);
+  const escaped = attribute.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`(?<![\\w:-])${escaped}\\s*=\\s*\\{`).exec(tag);
+  if (match === null) {
+    return undefined;
+  }
+  const expressionStart = node.start + match.index + match[0].length;
+  const from = expressionStart + snippet.from;
+  const to = expressionStart + snippet.to;
+  if (source.slice(from, to) !== snippet.code) {
+    return undefined;
+  }
+  return { from, to };
 }

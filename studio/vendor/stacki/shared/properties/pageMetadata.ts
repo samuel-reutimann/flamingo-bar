@@ -1,5 +1,3 @@
-// Rendered social metadata is the source of truth when layouts delegate their
-// defaults to another component or to a CMS. Never evaluate project code here.
 import { pathText } from '../core/boundary';
 
 export function parsePageType(input: unknown): string {

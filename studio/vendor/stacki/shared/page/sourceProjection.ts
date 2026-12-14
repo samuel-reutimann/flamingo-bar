@@ -1,42 +1,22 @@
-// The projection: a disposable, byte-addressed view of one version of a file
-// (plan §3.6, §2 Layer 1). It is derived from the bytes, never edited, and
-// replaced whole when the bytes change. Named so that nothing in it can be
-// mistaken for the page tree in pageNode.ts, which stays the wire model until
-// step 9: a ProjectedNode has a byte span, a structural path and a capability,
-// and no id — identity is resolved at use time (plan §4).
-//
-// Invalid source is a first-class state, not an exception: the code editor and
-// external writers may leave a file that does not parse, and visual intents
-// then reject with `source-invalid` while the bytes stay in the snapshot.
 import { assert } from '../core/assert';
 import { toUtf16Offset, type Utf16Offset } from '../core/brand';
 import type { Capability } from './capability';
 import { LIMITS } from '../core/limits';
 import type { Attr, AttrSpan, PageModel, PageNode, ParsePageResult } from './pageNode';
 import { toChildIndex, type NodeKind, type StructuralPath } from './ref';
-import { encodeUtf8, spanContains, spansAscending, toByteSpan, utf16ToByteOffsets, utf8ByteLength, type ByteSpan, type Utf16Span } from '../core/span';
+import { spanContains, spansAscending, toByteSpan, utf16ToByteOffsets, utf8ByteLength, type ByteSpan, type Utf16Span } from '../core/span';
 
 export interface ProjectedAttribute {
   readonly name: string;
   readonly type: AttrSpan['type'];
   readonly span: ByteSpan;
-  /** Absent on a spread, which has no name of its own. */
   readonly nameSpan: ByteSpan | undefined;
-  /** Absent on a bare attribute, which has no value. */
   readonly valueSpan: ByteSpan | undefined;
   readonly capability: Capability;
 }
 
-/** How a node itself is written (step 10): as markup — a tag, text or code of
- * an .astro template, or JSX and HTML inside Markdown — or in Markdown's own
- * syntax, where a paragraph has no tag and an image no attribute names. */
 export type NodeSyntax = 'markup' | 'markdown';
 
-/** The list a node sits in, which decides what separates it from its
- * siblings (step 10): markup (whitespace), Markdown blocks (a blank line, and
- * the prefix of the container they are in), a Markdown list's items (a line
- * break), or the inline text of a Markdown block, which has no siblings to
- * place beside. */
 export type NodeList = 'markup' | 'blocks' | 'items' | 'inline';
 
 export interface ProjectedNode {
@@ -47,28 +27,20 @@ export interface ProjectedNode {
   readonly capability: Capability;
   readonly syntax: NodeSyntax;
   readonly list: NodeList;
-  /** Callback roots occupy separate JavaScript expressions, not a sibling list. */
   readonly callback?: true;
 }
 
 export interface Diagnostic {
   readonly message: string;
-  /** The source text the parser stopped on, when it named one. */
   readonly near: string | undefined;
 }
 
 export type Projection =
   | {
       readonly tag: 'valid';
-      /** Length of the bytes this was derived from: the snapshot checks it. */
       readonly byteLength: number;
-      /** UTF-16 code units of the same text. The parser bounds a page in these
-       * (`ipcFieldCharsMax`), so a projection derived without reparsing
-       * (projectionPatch.ts) carries them to stay inside the parser's bound. */
       readonly utf16Length: number;
-      /** The fenced frontmatter block, `---` to `---` inclusive, when present. */
       readonly frontmatter: ByteSpan | undefined;
-      /** Every node in document order (preorder). */
       readonly nodes: readonly ProjectedNode[];
     }
   | {
@@ -77,7 +49,6 @@ export type Projection =
       readonly diagnostics: readonly Diagnostic[];
     };
 
-/** Whether visual intents can be planned against this projection at all. */
 export function projectionAcceptsVisualIntents(projection: Projection): boolean {
   switch (projection.tag) {
     case 'valid':
@@ -91,14 +62,8 @@ export function projectionAcceptsVisualIntents(projection: Projection): boolean 
   }
 }
 
-/** Project one page. `result` is the validated output of the parser run on
- * exactly `text` with source offsets on: `parsePage(text, { locs })` for an
- * `.astro` page, `parseMarkdownPage(text)` for Markdown and MDX (step 10). */
 export function projectPage(text: string, result: ParsePageResult): Projection {
-  if (LIMITS.ipcFieldCharsMax < text.length) {
-    assert(!result.editable, 'The parser refuses a page past its UTF-16 bound');
-    return overlong(text);
-  }
+  assert(text.length <= LIMITS.ipcFieldCharsMax, 'A page is no longer than the platform string');
   const byteLength = utf8ByteLength(text);
   assert(byteLength <= LIMITS.sourceBytesMax, 'Projected source is inside the file bound');
   if (!result.editable) {
@@ -125,37 +90,19 @@ export function projectPage(text: string, result: ParsePageResult): Projection {
   };
 }
 
-/** Project a file the engine addresses only as a whole document — a stylesheet
- * written through its own actor (plan §3.3). Valid, with no nodes: document
- * anchors and code patches may target it, visual node intents may not. */
 export function projectOpaqueDocument(text: string): Projection {
-  if (LIMITS.ipcFieldCharsMax < text.length) {
-    return overlong(text);
-  }
+  assert(text.length <= LIMITS.ipcFieldCharsMax, 'A document is no longer than the platform string');
   const byteLength = utf8ByteLength(text);
   assert(byteLength <= LIMITS.sourceBytesMax, 'Projected source is inside the file bound');
   assert(byteLength >= text.length, 'UTF-8 never takes fewer bytes than UTF-16 units');
   return { tag: 'valid', byteLength, utf16Length: text.length, frontmatter: undefined, nodes: [] };
 }
 
-// --- Internal ----------------------------------------------------------------
-
-// A file inside the byte bound can still exceed the UTF-16 bound the parser and
-// the offset converter keep: 10 MB of ASCII is 10 485 760 units, over
-// ipcFieldCharsMax. That is user input, so it projects as a parse error; before
-// this check it reached the converter's assertion and crashed (found at step 4).
-function overlong(text: string): Projection {
-  const byteLength = encodeUtf8(text).length;
-  assert(byteLength >= text.length, 'UTF-8 never takes fewer bytes than UTF-16 units');
-  const message = `Source exceeds ${LIMITS.ipcFieldCharsMax} UTF-16 units.`;
-  return { tag: 'parse-error', byteLength, diagnostics: [{ message, near: undefined }] };
-}
 
 interface PendingNode {
   readonly node: PageNode;
   readonly path: StructuralPath;
   readonly span: Utf16Span;
-  /** Inside a loop body: rendered once per item from one source node. */
   readonly repeated: boolean;
   readonly syntax: NodeSyntax;
   readonly list: NodeList;
@@ -163,9 +110,6 @@ interface PendingNode {
 
 type SpanConverter = (span: Utf16Span) => ByteSpan;
 
-// Iterative preorder walk: the depth bound is the tree's, not the call stack's.
-// `markdown` is the page's text when it is a Markdown page: its root nodes are
-// blocks, and what a node's children are depends on how the node is written.
 function collectNodes(roots: readonly PageNode[], markdown: string | undefined): readonly PendingNode[] {
   const out: PendingNode[] = [];
   const stack: Omit<PendingNode, 'span'>[] = [];
@@ -196,9 +140,6 @@ function collectNodes(roots: readonly PageNode[], markdown: string | undefined):
   return out;
 }
 
-// A node in a list of Markdown blocks is written in Markdown unless it is
-// markup standing as a block: JSX or HTML opens with `<`, and no Markdown
-// block does (a line opening with one is always a markup block).
 function syntaxIn(list: NodeList, node: PageNode, markdown: string | undefined): NodeSyntax {
   switch (list) {
     case 'markup':
@@ -224,9 +165,6 @@ function syntaxIn(list: NodeList, node: PageNode, markdown: string | undefined):
   }
 }
 
-// The list a node's children sit in: markup inside markup; a Markdown list
-// holds items, an item or a quote holds blocks, and every other Markdown block
-// holds its inline text.
 function childList(parent: Omit<PendingNode, 'span'>): NodeList {
   if (parent.syntax === 'markup') {
     return 'markup';
@@ -257,9 +195,6 @@ function nodeSpan(node: PageNode): Utf16Span {
   return { start: node.start, end: node.end };
 }
 
-// Children sit inside their parent, in order, without overlapping: the property
-// the anchor resolver's structural path relies on (paired with the span-integrity
-// contract test, which checks the same on every corpus file).
 function checkChildSpans(parent: Utf16Span, children: readonly PageNode[]): void {
   const spans = children.map(nodeSpan);
   for (const span of spans) {
@@ -279,11 +214,6 @@ function frontmatterSpan(text: string, model: PageModel): Utf16Span | undefined 
   return { start: toUtf16Offset(start), end: toUtf16Offset(bodyStart) };
 }
 
-// Every offset the projection needs is converted in one sorted pass, so the
-// cost is linear in the file however many spans it has. The offsets are
-// collected in a typed array and sorted natively: a Set, a spread and a
-// comparator sort over a few hundred thousand offsets cost more than the
-// conversion itself. Lookups are a binary search over the unique offsets.
 function spanConverter(text: string, pending: readonly PendingNode[], frontmatter: Utf16Span | undefined): SpanConverter {
   const collected: number[] = [];
   const add = (span: Utf16Span): void => {
@@ -314,8 +244,6 @@ function spanConverter(text: string, pending: readonly PendingNode[], frontmatte
   return (span) => toByteSpan(lookup(span.start), lookup(span.end));
 }
 
-// Ascending, without duplicates. Offsets index the text, so they fit 32 bits
-// (the text is bounded by the source limit, far below 2³²).
 function sortedUniqueOffsets(offsets: readonly number[], textLength: number): Uint32Array {
   assert(textLength < 2 ** 32, 'Text offsets fit an unsigned 32-bit integer');
   const sorted = Uint32Array.from(offsets).sort();
@@ -336,7 +264,6 @@ function sortedUniqueOffsets(offsets: readonly number[], textLength: number): Ui
 function offsetIndex(unique: Uint32Array, offset: number): number | undefined {
   let low = 0;
   let high = unique.length;
-  // Binary search: the range halves every pass, so it ends within 33 of them.
   for (let pass = 0; pass <= 33; pass++) {
     if (low < high) {
       const middle = low + Math.floor((high - low) / 2);
@@ -398,13 +325,17 @@ function projectNode(entry: PendingNode, convert: SpanConverter): ProjectedNode 
     capability,
     syntax: entry.syntax,
     list: entry.list,
-    ...(entry.node.kind === 'map' && entry.node.bodyParts !== undefined ? { callback: true as const } : {}),
+    ...(calledCode(entry.node) ? { callback: true as const } : {}),
   };
 }
 
-/** Plan §6: native elements, component invocations, text, comments, a page's
- * own `<style>` and the structural nodes are visually editable; opaque code is
- * not; anything inside a loop body is one source node rendered many times. */
+function calledCode(node: PageNode): boolean {
+  if (node.kind === 'function') {
+    return true;
+  }
+  return node.kind === 'map' && node.bodyParts !== undefined;
+}
+
 export function classifyNode(node: PageNode, placement: { readonly repeated: boolean }): Capability {
   if (placement.repeated) {
     return 'repeated-source-node';
@@ -412,17 +343,11 @@ export function classifyNode(node: PageNode, placement: { readonly repeated: boo
   switch (node.kind) {
     case 'component':
     case 'element':
-      // Astro's built-in Fragment is authored markup even when `set:html`
-      // supplies its transparent contents. Its directive belongs in the
-      // Attributes editor; classifying the whole wrapper as code hides it.
       if (node.name === 'Fragment') {
         return 'editable';
       }
       return writesChildrenAtRuntime(node.props) ? 'read-only-opaque' : 'editable';
     case 'raw':
-      // A page's own <style> is same-file styles (plan §6: visually editable):
-      // the style panel restates its rules. A <script> is code the editor does
-      // not read, kept verbatim.
       return node.name === 'style' ? 'editable' : 'read-only-opaque';
     case 'expr':
     case 'raw-line':
@@ -432,6 +357,7 @@ export function classifyNode(node: PageNode, placement: { readonly repeated: boo
     case 'text':
     case 'comment':
     case 'map':
+    case 'function':
     case 'cond':
     case 'branch':
       return 'editable';
@@ -442,8 +368,6 @@ export function classifyNode(node: PageNode, placement: { readonly repeated: boo
   }
 }
 
-// `set:html` and `set:text` replace the children at render time, so the source
-// children are not what the page shows.
 function writesChildrenAtRuntime(props: Readonly<Record<string, Attr>> | undefined): boolean {
   if (props === undefined) {
     return false;
@@ -455,7 +379,14 @@ function classifyAttribute(attribute: AttrSpan, node: Capability): Capability {
   if (node !== 'editable') {
     return node;
   }
-  return attribute.type === 'spread' ? 'read-only-opaque' : 'editable';
+  if (attribute.type === 'spread') {
+    return 'read-only-opaque';
+  }
+  if (attribute.type === 'expr') {
+    const shorthand = attribute.nameSpan.start === attribute.valueSpan.start && attribute.nameSpan.end === attribute.valueSpan.end;
+    return shorthand ? 'read-only-opaque' : 'editable';
+  }
+  return 'editable';
 }
 
 function clip(message: string): string {

@@ -1,20 +1,20 @@
+import { centralIcon } from '../../ui/central/CentralIcon';
+import { chevronDown as centralChevronDown, close as centralClose, more as centralMore } from '../../ui/central/centralGeometry';
 import Popup from '../../ui/Popup';
 import { useRef, useState } from 'react';
 import { SegBar, StackedField, LiveInput, PropLabel, GroupLabel, type Props, type Seg } from './TypographySection';
 import { parseFlexShorthand } from './model/webflow';
 import { splitTopLevelSpaces } from './model/background';
 import SegmentPill from './components/SegmentPill';
+import KeywordConnect, { VariableMenuItem } from './KeywordConnect';
 import { displayOf, displayText } from './model/styleDisplay';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
+import { useSelectorState } from './model/selectorScope';
 
-// The Flex Child section — the controls that apply to the selected element when it
-// is a child of a flex (or grid) container: its sizing (the `flex` shorthand), its
-// cross-axis alignment (`align-self`), and its `order`. Sits above Layout. Like the
-// other sections it is always rendered and driven by the resolved model; writes
-// target the picked selector. Icons mirror Webflow's own Flex Child panel.
 
 const norm = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
 
-// ─────────────────────────── Icons (from Webflow) ───────────────────────────
 
 const FLEX_SHRINK_ICON_SECOND_PATH =
   'M8.00004 10.7071L5.85359 12.8536L5.14648 12.1464L8.50004 8.79289L11.8536 12.1464' + 'L11.1465 12.8536L9.00004 10.7071V15H8.00004V10.7071Z';
@@ -56,38 +56,9 @@ function FlexNoneIcon() {
     </svg>
   );
 }
-const CLOSE_ICON_PATH =
-  'M8.70708 8.00004L12.3535 4.35359L11.6464 3.64648L7.99998 7.29293L4.35353 3.64648' +
-  'L3.64642 4.35359L7.29287 8.00004L3.64642 11.6465L4.35353 12.3536L7.99998 8.70714' +
-  'L11.6464 12.3536L12.3535 11.6465L8.70708 8.00004Z';
-
-function CloseIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path fillRule="evenodd" clipRule="evenodd" d={CLOSE_ICON_PATH} fill="currentColor" />
-    </svg>
-  );
-}
-const MORE_DOTS_ICON_FIRST_PATH = 'M3 8C3 7.44772 3.44772 7 4 7C4.55228 7 5 7.44772 5 8C5 8.55228 4.55228 9 4 9' + 'C3.44772 9 3 8.55228 3 8Z';
-const MORE_DOTS_ICON_SECOND_PATH = 'M7 8C7 7.44772 7.44772 7 8 7C8.55228 7 9 7.44772 9 8C9 8.55228 8.55228 9 8 9' + 'C7.44772 9 7 8.55228 7 8Z';
-const MORE_DOTS_ICON_THIRD_PATH = 'M11 8C11 7.44772 11.4477 7 12 7C12.5523 7 13 7.44772 13 8C13 8.55228 12.5523 9 12 9' + 'C11.4477 9 11 8.55228 11 8Z';
-
-function MoreDotsIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d={MORE_DOTS_ICON_FIRST_PATH} fill="currentColor" />
-      <path d={MORE_DOTS_ICON_SECOND_PATH} fill="currentColor" />
-      <path d={MORE_DOTS_ICON_THIRD_PATH} fill="currentColor" />
-    </svg>
-  );
-}
-function ChevronIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
+const CloseIcon = centralIcon(centralClose);
+const MoreDotsIcon = centralIcon(centralMore);
+const ChevronIcon = centralIcon(centralChevronDown);
 function MenuItem({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <button type="button" role="menuitem" className="embed-editor_display-menu-item" onClick={onClick}>
@@ -139,68 +110,70 @@ function AlignSelfBaselineIcon() {
   );
 }
 
-// ─────────────────────────── Segment definitions ───────────────────────────
 
-// Sizing writes the `flex` shorthand — the three presets mirror Webflow's own
-// Flex Child sizing (Shrink if needed / Grow if possible / Don't shrink or grow).
-const FLEX_SEGS: readonly Seg[] = [
-  { value: '0 1 auto', icon: <FlexShrinkIcon />, label: 'Shrink if needed' },
-  { value: '1 1 0%', icon: <FlexGrowIcon />, label: 'Grow if possible' },
-  { value: '0 0 auto', icon: <FlexNoneIcon />, label: "Don't shrink or grow" },
-];
+function flexSegs(translate: Translator): readonly Seg[] {
+  return [
+    { value: '0 1 auto', icon: <FlexShrinkIcon />, label: translate('style.flexChildSection.shrinkIfNeeded') },
+    { value: '1 1 0%', icon: <FlexGrowIcon />, label: translate('style.flexChildSection.growIfPossible') },
+    { value: '0 0 auto', icon: <FlexNoneIcon />, label: translate('style.flexChildSection.noShrinkOrGrow') },
+  ];
+}
 
-const ALIGN_SELF_SEGS: readonly Seg[] = [
-  { value: 'auto', icon: <CloseIcon />, label: 'Auto' },
-  { value: 'flex-start', icon: <AlignSelfStartIcon />, label: 'Start' },
-  { value: 'center', icon: <AlignSelfCenterIcon />, label: 'Center' },
-  { value: 'flex-end', icon: <AlignSelfEndIcon />, label: 'End' },
-  { value: 'stretch', icon: <AlignSelfStretchIcon />, label: 'Stretch' },
-  { value: 'baseline', icon: <AlignSelfBaselineIcon />, label: 'Baseline' },
-];
+function alignSelfSegs(translate: Translator): readonly Seg[] {
+  return [
+    { value: 'auto', icon: <CloseIcon />, label: translate('style.flexChildSection.auto') },
+    { value: 'flex-start', icon: <AlignSelfStartIcon />, label: translate('style.flexChildSection.start') },
+    { value: 'center', icon: <AlignSelfCenterIcon />, label: translate('style.flexChildSection.center') },
+    { value: 'flex-end', icon: <AlignSelfEndIcon />, label: translate('style.flexChildSection.end') },
+    { value: 'stretch', icon: <AlignSelfStretchIcon />, label: translate('style.flexChildSection.stretch') },
+    { value: 'baseline', icon: <AlignSelfBaselineIcon />, label: translate('style.flexChildSection.baseline') },
+  ];
+}
 
-// justify-self = the item's INLINE-axis self alignment (grid items). Same glyphs as
-// align-self, but box-alignment keywords (start/end, not flex-start/flex-end).
-const JUSTIFY_SELF_SEGS: readonly Seg[] = [
-  { value: 'auto', icon: <CloseIcon />, label: 'Auto' },
-  { value: 'start', icon: <AlignSelfStartIcon />, label: 'Start' },
-  { value: 'center', icon: <AlignSelfCenterIcon />, label: 'Center' },
-  { value: 'end', icon: <AlignSelfEndIcon />, label: 'End' },
-  { value: 'stretch', icon: <AlignSelfStretchIcon />, label: 'Stretch' },
-  { value: 'baseline', icon: <AlignSelfBaselineIcon />, label: 'Baseline' },
-];
+function justifySelfSegs(translate: Translator): readonly Seg[] {
+  return [
+    { value: 'auto', icon: <CloseIcon />, label: translate('style.flexChildSection.auto') },
+    { value: 'start', icon: <AlignSelfStartIcon />, label: translate('style.flexChildSection.start') },
+    { value: 'center', icon: <AlignSelfCenterIcon />, label: translate('style.flexChildSection.center') },
+    { value: 'end', icon: <AlignSelfEndIcon />, label: translate('style.flexChildSection.end') },
+    { value: 'stretch', icon: <AlignSelfStretchIcon />, label: translate('style.flexChildSection.stretch') },
+    { value: 'baseline', icon: <AlignSelfBaselineIcon />, label: translate('style.flexChildSection.baseline') },
+  ];
+}
 
-// Order presets: a lower order floats an item ahead of its siblings, a higher order
-// sinks it behind. The X writes the explicit default (`order: 0`); the label's Clear
-// removes the property.
-const ORDER_SEGS: readonly Seg[] = [
-  { value: '0', icon: <CloseIcon />, label: 'Default order' },
-  { value: '-1', icon: <span className="embed-editor_seg-text">First</span>, label: 'First' },
-  { value: '1', icon: <span className="embed-editor_seg-text">Last</span>, label: 'Last' },
-];
+function orderSegs(translate: Translator): readonly Seg[] {
+  return [
+    { value: '0', icon: <CloseIcon />, label: translate('style.flexChildSection.defaultOrder') },
+    {
+      value: '-1',
+      icon: <span className="embed-editor_seg-text">{translate('style.flexChildSection.first')}</span>,
+      label: translate('style.flexChildSection.first'),
+    },
+    {
+      value: '1',
+      icon: <span className="embed-editor_seg-text">{translate('style.flexChildSection.last')}</span>,
+      label: translate('style.flexChildSection.last'),
+    },
+  ];
+}
 
-// Canonicalize a flex-basis token so a zero in ANY unit (0 / 0px / 0%) compares equal
-// — Webflow may normalize the basis we write (`0%`) to a different zero on read-back.
+const SPAN_ONE_PLACEHOLDER = 'span 1';
+
 function canonBasis(basis: string): string {
   return /^0(?:px|%|r?em|vw|vh|vmin|vmax|ch|ex|cm|mm|in|pt|pc)?$/.test(basis) ? '0%' : basis;
 }
 
-// Derive the segment that reflects the current `flex` value, in the same `G S B` shape
-// as the preset seg values (using the SAME shorthand parser the write path expands
-// with, so a preset always round-trips to its own segment). Prefers the shorthand, then
-// synthesizes from the grow/shrink/basis longhands a native write / embed stores, and
-// falls back to the CSS default (0 1 auto → Shrink) when nothing is set.
 function flexCurrent(read: Props['read']): string {
   const shorthand = displayOf(read('flex'));
   let grow: string, shrink: string, basis: string;
   if (shorthand.important) {
-    // The flag rides in the text, so the bar opens its single field and shows it.
     return norm(displayText(shorthand));
   }
   if (shorthand.present) {
     const parsed = parseFlexShorthand(shorthand.value);
     if (!parsed) {
       return norm(shorthand.value);
-    } // a CSS-wide keyword etc. → custom
+    }
     grow = parsed['flex-grow'] ?? '0';
     shrink = parsed['flex-shrink'] ?? '1';
     basis = parsed['flex-basis'] ?? 'auto';
@@ -218,9 +191,6 @@ function flexCurrent(read: Props['read']): string {
   return `${grow} ${shrink} ${canonBasis(basis)}`;
 }
 
-// The property the Sizing label represents (for its blue/orange state, provenance and
-// clear). Native writes store the longhands, not `flex`, so prefer whichever is set —
-// a selected one first (blue), then any present, falling back to `flex`.
 const FLEX_PROPS = ['flex', 'flex-grow', 'flex-shrink', 'flex-basis'] as const;
 function flexLabelProp(read: Props['read']): string {
   return FLEX_PROPS.find((prop) => read(prop)?.source === 'selected') ?? FLEX_PROPS.find((prop) => read(prop) !== undefined) ?? 'flex';
@@ -231,8 +201,6 @@ function alignSelfCurrent(read: Props['read']): string {
   if (!display.present) {
     return 'auto';
   }
-  // A flagged value keeps its `!important` in the text: no segment matches it,
-  // so the bar opens its custom field, which shows the flag.
   if (display.important) {
     return norm(displayText(display));
   }
@@ -251,8 +219,6 @@ function justifySelfCurrent(read: Props['read']): string {
   if (!display.present) {
     return 'auto';
   }
-  // A flagged value keeps its `!important` in the text: no segment matches it,
-  // so the bar opens its custom field, which shows the flag.
   if (display.important) {
     return norm(displayText(display));
   }
@@ -271,15 +237,11 @@ function orderCurrent(read: Props['read']): string {
   return display.present ? norm(displayText(display)) : '0';
 }
 
-// ─────────────────────────── Sizing (flex) ───────────────────────────
 
-// The Sizing control: the three flex presets, a "…" that seeds `1 0 auto` and reveals
-// the Grow / Shrink / Basis longhand inputs below (Webflow's "Customize grow and shrink
-// behavior"), and a dropdown arrow to switch the whole `flex` to a single custom value
-// (`unset`, `var(…)`) that can't be split into longhands.
-const FLEX_SEG_VALUES = new Set(FLEX_SEGS.map((segment) => segment.value));
+const FLEX_SEG_VALUES = new Set(['0 1 auto', '1 1 0%', '0 0 auto']);
 
 function SizingControl(props: Props) {
+  const translate = useTranslate();
   const { read, busy, setProp, liveSetProp, onProvenance, onSelectSelector } = props;
   const sizing = useFlexSizing(props);
   const { current, showSingle, showPanel, clearFlex, pickPreset } = sizing;
@@ -289,7 +251,7 @@ function SizingControl(props: Props) {
     <>
       <div className="embed-editor_size-row">
         <PropLabel
-          label="Sizing"
+          label={translate('style.flexChildSection.sizing')}
           prop={flexProp}
           display={displayOf(read(flexProp))}
           contributors={read(flexProp)?.contributors ?? []}
@@ -298,54 +260,64 @@ function SizingControl(props: Props) {
           onProvenance={onProvenance}
           onSelectSelector={onSelectSelector}
         />
-        <div ref={sizing.rootRef} className={`embed-editor_display ${showSingle ? 'is-custom' : ''}`} role="group" aria-label="Flex sizing">
-          <SegmentPill />
-          {showSingle ? (
-            <LiveInput
-              value={current}
+        <KeywordConnect
+          prop="flex"
+          value={current}
+          ariaLabel={translate('style.flexChildSection.flexSizing')}
+          disabled={busy}
+          dot={showSingle ? 'field' : 'wrapper'}
+          onPick={pickPreset}
+        >
+          <div
+            ref={sizing.rootRef}
+            className={`embed-editor_display ${showSingle ? 'is-custom' : ''}`}
+            role="group"
+            aria-label={translate('style.flexChildSection.flexSizing')}
+          >
+            <SegmentPill />
+            {showSingle ? (
+              <LiveInput
+                value={current}
+                busy={busy}
+                placeholder="unset, var(…)"
+                ariaLabel={translate('style.flexChildSection.flexSizing')}
+                className="embed-editor_value-input embed-editor_display-input"
+                prop="flex"
+                onCommit={(value, important) => setProp('flex', value, important)}
+                onLiveCommit={(value, important) => liveSetProp('flex', value, important)}
+                onClear={sizing.clearSingle}
+              />
+            ) : (
+              <FlexSegments current={current} busy={busy} customized={sizing.customized} pickPreset={pickPreset} togglePanel={sizing.togglePanel} />
+            )}
+            <FlexSizingMenu
+              open={sizing.menuOpen}
+              showSingle={showSingle}
               busy={busy}
-              placeholder="unset, var(…)"
-              ariaLabel="Flex sizing"
-              className="embed-editor_value-input embed-editor_display-input"
-              prop="flex"
-              onCommit={(value, important) => setProp('flex', value, important)}
-              onLiveCommit={(value, important) => liveSetProp('flex', value, important)}
-              onClear={sizing.clearSingle}
+              onToggle={sizing.toggleMenu}
+              pickPreset={pickPreset}
+              enterSingleCustom={sizing.enterSingleCustom}
             />
-          ) : (
-            <FlexSegments current={current} busy={busy} customized={sizing.customized} pickPreset={pickPreset} togglePanel={sizing.togglePanel} />
-          )}
-          <FlexSizingMenu
-            open={sizing.menuOpen}
-            showSingle={showSingle}
-            busy={busy}
-            onToggle={sizing.toggleMenu}
-            pickPreset={pickPreset}
-            enterSingleCustom={sizing.enterSingleCustom}
-          />
-        </div>
+          </div>
+        </KeywordConnect>
       </div>
       {showPanel ? (
         <div className="embed-editor_type-triple embed-editor_flex-custom">
-          <StackedField prop="flex-grow" label="Grow" placeholder="0" {...props} />
-          <StackedField prop="flex-shrink" label="Shrink" placeholder="1" {...props} />
-          <StackedField prop="flex-basis" label="Basis" placeholder="auto" {...props} />
+          <StackedField prop="flex-grow" label={translate('style.flexChildSection.grow')} placeholder="0" {...props} />
+          <StackedField prop="flex-shrink" label={translate('style.flexChildSection.shrink')} placeholder="1" {...props} />
+          <StackedField prop="flex-basis" label={translate('style.flexChildSection.basis')} placeholder="auto" {...props} />
         </div>
       ) : undefined}
     </>
   );
 }
 
-// The Sizing control's state: which of the three shapes shows (presets, the longhand
-// panel, or a single custom value), its menu, and the writes each choice makes.
 function useFlexSizing({ read, setProp, clearProp }: Props) {
   const current = flexCurrent(read);
   const isPreset = FLEX_SEG_VALUES.has(current);
-  // Decomposable values resolve to a `G S B` triple; a single leftover token is a whole
-  // custom value (unset / var() / a keyword) that belongs in the single input.
   const isTriple = splitTopLevelSpaces(current).length === 3;
   const [panelOpen, setPanelOpen] = useState(false);
-  const [singleCustom, setSingleCustom] = useState(false);
+  const [singleCustom, setSingleCustom] = useSelectorState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -360,7 +332,6 @@ function useFlexSizing({ read, setProp, clearProp }: Props) {
     setProp('flex', value, false);
   };
   const togglePanel = () => {
-    // Opening from a preset seeds a sensible custom starting point (grow 1 / shrink 0 / auto).
     if (!panelOpen && isPreset) {
       setProp('flex', '1 0 auto', false);
     }
@@ -391,7 +362,6 @@ function useFlexSizing({ read, setProp, clearProp }: Props) {
   };
 }
 
-// The three presets and the "…" that opens the Grow / Shrink / Basis inputs.
 function FlexSegments({
   current,
   busy,
@@ -405,9 +375,10 @@ function FlexSegments({
   pickPreset: (value: string) => void;
   togglePanel: () => void;
 }) {
+  const translate = useTranslate();
   return (
     <>
-      {FLEX_SEGS.map((seg) => (
+      {flexSegs(translate).map((seg) => (
         <button
           key={seg.value}
           type="button"
@@ -416,7 +387,7 @@ function FlexSegments({
           className={'embed-editor_display-seg ' + (current === seg.value ? 'is-selected' : '')}
           disabled={busy}
           aria-label={seg.label}
-          title={seg.label}
+          data-tooltip={seg.label}
           onClick={() => pickPreset(seg.value)}
         >
           {seg.icon}
@@ -427,8 +398,8 @@ function FlexSegments({
         className={'embed-editor_display-seg ' + (customized ? 'is-selected' : '')}
         disabled={busy}
         aria-pressed={customized}
-        aria-label="Customize grow and shrink behavior"
-        title="Customize grow and shrink behavior"
+        aria-label={translate('style.flexChildSection.customizeGrowShrink')}
+        data-tooltip={translate('style.flexChildSection.customizeGrowShrink')}
         onClick={togglePanel}
       >
         <MoreDotsIcon />
@@ -437,8 +408,6 @@ function FlexSegments({
   );
 }
 
-// The dropdown arrow and its menu: back to a preset from a single custom value, or on
-// to Custom from the bar.
 function FlexSizingMenu({
   open,
   showSingle,
@@ -454,6 +423,7 @@ function FlexSizingMenu({
   pickPreset: (value: string) => void;
   enterSingleCustom: () => void;
 }) {
+  const translate = useTranslate();
   return (
     <>
       <button
@@ -461,7 +431,7 @@ function FlexSizingMenu({
         className="embed-editor_display-arrow"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label="More flex sizing options"
+        aria-label={translate('style.flexChildSection.moreSizingOptions')}
         disabled={busy}
         onClick={onToggle}
       >
@@ -469,10 +439,11 @@ function FlexSizingMenu({
       </button>
       {open ? (
         <Popup mode="popover" portal={false} onClose={onToggle} className="embed-editor_display-menu" role="menu">
+          <VariableMenuItem onClose={onToggle} />
           {showSingle ? (
-            FLEX_SEGS.map((seg) => <MenuItem key={seg.value} label={seg.label} onClick={() => pickPreset(seg.value)} />)
+            flexSegs(translate).map((seg) => <MenuItem key={seg.value} label={seg.label} onClick={() => pickPreset(seg.value)} />)
           ) : (
-            <MenuItem label="Custom" onClick={enterSingleCustom} />
+            <MenuItem label={translate('style.flexChildSection.custom')} onClick={enterSingleCustom} />
           )}
         </Popup>
       ) : undefined}
@@ -480,20 +451,14 @@ function FlexSizingMenu({
   );
 }
 
-// ─────────────────────────── Grid-item position ───────────────────────────
 
 const rawOf = displayText;
 
-// Split a `grid-column` / `grid-row` shorthand into its start / end line values
-// (`auto / span 2` → ['auto', 'span 2']); a lone value is the start (end blank).
 function splitSlash(value: string): [string, string] {
   const i = value.indexOf('/');
   return i < 0 ? [value.trim(), ''] : [value.slice(0, i).trim(), value.slice(i + 1).trim()];
 }
 
-// Build the grid-column / grid-row shorthand from a start & end line ('' when both auto).
-// `auto / span 2`, or just `2` when the end is auto. Webflow's grid-child placement reads
-// this shorthand — the *-start / *-end longhands land in Other properties instead.
 function buildLine(start: string, end: string): string {
   const startLine = start.trim() || 'auto';
   const endLine = end.trim() || 'auto';
@@ -503,13 +468,9 @@ function buildLine(start: string, end: string): string {
   return endLine === 'auto' ? startLine : `${startLine} / ${endLine}`;
 }
 
-// One axis (Column or Row): its Start / End line fields. Reads the explicit longhands,
-// falling back to the axis shorthand split across the two fields. Editing while the
-// value comes from the shorthand expands it to longhands (dropping the shorthand) so
-// they never conflict. The Start / End labels carry the blue/orange/clear state; the
-// axis name (Column / Row) is a plain caption on the left.
 function AxisRow({ axis, label, props: sp }: { axis: 'column' | 'row'; label: string; props: Props }) {
   const { read, busy, setProp, clearProp, liveSetProp, onProvenance, onSelectSelector } = sp;
+  const translate = useTranslate();
   const startProp = `grid-${axis}-start`;
   const endProp = `grid-${axis}-end`;
   const shortProp = `grid-${axis}`;
@@ -518,13 +479,9 @@ function AxisRow({ axis, label, props: sp }: { axis: 'column' | 'row'; label: st
   const endDisplay = displayOf(read(endProp));
   const shorthandDisplay = displayOf(read(shortProp));
   const [shStart, shEnd] = shorthandDisplay.present ? splitSlash(shorthandDisplay.value) : ['', ''];
-  // Prefer the shorthand (what we write); fall back to any legacy *-start / *-end longhands.
   const startValue = shorthandDisplay.present ? shStart : startDisplay.present ? rawOf(startDisplay) : '';
   const endValue = shorthandDisplay.present ? shEnd : endDisplay.present ? rawOf(endDisplay) : '';
 
-  // Clear THIS axis's placement. Webflow keeps grid-column & grid-row together as one grid
-  // placement, so clearing one also drops the other in the native panel — re-assert the
-  // sibling axis afterwards so only this axis is cleared.
   const clearAxis = () => {
     clearProp([shortProp, startProp, endProp]);
     const sib = displayOf(read(siblingProp));
@@ -533,9 +490,6 @@ function AxisRow({ axis, label, props: sp }: { axis: 'column' | 'row'; label: st
     }
   };
 
-  // Write the grid-column / grid-row SHORTHAND, combining this edit with the other axis end.
-  // Webflow's grid-child placement reads the shorthand; the *-start / *-end longhands park in
-  // Other properties instead. Live updates as you type (the shorthand replaces itself cleanly).
   const commit = (which: 'start' | 'end', value: string, options: CommitOptions) => {
     const { important, live } = options;
     const start = (which === 'start' ? value : startValue).trim();
@@ -552,7 +506,6 @@ function AxisRow({ axis, label, props: sp }: { axis: 'column' | 'row'; label: st
       return;
     }
     setProp(shortProp, line, important);
-    // Drop any legacy longhands so they can't shadow the shorthand we just wrote.
     if (startDisplay.present || endDisplay.present) {
       clearProp([startProp, endProp]);
     }
@@ -571,22 +524,18 @@ function AxisRow({ axis, label, props: sp }: { axis: 'column' | 'row'; label: st
         onSelectSelector={onSelectSelector}
       />
       <div className="embed-editor_line-cells">
-        <LineCell which="start" caption="Start" value={startValue} {...cellProps} />
-        <LineCell which="end" caption="End" value={endValue} {...cellProps} />
+        <LineCell which="start" caption={translate('style.flexChildSection.start')} value={startValue} {...cellProps} />
+        <LineCell which="end" caption={translate('style.flexChildSection.end')} value={endValue} {...cellProps} />
       </div>
     </div>
   );
 }
 
-// How a line edit lands: with or without !important, live while typing or committed.
 interface CommitOptions {
   readonly important: boolean;
   readonly live: boolean;
 }
 
-// One line field (Start or End) with its caption. The blue, clearable label is the AXIS
-// (Column / Row) — we write the axis shorthand, so Start / End are just plain captions
-// under their inputs.
 function LineCell({
   which,
   caption,
@@ -602,13 +551,14 @@ function LineCell({
   busy: boolean;
   commit: (which: 'start' | 'end', value: string, options: CommitOptions) => void;
 }) {
+  const translate = useTranslate();
   return (
     <div className="embed-editor_line-cell">
       <LiveInput
         value={value}
         busy={busy}
-        placeholder={which === 'end' ? 'span 1' : 'auto'}
-        ariaLabel={`${axisLabel} ${caption}`}
+        placeholder={which === 'end' ? SPAN_ONE_PLACEHOLDER : 'auto'}
+        ariaLabel={translate('style.flexChildSection.lineAria', { axis: axisLabel, caption })}
         className="u-input embed-editor_size-input"
         onCommit={(next, important) => commit(which, next, { important, live: false })}
         onLiveCommit={(next, important) => commit(which, next, { important, live: true })}
@@ -619,34 +569,53 @@ function LineCell({
   );
 }
 
-// Grid-item Position: the Column / Row line placement (start / end each), which read
-// the longhands or split the axis shorthand.
 function PositionControl(props: Props) {
+  const translate = useTranslate();
   return (
     <>
-      <AxisRow axis="column" label="Column" props={props} />
-      <AxisRow axis="row" label="Row" props={props} />
+      <AxisRow axis="column" label={translate('style.flexChildSection.column')} props={props} />
+      <AxisRow axis="row" label={translate('style.flexChildSection.row')} props={props} />
     </>
   );
 }
 
-// ─────────────────────────── Section ───────────────────────────
 
 export default function FlexChildSection(props: Props) {
   const { read } = props;
+  const translate = useTranslate();
   return (
     <>
       <SizingControl {...props} />
       <PositionControl {...props} />
-      <SelfRow label="Align" prop="align-self" segs={ALIGN_SELF_SEGS} current={alignSelfCurrent(read)} ariaLabel="Align self" props={props} />
-      <SelfRow label="Justify" prop="justify-self" segs={JUSTIFY_SELF_SEGS} current={justifySelfCurrent(read)} ariaLabel="Justify self" props={props} />
-      <SelfRow label="Order" prop="order" segs={ORDER_SEGS} current={orderCurrent(read)} ariaLabel="Order" more={{ value: '2' }} props={props} />
+      <SelfRow
+        label={translate('style.flexChildSection.align')}
+        prop="align-self"
+        segs={alignSelfSegs(translate)}
+        current={alignSelfCurrent(read)}
+        ariaLabel={translate('style.flexChildSection.alignSelf')}
+        props={props}
+      />
+      <SelfRow
+        label={translate('style.flexChildSection.justify')}
+        prop="justify-self"
+        segs={justifySelfSegs(translate)}
+        current={justifySelfCurrent(read)}
+        ariaLabel={translate('style.flexChildSection.justifySelf')}
+        props={props}
+      />
+      <SelfRow
+        label={translate('style.flexChildSection.order')}
+        prop="order"
+        segs={orderSegs(translate)}
+        current={orderCurrent(read)}
+        ariaLabel={translate('style.flexChildSection.order')}
+        more={{ value: '2' }}
+        props={props}
+      />
     </>
   );
 }
 
-// One labelled segmented row for a single property (align-self, justify-self, order).
-// `more` adds the trailing "more" segment that seeds its value.
 function SelfRow({
   label,
   prop,

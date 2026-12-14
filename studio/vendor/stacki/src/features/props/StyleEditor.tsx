@@ -1,22 +1,18 @@
 import { useCodeAccess, ManagedValue } from '../../ui/CodeAccess';
 import React, { useEffect, useRef, useState } from 'react';
 import { EditorView, keymap, highlightSpecialChars, drawSelection, placeholder as cmPlaceholder } from '@codemirror/view';
-import { EditorState, Transaction } from '@codemirror/state';
+import { Annotation, EditorState, Transaction } from '@codemirror/state';
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
-import { StreamLanguage } from '@codemirror/language';
-import type { StringStream } from '@codemirror/language';
+import { StreamLanguage, StringStream } from '@codemirror/language';
+import type { Tag } from '@lezer/highlight';
+import { CODE_TOKEN_RULES, type CodeLine, type CodeToken } from '../../ui/codeHighlight';
 import { history, historyKeymap, defaultKeymap } from '@codemirror/commands';
 import { tags as t } from '@lezer/highlight';
 import { appTheme, appHighlight } from '../../ui/CodeEditor';
+import { codeIndentExtensions } from '../../ui/codeEditorIndent';
+import { useCssFieldChips } from '../../ui/cssFieldChips';
 
-// A `style` attribute holds a declaration list, not a stylesheet — no
-// selector, no braces. @codemirror/lang-css can't read that: it parses
-// `opacity: 1; pointer-events: auto` as selectors, tagging `opacity` a
-// TagName and `pointer-events` a PseudoClassName, with the values as error
-// nodes. So this is a small mode for declarations only. Token names map
-// through tokenTable to the same tags the app's highlight style already
-// colors, so it looks like the rest of the editors.
 interface StyleState {
   readonly inValue: boolean;
   readonly depth: number;
@@ -25,11 +21,20 @@ interface StyleStep extends StyleState {
   readonly style: string | undefined;
 }
 
+const DECLARATION_TAGS: Readonly<Record<string, Tag>> = {
+  prop: t.propertyName,
+  val: t.variableName,
+  num: t.number,
+  str: t.string,
+  fn: t.function(t.variableName),
+  punct: t.punctuation,
+  important: t.modifier,
+  comment: t.comment,
+};
+
 const styleMode = StreamLanguage.define<{ inValue: boolean; depth: number }>({
   name: 'css-declarations',
   startState: () => ({ inValue: false, depth: 0 }),
-  // CodeMirror's stream parser advances the state object it hands in, and reads
-  // "no style" as null; the step itself is computed without touching either.
   token(stream, state) {
     const step = styleStep(stream, state);
     // eslint-disable-next-line no-param-reassign -- StreamParser advances its state in place.
@@ -39,23 +44,38 @@ const styleMode = StreamLanguage.define<{ inValue: boolean; depth: number }>({
     // eslint-disable-next-line stacki/no-null -- StreamParser spells "no style" as null.
     return step.style ?? null;
   },
-  tokenTable: {
-    prop: t.propertyName,
-    val: t.variableName,
-    num: t.number,
-    str: t.string,
-    fn: t.function(t.variableName),
-    punct: t.punctuation,
-    important: t.modifier,
-    comment: t.comment,
-  },
+  tokenTable: DECLARATION_TAGS,
 });
 
-// One token of a declaration list, and the state after it.
+export const styleDeclarations = styleMode;
+
+export function declarationTokens(text: string): CodeLine {
+  assert(text.length <= LIMITS.attrCharsMax, 'declarationTokens: style value limit exceeded');
+  const tokens: CodeToken[] = [];
+  const stream = new StringStream(text, 2, 2);
+  let state: StyleState = { inValue: false, depth: 0 };
+  for (let round = 0; round <= text.length && stream.pos < text.length; round += 1) {
+    stream.start = stream.pos;
+    const step = styleStep(stream, state);
+    assert(stream.pos > stream.start, 'declarationTokens: every token moves forward');
+    state = step;
+    const tag = step.style === undefined ? undefined : DECLARATION_TAGS[step.style];
+    const style = tag === undefined ? undefined : CODE_TOKEN_RULES.find((rule) => tagsOf(rule.tag).includes(tag))?.style;
+    tokens.push(style === undefined ? { text: stream.current() } : { text: stream.current(), style });
+  }
+  assert(tokens.map((token) => token.text).join('') === text, 'declarationTokens: the tokens are the text');
+  return tokens;
+}
+
+function tagsOf(tag: Tag | readonly Tag[]): readonly Tag[] {
+  return isTagList(tag) ? tag : [tag];
+}
+
+function isTagList(tag: Tag | readonly Tag[]): tag is readonly Tag[] {
+  return Array.isArray(tag);
+}
+
 function styleStep(stream: StringStream, state: StyleState): StyleStep {
-  // One declaration per line, so a new line starts a new property — even
-  // when the previous one was left without its semicolon. Values that wrap
-  // inside parens (a long gradient) are the exception, hence the depth.
   const inValue = stream.sol() && state.depth === 0 ? false : state.inValue;
   const depth = state.depth;
   if (stream.eatSpace()) {
@@ -88,14 +108,11 @@ function styleStep(stream: StringStream, state: StyleState): StyleStep {
   if (ch === '#') {
     stream.next();
     stream.eatWhile(/[\da-fA-F]/);
-    return { style: 'num', inValue, depth }; // hex color
-  }
-  // Number with an optional unit (12px, 1.5rem, 50%, -.3em)
-  if (stream.match(/^[-+]?(\d*\.\d+|\d+)(px|r?em|%|vh|vw|vmin|vmax|s|ms|deg|fr|ch|ex|pt|cm|mm|in)?/)) {
     return { style: 'num', inValue, depth };
   }
-  // Bare word: a property before the colon, a function if a ( follows,
-  // otherwise a keyword value (auto, none, …) or a var()/custom property.
+  if (stream.match(/^[-+]?(\d*\.\d+|\d+)([eE][-+]?\d+)?(%|[a-zA-Z]+)?/)) {
+    return { style: 'num', inValue, depth };
+  }
   if (stream.match(/^[-\w\\]+/)) {
     if (stream.peek() === '(') {
       return { style: 'fn', inValue, depth };
@@ -106,18 +123,21 @@ function styleStep(stream: StringStream, state: StyleState): StyleStep {
   return { style: undefined, inValue, depth };
 }
 
-// Splitting on ";" has to skip the ones inside strings and parens — a
-// `background: url("a;b.png")` or a data: URI would otherwise be cut in half.
 export function splitDeclarations(text: string): string[] {
+  return declarationPieces(text)
+    .map((piece) => piece.trim())
+    .filter(Boolean);
+}
+
+function declarationPieces(text: string): string[] {
   assert(text.length <= LIMITS.attrCharsMax, 'StyleEditor: style value limit exceeded');
   const out: string[] = [];
-  let buf = '';
+  let start = 0;
   let depth = 0;
   let quote: string | undefined;
   for (let i = 0; i < text.length; i++) {
     const character = text.charAt(i);
     if (quote) {
-      buf += character;
       if (character === quote && text[i - 1] !== '\\') {
         quote = undefined;
       }
@@ -125,37 +145,69 @@ export function splitDeclarations(text: string): string[] {
     }
     if (character === '"' || character === "'") {
       quote = character;
-      buf += character;
     } else if (character === '(') {
       depth++;
-      buf += character;
     } else if (character === ')') {
       depth = Math.max(0, depth - 1);
-      buf += character;
     } else if (character === ';' && depth === 0) {
-      out.push(buf);
-      buf = '';
-    } else {
-      buf += character;
+      out.push(text.slice(start, i));
+      start = i + 1;
     }
   }
-  out.push(buf);
-  return out.map((declaration) => declaration.trim()).filter(Boolean);
+  out.push(text.slice(start));
+  assert(out.join(';') === text, 'StyleEditor: the pieces are the text');
+  return out;
 }
 
-// One declaration per line for editing.
 export const expandDeclarations = (value: string | undefined) =>
   splitDeclarations(value || '')
     .map((declaration) => declaration + ';')
     .join('\n');
 
-// …and back onto one line for the attribute itself. Newlines are legal in an
-// HTML attribute, but writing them into the .astro source would spread one
-// attribute across several lines of markup.
 export const collapseDeclarations = (text: string): string => {
   const declarations = splitDeclarations(text);
   return declarations.join('; ') + (declarations.length ? ';' : '');
 };
+
+export function rewriteDeclarations(previous: string, text: string): string {
+  const next = splitDeclarations(text);
+  const pieces = declarationPieces(previous);
+  const written = pieces.filter((piece) => piece.trim() !== '');
+  if (next.length === 0 || written.length === 0) {
+    return collapseDeclarations(text);
+  }
+  const same = (at: number, from: number): boolean => written[from]?.trim() === next[at];
+  const shared = Math.min(next.length, written.length);
+  let head = 0;
+  while (head < shared && same(head, head)) {
+    head += 1;
+  }
+  let tail = 0;
+  while (tail < shared - head && same(next.length - 1 - tail, written.length - 1 - tail)) {
+    tail += 1;
+  }
+  const lender = (at: number): number | undefined => {
+    if (at >= next.length - tail) {
+      return written.length - (next.length - at);
+    }
+    return at < head || at < written.length - tail ? at : undefined;
+  };
+  const body = next.map((declaration, at) => {
+    const from = lender(at);
+    const old = from === undefined ? undefined : written[from];
+    if (old === undefined) {
+      return at === 0 ? declaration : ` ${declaration}`;
+    }
+    const lead = old.slice(0, old.length - old.trimStart().length);
+    const trail = old.slice(old.trimEnd().length);
+    return `${at > 0 && from === 0 && lead === '' ? ' ' : lead}${declaration}${trail}`;
+  });
+  const end = pieces.at(-1) ?? '';
+  const closed = pieces.length > 1 && end.trim() === '';
+  const result = `${body.join(';')}${closed ? `;${end}` : ''}`;
+  assert(splitDeclarations(result).join(';') === next.join(';'), 'StyleEditor: the attribute holds the edited declarations');
+  return result;
+}
 
 interface StyleEditorProps {
   readonly value?: string | undefined;
@@ -164,8 +216,8 @@ interface StyleEditorProps {
   readonly placeholder?: string;
 }
 
-// Compact declaration editor: no gutters, no line numbers, no folding — it
-// sits inside a popover a couple of hundred pixels wide.
+const outsideValue = Annotation.define<true>();
+
 export default function StyleEditor(props: StyleEditorProps) {
   return useCodeAccess() ? <EditableStyleEditor {...props} /> : <ManagedValue />;
 }
@@ -174,8 +226,9 @@ function EditableStyleEditor({ value, onChange, autoFocus, placeholder = '' }: S
   const viewRef = useRef<EditorView | undefined>(undefined);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  // Mounted once with the expanded text; from then on the effect below decides
-  // when the incoming value is news and when it's this editor's own echo.
+  const sourceRef = useRef(value || '');
+  const codeChips = useCssFieldChips();
+  const chipExtension = codeChips.extension;
   const [initial] = useState(() => ({ text: expandDeclarations(value), placeholder, autoFocus }));
 
   useEffect(() => {
@@ -188,17 +241,23 @@ function EditableStyleEditor({ value, onChange, autoFocus, placeholder = '' }: S
         doc: initial.text,
         extensions: [
           history(),
+          codeIndentExtensions(),
           highlightSpecialChars(),
           drawSelection(),
           keymap.of([...defaultKeymap, ...historyKeymap]),
           styleMode,
+          chipExtension,
           cmPlaceholder(initial.placeholder),
           appTheme,
           appHighlight,
           EditorView.lineWrapping,
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
-              onChangeRef.current?.(update.state.doc.toString());
+              if (!update.transactions.some((transaction) => transaction.docChanged && transaction.annotation(outsideValue) !== true)) {
+                return;
+              }
+              sourceRef.current = rewriteDeclarations(sourceRef.current, update.state.doc.toString());
+              onChangeRef.current?.(sourceRef.current);
             }
           }),
         ],
@@ -212,34 +271,33 @@ function EditableStyleEditor({ value, onChange, autoFocus, placeholder = '' }: S
       viewRef.current = undefined;
       view.destroy();
     };
-  }, [initial]);
+  }, [initial, chipExtension]);
 
-  // A change that didn't come from here — Reset, undo, a value written by
-  // something else — has to reach the document, or the editor goes on showing
-  // (and re-committing) text the element no longer has. Compared in collapsed
-  // form, which is exactly what this editor emits, so the parent echoing an
-  // edit straight back is a no-op and typing is never interrupted.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) {
       return;
     }
     const next = value || '';
-    if (collapseDeclarations(view.state.doc.toString()) === next) {
+    if (collapseDeclarations(view.state.doc.toString()) === collapseDeclarations(next)) {
+      sourceRef.current = next;
       return;
     }
-    // A value arriving from outside is not an edit made here: kept off the
-    // editor's undo stack, so ⌘Z never undoes it back to a stale value.
+    sourceRef.current = next;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: expandDeclarations(next) },
-      annotations: Transaction.addToHistory.of(false),
+      annotations: [outsideValue.of(true), Transaction.addToHistory.of(false)],
     });
   }, [value]);
 
-  return <div ref={hostRef} className="style-editor" />;
+  return (
+    <>
+      <div ref={hostRef} className="style-editor" />
+      {codeChips.overlay}
+    </>
+  );
 }
 
-// Each scan advances the stream and stops at its finite line boundary.
 function styleLiteral(stream: StringStream): string | undefined {
   if (stream.match('/*')) {
     while (!stream.eol()) {

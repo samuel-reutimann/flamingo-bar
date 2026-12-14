@@ -1,8 +1,3 @@
-// A gradient the visual editor cannot show as it is (GradientEditor), edited
-// as code: a preview strip painted with the layer's own size, position and
-// tiling, its variables filled in from the selected element, then the whole
-// layer as one block of code. The Type buttons above stay, so the layer can
-// still be switched to another kind.
 
 import { useEffect, useRef, useState } from 'react';
 import { assert } from '../../../shared/core/assert';
@@ -13,8 +8,8 @@ import { layerShorthand, parseLayerShorthand, serializeLayers, type BgLayer } fr
 import { customPropertiesIn, substituteCustomProperties } from './model/cssVars';
 import { type LayerFieldProps } from './BackgroundLayerFields';
 import VariableConnect from './VariableConnect';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 
-/** The custom properties `texts` read, as the selected element resolves them. */
 export function useResolvedCustomProperties(texts: readonly string[]): ReadonlyMap<string, string> {
   const names = [...new Set(texts.flatMap(customPropertiesIn))].sort();
   const key = names.join(' ');
@@ -43,7 +38,6 @@ export function useResolvedCustomProperties(texts: readonly string[]): ReadonlyM
   return resolved.key === key ? resolved.values : new Map();
 }
 
-/** How a layer paints, with its variables filled in, for a preview here. */
 export function layerPreviewStyle(layer: BgLayer, values: ReadonlyMap<string, string>): Record<string, string> {
   const fill = (text: string): string => substituteCustomProperties(text, values);
   const style: Record<string, string> = { backgroundImage: fill(layer.image) };
@@ -60,23 +54,16 @@ export function layerPreviewStyle(layer: BgLayer, values: ReadonlyMap<string, st
   return style;
 }
 
-/** What the code view writes through: the layer stack, and the live writer. */
 export type GradientCodeProps = Pick<LayerFieldProps, 'layers' | 'index' | 'busy' | 'liveSetProp'> & {
   readonly applyLayers: (layers: BgLayer[]) => void;
 };
 
-/**
- * The code view of a gradient layer: a preview strip, then the whole layer as
- * one block of `background` shorthand (gradient, position / size, tiling) in
- * the same editor as Custom value, with its highlighting and variable chips.
- * Typing previews on the page; leaving the block saves; Escape restores.
- */
 export function GradientCode(props: GradientCodeProps) {
   const { layers, index, busy, applyLayers, liveSetProp } = props;
+  const translate = useTranslate();
   const layer = layers[index];
   assert(layer !== undefined, 'GradientCode: the layer exists');
   const [draft, setDraft] = useState<string | undefined>(undefined);
-  // Escape leaves the block too: the blur that follows must not save the draft.
   const cancelledRef = useRef(false);
   const saved = layerShorthand(layer);
   const text = draft ?? saved;
@@ -110,7 +97,7 @@ export function GradientCode(props: GradientCodeProps) {
     const next = draft === undefined || cancelled ? undefined : parseLayerShorthand(draft);
     setDraft(undefined);
     if (next === undefined) {
-      return; // Unchanged, cancelled, or not a layer (emptied: a row's delete removes one).
+      return;
     }
     if (layerShorthand(next) !== saved) {
       applyLayers(stackWith(next));
@@ -119,7 +106,7 @@ export function GradientCode(props: GradientCodeProps) {
   return (
     <>
       <div className="embed-editor_size-row">
-        <span className="embed-editor_size-label embed-editor_bg-caption">Preview</span>
+        <span className="embed-editor_size-label embed-editor_bg-caption">{translate('style.gradientCode.preview')}</span>
         <div className="embed-editor_gradient-code-preview" aria-hidden="true">
           <span style={layerPreviewStyle(drafted, values)} />
         </div>
@@ -127,7 +114,6 @@ export function GradientCode(props: GradientCodeProps) {
       <div
         className="embed-editor_gradient-code"
         onBlur={(event) => {
-          // Focus moving within the block (the field to its chip editor) is not leaving it.
           if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) {
             return;
           }
@@ -145,14 +131,23 @@ export function GradientCode(props: GradientCodeProps) {
           }
         }}
       >
-        <VariableConnect className="is-multiline" code expanded ariaLabel="Layer code" disabled={busy} prop="background" onDraft={onDraft} onPick={onDraft}>
+        <VariableConnect
+          className="is-multiline"
+          code
+          expanded
+          ariaLabel={translate('style.gradientCode.layerCode')}
+          disabled={busy}
+          prop="background"
+          onDraft={onDraft}
+          onPick={onDraft}
+        >
           <textarea
             className="embed-editor_gradient-code-field"
             value={text}
             spellCheck={false}
             rows={4}
             disabled={busy}
-            aria-label="Layer code"
+            aria-label={translate('style.gradientCode.layerCode')}
             onChange={(event) => onDraft(event.target.value)}
           />
         </VariableConnect>

@@ -1,31 +1,118 @@
+import { useEffect, useState } from 'react';
 import type { WireAssetEntry } from '../../shared/ipc/ipcResults';
+import { assert } from '../../shared/core/assert';
+import type { AppMediaKind } from '../../shared/properties/appsRpc';
+import { askAppOverride } from './appOverrideSlot';
+import { isExternalAsset } from './assetPath';
 
-// "Choose an asset" requests, from a field to the Assets panel.
-//
-// The fields that ask (src, poster, an attribute value) sit several levels
-// down inside the props panel, and the panel that answers lives in a
-// different branch of the tree entirely — so the request travels through a
-// module rather than being threaded as props through every field in between.
-// Only one request can be open at a time, which is what makes that safe.
 
 export interface AssetRequest {
   readonly mediaKind: 'image' | 'video' | 'audio' | 'asset';
   readonly current: string;
   readonly onPick: (rel: string, entry?: WireAssetEntry) => void;
-  /**
-   * Where the Assets panel answers: in the side panel (the default), or in a
-   * pop-up over the page, for a field that must stay open meanwhile.
-   */
+  readonly onPickURL?: ((url: string) => void) | undefined;
   readonly presentation?: 'panel' | 'overlay';
+  readonly onPickWithAlt?: ((pick: AssetAltPick, alt: string) => void) | undefined;
+  readonly replacing?: string | undefined;
+}
+
+export type AssetAltPick = { readonly kind: 'url'; readonly url: string } | { readonly kind: 'file'; readonly rel: string };
+
+export interface AssetPickTarget {
+  readonly nodeId: string | undefined;
+  readonly field: string;
+}
+
+const ACCEPTS: Readonly<Record<AssetRequest['mediaKind'], readonly AppMediaKind[]>> = {
+  image: ['image'],
+  video: ['video'],
+  audio: ['audio'],
+  asset: ['image', 'video', 'audio', 'file'],
+};
+
+export async function chooseAsset(request: AssetRequest, options: { readonly bypass: boolean; readonly target: AssetPickTarget | undefined }): Promise<void> {
+  const call = askAppOverride(
+    {
+      point: 'assets.pick',
+      context: {
+        nodeId: options.target?.nodeId,
+        field: options.target?.field,
+        accepts: ACCEPTS[request.mediaKind],
+        current: request.current,
+        acceptsURL: request.onPickURL !== undefined,
+      },
+    },
+    { bypass: options.bypass },
+  );
+  const answer = await call.answer;
+  assert(answer.point === 'assets.pick', 'An asset pick is answered at its own point');
+  const { result } = answer;
+  switch (result.kind) {
+    case 'default':
+      requestAsset(request);
+      return;
+    case 'cancel':
+      return;
+    case 'picked':
+      if (!applyPickedAsset(request, result.url, result.alt)) {
+        requestAsset(request);
+      }
+      return;
+    default: {
+      const exhaustive: never = result;
+      return exhaustive;
+    }
+  }
+}
+
+function applyPickedAsset(request: AssetRequest, url: string, alt: string | undefined): boolean {
+  const external = isExternalAsset(url);
+  if (external) {
+    if (request.onPickURL === undefined) {
+      return false;
+    }
+  }
+  const pick: AssetAltPick = external ? { kind: 'url', url } : { kind: 'file', rel: url };
+  if (alt !== undefined) {
+    if (request.onPickWithAlt !== undefined) {
+      request.onPickWithAlt(pick, alt);
+      return true;
+    }
+  }
+  switch (pick.kind) {
+    case 'url':
+      assert(request.onPickURL !== undefined, 'A URL is written only to a field that takes one');
+      request.onPickURL(pick.url);
+      return true;
+    case 'file':
+      request.onPick(pick.rel, undefined);
+      return true;
+    default: {
+      const exhaustive: never = pick;
+      return exhaustive;
+    }
+  }
 }
 
 type AssetListener = (request: AssetRequest | undefined) => void;
-// A single request and listener bound state for the whole window. Undefined is the
-// cancellation message.
 let listener: AssetListener | undefined = undefined;
 let pending: AssetRequest | undefined = undefined;
 
-// Called by App to receive requests. Returns an unsubscribe.
+const watchers = new Set<() => void>();
+
+export function watchAssetPick(watcher: () => void): () => void {
+  watchers.add(watcher);
+  return () => {
+    watchers.delete(watcher);
+  };
+}
+
+function tellWatchers(): void {
+  for (const watcher of [...watchers]) {
+    watcher();
+  }
+}
+
 export function onAssetRequest(handler: AssetListener): () => void {
   listener = handler;
   return () => {
@@ -35,12 +122,10 @@ export function onAssetRequest(handler: AssetListener): () => void {
   };
 }
 
-// { mediaKind: 'image'|'video'|'audio'|'asset', current: string,
-//   onPick(rel, entry) } — entry carries the root ('public'|'src') and abs path,
-//   which decide whether the value is a URL string or an ESM import.
 export function requestAsset(request: AssetRequest): void {
   pending = request;
   listener?.(request);
+  tellWatchers();
 }
 
 export function getPendingAsset(): AssetRequest | undefined {
@@ -50,4 +135,15 @@ export function getPendingAsset(): AssetRequest | undefined {
 export function clearAssetRequest(): void {
   pending = undefined;
   listener?.(undefined);
+  tellWatchers();
+}
+
+export function useAssetPickReplacing(): string | undefined {
+  const [replacing, setReplacing] = useState<string | undefined>(() => pending?.replacing);
+  useEffect(() => {
+    const read = (): void => setReplacing(pending?.replacing);
+    read();
+    return watchAssetPick(read);
+  }, []);
+  return replacing;
 }

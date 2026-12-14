@@ -1,41 +1,38 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import PropTip from '../../ui/PropTip';
+import { reportActionToast } from '../../ui/errorNotices';
+import { itemFieldTitle } from '../../editor/itemFields';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useGrowingSlice } from '../../ui/growingSlice';
+import type { Attr } from '../../../shared/page/pageNode';
 import type { Item, ItemField } from './arrayValue';
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
-import { PlusIcon, CloseIcon } from '../../ui/Icons';
+import { CloseIcon, ChevronDownIcon, ChevronRightIcon } from '../../ui/Icons';
 import ListFieldRow from '../../ui/ListFieldRow';
-import AssetField from '../../ui/AssetField';
+import { dropEdgeOf } from '../../ui/DropLine';
+import type { PickedAsset } from '../../ui/AssetField';
 import { allowDragEffect } from '../../editor/dragState';
-import { arrayItems, arrayText, blankLike, itemLabel, moveItem } from './arrayValue';
-import { blankItemOf, conformedItem, itemFieldKind, type ItemShapeField } from './listItemShape';
-import SegSwitch from './SegSwitch';
+import { arrayItems, arrayText, blankLike, moveItem, nestedItems } from './arrayValue';
+import type { SourceContext } from './bindingTypes';
+import ListScalarItem from './ListScalarItem';
+import { defaultItemOf, kindOfItem, listItemKindOf, type DeclaredItemType, type ListItemKind } from './listItemType';
+import { blankItemOf, conformedItem, itemFieldDeclaration, itemFieldDefinition, itemFieldOf, itemFieldValue, type ItemShapeField } from './listItemShape';
+import PropField from './PropField';
+import type { PropFieldProps } from './propFieldModel';
+import type { RichContext } from './RichContent';
+import type { PropItemVariant } from '../../../shared/properties/propSchema';
+import type { WireAssetEntry } from '../../../shared/ipc/ipcResults';
+import { useAssetEntries } from '../../ui/AssetField';
+import ListAddButton from './ListAddButton';
+import ItemKindSwitch from './ItemKindSwitch';
+import { RowLabel, RowLeading, RowWords, rowLabelPlain, type RowAssetContext } from './ListRowLook';
+import { blankItemOfVariant, editableShape, listVariantsOf, richTextItems, variantOfItem, type ItemVariant } from './listItemVariants';
 
-// A prop that takes a list, edited as a list.
-//
-// The value is an array literal in the file — `options={["Designer",
-// "Developer"]}` — and every row here is one item of it. Drag a row to reorder,
-// press the bin to drop it, press the last row to add one, and click a row to
-// open it.
-//
-// Opening is a popup rather than an input in the row, because an item is not
-// always one thing: `{ value: "us", label: "United States" }` is a row with two
-// fields, and there is no room beside the row's own name for either of them.
-// One place to edit an item, whatever the item turns out to be.
-//
-// A list whose component declares its items (`items?: readonly { title:
-// string; featured: boolean }[]`) is given that shape (listItemShape.ts): each
-// field in the popup is the control its kind takes (a switch for a boolean, a
-// number box, an image card, a link box), every item shows every declared
-// field, and Add item starts from the shape even when the list is empty. An
-// instance that sets nothing shows the component's default items, dimmed, and
-// the first change writes the list from them.
-//
-// Every action writes the whole array back, because that is what the file
-// holds: one value, not a list of values. The code editor is still one press of
-// `{}` away, and it is the only field that can hold an array this cannot show —
-// a spread, a call, a name standing for a list elsewhere (see arrayValue.js).
 
-// The fields of one item, in a box anchored to its row.
+type LinkContext = NonNullable<PropFieldProps['linkContext']>;
+
 interface Position {
   readonly top: number;
   readonly left: number;
@@ -45,211 +42,275 @@ interface ItemEditorProps {
   readonly item: Item;
   readonly shape: readonly ItemShapeField[] | undefined;
   readonly projectPath: string | undefined;
+  readonly filePath: string | undefined;
+  readonly bindContext: RichContext | undefined;
+  readonly dataContext: SourceContext | undefined;
+  readonly linkContext?: LinkContext | undefined;
+  readonly kind: ListItemKind;
+  readonly itemType: DeclaredItemType | undefined;
+  readonly variants: readonly ItemVariant[];
+  readonly quote: string;
   readonly position: Position;
+  readonly required?: ReadonlySet<string> | undefined;
   readonly trigger: HTMLElement;
-  readonly onChange: (item: Item) => void;
+  readonly onChange: (item: Item, immediate?: boolean) => void;
   readonly onClose: () => void;
 }
-function ItemEditor({ item: given, shape, projectPath, position, trigger, onChange, onClose }: ItemEditorProps) {
+function ItemEditor({
+  item: given,
+  shape,
+  projectPath,
+  filePath,
+  bindContext,
+  dataContext,
+  linkContext,
+  kind,
+  itemType,
+  variants,
+  quote,
+  position,
+  required,
+  trigger,
+  onChange,
+  onClose,
+}: ItemEditorProps) {
+  const translate = useTranslate();
   const ref = useListEditorDismiss(trigger, onClose);
-  const firstRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    firstRef.current?.focus();
-    firstRef.current?.select();
-  }, []);
-
-  // A word is one field called Value; an object is its own fields, named as the
-  // file names them (every declared one, when the component declares them).
-  // Either way the popup is a list of labelled fields, so there is one thing
-  // to learn rather than two.
-  const item = conformedItem(given, shape, '"');
-  const fields: readonly ItemField[] = item.fields || [{ key: 'value', keyQuote: undefined, text: item.text, quote: item.quote }];
-  const set = (i: number, text: string) => {
-    if (item.fields) {
-      onChange({
-        ...item,
-        fields: item.fields.map((field, at) => (at === i ? { ...field, text } : field)),
-      });
-      return;
+    const first = ref.current?.querySelector<HTMLInputElement>('input:not([type="color"]), .bind-input, .cm-content');
+    first?.focus();
+    if (first?.tagName === 'INPUT') {
+      first.select();
     }
-    onChange({ ...item, text });
-  };
-  const firstText = fields.findIndex((field) => field.quote !== undefined);
+  }, [ref]);
 
+  const variant = variants.length > 0 ? variantOfItem(given, variants) : undefined;
+  const ownShape = variant === undefined ? shape : editableShape(variant);
+  const item = conformedItem(given, ownShape, '"');
+  const tagKey = variant?.kind === 'object' ? variant.tag?.key : undefined;
+  const fields = tagKey === undefined ? item.fields : item.fields?.filter((field) => field.key !== tagKey);
+  const scalarKind = kind === 'text' || kind === 'number' || kind === 'switch' || kind === 'choice' ? kind : kindOfItem(item);
+  const setFields = (next: readonly ItemField[]): void => {
+    const hidden = (item.fields ?? []).filter((field) => !(fields ?? []).some((shown) => shown.key === field.key));
+    onChange({ fields: [...hidden, ...next] });
+  };
   return (
-    <div ref={ref} className="attr-editor list-item-editor" style={{ top: position.top, left: position.left, width: position.width }}>
+    <div
+      ref={ref}
+      className="attr-editor list-item-editor"
+      style={{ top: position.top, left: position.left, width: position.width }}
+      onKeyDown={(event) => closeOnEnter(event, onClose)}
+    >
       <div className="var-src-head">
-        <span className="var-src-name">{item.fields ? 'Item' : 'Value'}</span>
+        <span className="var-src-name">{translate('props.list.item')}</span>
         <span style={{ flex: 1 }} />
-        <button className="ghost" title="Close" onClick={onClose}>
+        <button className="ghost" data-tooltip={translate('ui.close')} aria-label={translate('ui.close')} onClick={onClose}>
           <CloseIcon size={12} />
         </button>
       </div>
-      {fields.map((field, i) => (
+      {variants.length > 0 && <ItemKindSwitch variants={variants} current={variant} onSwitch={(next) => onChange(blankItemOfVariant(next, quote), true)} />}
+      {fields === undefined ? (
+        <ListScalarItem
+          item={item}
+          kind={scalarKind}
+          declared={itemType}
+          rich={variant?.kind === 'text' && richTextItems(variants)}
+          quote={quote}
+          bindContext={bindContext}
+          dataContext={dataContext}
+          onChange={onChange}
+        />
+      ) : (
+        fields.map((field, at) => (
+          <ItemFieldControl
+            key={field.key}
+            field={field}
+            declaration={itemFieldDeclaration(field, ownShape)}
+            required={required?.has(field.key) === true}
+            projectPath={projectPath}
+            filePath={filePath}
+            bindContext={bindContext}
+            dataContext={dataContext}
+            linkContext={linkContext}
+            onSet={(next) => setFields(fields.map((own, index) => (index === at ? next : own)))}
+          />
+        ))
+      )}
+    </div>
+  );
+}
+
+function closeOnEnter(event: React.KeyboardEvent<HTMLDivElement>, onClose: () => void): void {
+  const ElementType = event.currentTarget.ownerDocument.defaultView?.Element;
+  if (event.key !== 'Enter' || ElementType === undefined || !(event.target instanceof ElementType)) {
+    return;
+  }
+  if (event.target.closest('.bind-menu, .cm-editor') === null) {
+    event.preventDefault();
+    onClose();
+  }
+}
+
+function ItemFieldControl(props: {
+  readonly field: ItemField;
+  readonly declaration: ItemShapeField;
+  readonly projectPath: string | undefined;
+  readonly bindContext: RichContext | undefined;
+  readonly dataContext: SourceContext | undefined;
+  readonly linkContext?: LinkContext | undefined;
+  readonly required?: boolean;
+  readonly filePath?: string | undefined;
+  readonly onSet: (field: ItemField) => void;
+}) {
+  const { field, declaration, projectPath, onSet } = props;
+  const [draft, setDraft] = useState<Attr | undefined>(undefined);
+  if (declaration.kind === 'list' || declaration.kind === 'group') {
+    return (
+      <NestedFieldEditor
+        field={field}
+        declaration={declaration}
+        projectPath={projectPath}
+        bindContext={props.bindContext}
+        dataContext={props.dataContext}
+        linkContext={props.linkContext}
+        onSet={onSet}
+      />
+    );
+  }
+  const write = (value: Attr | undefined): void => {
+    const next = itemFieldOf(field, value, declaration, '"');
+    setDraft(next === undefined ? heldDraft(value, declaration.kind) : undefined);
+    if (next !== undefined) {
+      onSet(next);
+    }
+  };
+  const pickAsset = (_name: string, picked: PickedAsset): void => {
+    if (picked.root === 'public') {
+      write({ type: 'string', value: `/${picked.rel.split('/').slice(1).join('/')}` });
+    } else {
+      reportActionToast('A list item’s image is a URL: choose one from public/, or enter its address.', 'warning', []);
+    }
+  };
+  return (
+    <>
+      <PropField
+        nodeKey={`item:${field.key}`}
+        field={props.required === true ? { ...itemFieldDefinition(field.key, declaration), optional: false } : itemFieldDefinition(field.key, declaration)}
+        value={draft ?? itemFieldValue(field)}
+        bindContext={props.bindContext}
+        dataContext={props.dataContext}
+        linkContext={props.linkContext}
+        assetContext={projectPath === undefined ? undefined : { projectPath, filePath: props.filePath, onPickAsset: pickAsset }}
+        onChange={write}
+      />
+    </>
+  );
+}
+
+function NestedFieldEditor(props: {
+  readonly field: ItemField;
+  readonly declaration: Extract<ItemShapeField, { kind: 'list' | 'group' }>;
+  readonly projectPath: string | undefined;
+  readonly bindContext: RichContext | undefined;
+  readonly dataContext: SourceContext | undefined;
+  readonly linkContext?: LinkContext | undefined;
+  readonly onSet: (field: ItemField) => void;
+}) {
+  const translate = useTranslate();
+  const { field, declaration, onSet } = props;
+  const [open, setOpen] = useState(false);
+  const nested = field.quote === undefined ? nestedItems(field.text) : undefined;
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  const summary = declaration.kind === 'list' ? countLabel(nested?.length ?? 0, translate) : '';
+  return (
+    <div className="props-field list-item-nested" data-kind={declaration.kind}>
+      <button
+        type="button"
+        className="list-item-nested-head"
+        aria-expanded={open}
+        aria-label={translate('props.list.nestedLabel', { key: field.key, kind: itemFieldTitle(declaration.kind, translate) })}
+        onClick={() => setOpen(!open)}
+      >
+        <Chevron size={12} />
+        <span className="list-item-nested-name">{field.key}</span>
+        {}
+        {nested === undefined && <PropTip text={translate(declaration.kind === 'list' ? 'props.list.listInCode' : 'props.list.groupInCode')} />}
+        {summary !== '' && <span className="list-item-nested-count">{summary}</span>}
+      </button>
+      {open && nested !== undefined && declaration.kind === 'list' && (
+        <ListField
+          value={field.text}
+          itemShape={declaration.fields}
+          projectPath={props.projectPath}
+          bindContext={props.bindContext}
+          dataContext={props.dataContext}
+          linkContext={props.linkContext}
+          onChange={(text) => onSet({ ...field, text })}
+        />
+      )}
+      {open && nested !== undefined && declaration.kind === 'group' && (
+        <GroupFields
+          fields={nested[0]?.fields ?? []}
+          shape={declaration.fields}
+          projectPath={props.projectPath}
+          bindContext={props.bindContext}
+          dataContext={props.dataContext}
+          linkContext={props.linkContext}
+          onChange={(fields) => onSet({ ...field, text: arrayText([{ fields }]).slice(1, -1) })}
+        />
+      )}
+    </div>
+  );
+}
+
+export function GroupFields(props: {
+  readonly fields: readonly ItemField[];
+  readonly shape: readonly ItemShapeField[];
+  readonly projectPath: string | undefined;
+  readonly bindContext: RichContext | undefined;
+  readonly dataContext: SourceContext | undefined;
+  readonly linkContext?: LinkContext | undefined;
+  readonly required?: ReadonlySet<string>;
+  readonly filePath?: string | undefined;
+  readonly onChange: (fields: readonly ItemField[]) => void;
+}) {
+  const fields = conformedItem({ fields: props.fields }, props.shape, '"').fields ?? [];
+  return (
+    <div className="list-item-nested-body">
+      {fields.map((field, at) => (
         <ItemFieldControl
           key={field.key}
           field={field}
-          kind={item.fields ? itemFieldKind(field, shape) : 'text'}
-          projectPath={projectPath}
-          inputRef={i === firstText ? firstRef : undefined}
-          onSet={(text) => set(i, text)}
-          onClose={onClose}
+          declaration={itemFieldDeclaration(field, props.shape)}
+          projectPath={props.projectPath}
+          bindContext={props.bindContext}
+          dataContext={props.dataContext}
+          linkContext={props.linkContext}
+          required={props.required?.has(field.key) === true}
+          filePath={props.filePath}
+          onSet={(next) => props.onChange(fields.map((own, index) => (index === at ? next : own)))}
         />
       ))}
     </div>
   );
 }
 
-// One field of an item, as its kind is edited.
-function ItemFieldControl(props: {
-  readonly field: ItemField;
-  readonly kind: ReturnType<typeof itemFieldKind>;
-  readonly projectPath: string | undefined;
-  readonly inputRef: React.RefObject<HTMLInputElement> | undefined;
-  readonly onSet: (text: string) => void;
-  readonly onClose: () => void;
-}) {
-  const { field, kind, onSet, onClose } = props;
-  const closeOnEnter = (event: React.KeyboardEvent<HTMLInputElement>): void => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      onClose();
-    }
-  };
-  switch (kind) {
-    case 'switch':
-      return (
-        <div className="list-item-field">
-          <span>{field.key}</span>
-          <SegSwitch
-            options={[
-              { value: 'true', label: 'On' },
-              { value: 'false', label: 'Off' },
-            ]}
-            current={field.text === 'true' ? 'true' : 'false'}
-            onPick={onSet}
-          />
-        </div>
-      );
-    case 'number':
-      return (
-        <label className="list-item-field">
-          <span>{field.key}</span>
-          <NumberItemInput value={field.text} label={field.key} onSet={onSet} onKeyDown={closeOnEnter} />
-        </label>
-      );
-    case 'image':
-      return props.projectPath === undefined ? (
-        <TextItemInput {...props} placeholder="https://… or /image.png" onKeyDown={closeOnEnter} />
-      ) : (
-        <ImageItemField field={field} projectPath={props.projectPath} onSet={onSet} />
-      );
-    case 'link':
-      return <TextItemInput {...props} placeholder="https://… or /page" onKeyDown={closeOnEnter} />;
-    case 'text':
-      return <TextItemInput {...props} placeholder="" onKeyDown={closeOnEnter} />;
-    default: {
-      const exhaustive: never = kind;
-      return exhaustive;
-    }
+function countLabel(count: number, translate: Translator): string {
+  return count === 0 ? translate('props.list.noItems') : translate('props.list.itemCount', { count });
+}
+
+function heldDraft(value: Attr | undefined, kind: ItemShapeField['kind']): Attr | undefined {
+  if (value?.type === 'expr' && kind === 'number' && /^[-+]?\.?$/.test(value.value.trim())) {
+    return { type: 'string', value: value.value };
   }
-}
-
-function TextItemInput(props: {
-  readonly field: ItemField;
-  readonly placeholder: string;
-  readonly inputRef: React.RefObject<HTMLInputElement> | undefined;
-  readonly onSet: (text: string) => void;
-  readonly onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void;
-}) {
-  return (
-    <label className="list-item-field">
-      <span>{props.field.key}</span>
-      <input
-        ref={props.inputRef}
-        value={props.field.text}
-        aria-label={props.field.key}
-        placeholder={props.placeholder}
-        spellCheck={false}
-        maxLength={LIMITS.attrCharsMax}
-        onChange={(event) => props.onSet(event.target.value)}
-        onKeyDown={props.onKeyDown}
-      />
-    </label>
-  );
-}
-
-// A number is written as typed only once it is one: `-` or `1e` half-typed
-// would write an array the file cannot parse, and the list would drop into the
-// code editor mid-keystroke. An emptied box is 0.
-const NUMBER_TEXT = /^-?\d+(\.\d+)?$/;
-function NumberItemInput(props: {
-  readonly value: string;
-  readonly label: string;
-  readonly onSet: (text: string) => void;
-  readonly onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void;
-}) {
-  const [draft, setDraft] = useState(props.value);
-  useEffect(() => setDraft(props.value), [props.value]);
-  return (
-    <input
-      value={draft}
-      aria-label={props.label}
-      inputMode="decimal"
-      spellCheck={false}
-      onChange={(event) => {
-        const text = event.target.value;
-        setDraft(text);
-        if (text.trim() === '') {
-          props.onSet('0');
-        } else if (NUMBER_TEXT.test(text.trim())) {
-          props.onSet(text.trim());
-        }
-      }}
-      onBlur={() => setDraft(props.value)}
-      onKeyDown={props.onKeyDown}
-    />
-  );
-}
-
-// An image in a list is a URL: the array literal can name a file in public/
-// or one hosted elsewhere, but not import one from src/, which needs an import
-// statement of its own.
-function ImageItemField(props: { readonly field: ItemField; readonly projectPath: string; readonly onSet: (text: string) => void }) {
-  const [note, setNote] = useState<string | undefined>(undefined);
-  return (
-    <div className="list-item-field list-item-image">
-      <span>{props.field.key}</span>
-      <div className="list-item-image-body">
-        <AssetField
-          value={props.field.text === '' ? undefined : props.field.text}
-          mediaKind="image"
-          projectPath={props.projectPath}
-          onChange={(value) => {
-            setNote(undefined);
-            props.onSet(value);
-          }}
-          onPickEntry={(picked) => {
-            if (picked.root === 'public') {
-              setNote(undefined);
-              props.onSet(`/${picked.rel.split('/').slice(1).join('/')}`);
-            } else {
-              setNote('A list item’s image is a URL: choose one from public/, or enter its address.');
-            }
-          }}
-        />
-        {note !== undefined && <div className="list-item-note">{note}</div>}
-      </div>
-    </div>
-  );
+  return value;
 }
 
 function useListEditorDismiss(trigger: HTMLElement, onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (event: PointerEvent) => {
-      // The active row handles its own toggle; dismissing here would reopen it on click.
       if (event.composedPath().includes(trigger)) {
         return;
       }
@@ -259,7 +320,7 @@ function useListEditorDismiss(trigger: HTMLElement, onClose: () => void) {
       }
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !ref.current?.querySelector('.bind-menu')) {
         event.stopPropagation();
         onClose();
       }
@@ -274,11 +335,6 @@ function useListEditorDismiss(trigger: HTMLElement, onClose: () => void) {
   return ref;
 }
 
-// What an empty list has to say for itself, if anything. The Add item button
-// under it already says that the list is empty and what to do about it, so a
-// note is drawn only when it adds something the button doesn't. A declared
-// default of `[]` adds nothing: it is the same sentence a second time, written
-// in code, over the button that says it in words.
 export function emptyNote(placeholder: unknown) {
   const text = String(placeholder ?? '').trim();
   return !text || /^\[\s*\]$/.test(text) ? '' : text;
@@ -298,13 +354,19 @@ interface ListFieldProps {
   readonly itemsMin?: number;
   readonly itemsMax?: number;
   readonly valueCharsMax?: number;
-  /** The fields every item has, when the component declares them. */
   readonly itemShape?: readonly ItemShapeField[] | undefined;
-  /** The items shown, dimmed, while no value is set: the component's default list. */
+  readonly itemType?: DeclaredItemType | undefined;
   readonly fallback?: string | undefined;
-  /** The project, for an image field's asset card. */
   readonly projectPath?: string | undefined;
+  readonly bindContext?: RichContext | undefined;
+  readonly dataContext?: SourceContext | undefined;
+  readonly linkContext?: LinkContext | undefined;
+  readonly itemVariants?: readonly PropItemVariant[] | undefined;
+  readonly filePath?: string | undefined;
+  readonly layout?: ListLayout;
+  readonly requiredFields?: ReadonlySet<string> | undefined;
 }
+export type ListLayout = 'list' | 'one-item';
 type Editor =
   | { readonly kind: 'closed' }
   | {
@@ -324,49 +386,83 @@ type Drag =
   | {
       readonly kind: 'dragging';
       readonly index: number;
-      /** The gap the row would land in; undefined until the pointer is over a row. */
       readonly gap: number | undefined;
     };
 
+const LIST_ROWS_BATCH = 200;
+
 export default function ListField(props: ListFieldProps) {
+  const translate = useTranslate();
   const state = useListField(props);
   const note = state.fallback ? '' : emptyNote(props.placeholder);
+  const { itemsRef, scrolls } = useItemsScroll(state.items.length);
+  const slice = useGrowingSlice('list-field', state.items.length, LIST_ROWS_BATCH);
+  const { rootRef } = slice;
+  useLayoutEffect(() => {
+    const element = itemsRef.current;
+    rootRef(element && (scrolls ? element : element.ownerDocument.documentElement));
+  }, [itemsRef, rootRef, scrolls, state.items.length]);
+  const oneItem = state.layout === 'one-item';
   return (
-    <div className={`list-field ${state.fallback ? 'is-fallback' : ''}`} onDragOver={(event) => event.preventDefault()} onDrop={state.drop}>
+    <div
+      className={`list-field ${state.fallback ? 'is-fallback' : ''}${oneItem ? ' is-one-item' : ''}`}
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={state.drop}
+    >
       {state.items.length === 0 && note ? <div className="list-field-empty">{note}</div> : undefined}
       {state.items.length > 0 && (
-        <div className="list-field-items" onScroll={() => closeListRowEditor(state)}>
-          {state.items.map((item, index) => (
+        <div ref={itemsRef} className={`list-field-items${scrolls ? ' is-scrolling' : ''}`} onScroll={() => closeListRowEditor(state)}>
+          {state.items.slice(0, slice.shown).map((item, index) => (
             <ListRow key={index} item={item} index={index} state={state} />
           ))}
+          {slice.more && <div ref={slice.sentinelRef} aria-hidden="true" />}
         </div>
       )}
-      <button
-        type="button"
-        className="list-field-add"
-        disabled={state.disabled || state.items.length >= state.itemsMax}
-        onClick={(event) => {
-          if (state.editor.kind === 'pending') {
-            state.closePending();
-          } else {
-            state.openAt(event, undefined, state.blank());
-          }
-        }}
-      >
-        <PlusIcon size={12} />
-        Add item
-      </button>
+      {!oneItem && (
+        <ListAddButton
+          variants={state.variants}
+          disabled={state.disabled || state.items.length >= state.itemsMax}
+          label={translate('props.list.addItem')}
+          onAdd={(trigger, variant) => {
+            if (state.editor.kind === 'pending') {
+              state.closePending();
+            } else {
+              state.openFrom(trigger, undefined, variant === undefined ? state.blank() : blankItemOfVariant(variant, state.quote));
+            }
+          }}
+        />
+      )}
       <ListEditor state={state} />
     </div>
   );
 }
 
+function useItemsScroll(count: number) {
+  const itemsRef = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const element = itemsRef.current;
+    if (element === null) {
+      setScrolls(false);
+      return undefined;
+    }
+    const measure = (): void => setScrolls(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      return undefined;
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [count]);
+  return { itemsRef, scrolls };
+}
+
 function useListField(props: ListFieldProps) {
   const { value, onChange, disabled = false, itemsMin = 0, itemsMax = LIMITS.scanEntriesMax, valueCharsMax = LIMITS.attrCharsMax, itemShape } = props;
   assert((value?.length ?? 0) <= valueCharsMax, 'ListField: value limit exceeded');
-  const own = arrayItems(value);
-  // Nothing set: the component's default items stand in, and the first change writes from them.
-  const fallbackItems = own === undefined && (value ?? '').trim() === '' ? arrayItems(props.fallback) : undefined;
+  const own = arrayItems(value, 0, 'bindable');
+  const fallbackItems = own === undefined && (value ?? '').trim() === '' ? arrayItems(props.fallback, 0, 'bindable') : undefined;
   const fallback = fallbackItems !== undefined && fallbackItems.length > 0;
   const items = own || fallbackItems || [];
   assert(items.length <= itemsMax, 'ListField: item count limit exceeded');
@@ -375,7 +471,6 @@ function useListField(props: ListFieldProps) {
     if (disabled) {
       return;
     }
-    // Opening and closing a default item changes nothing, and must not turn the defaults into the instance's own list.
     if (fallback && next.length === items.length && next.every((item, index) => item === items[index])) {
       return;
     }
@@ -385,10 +480,10 @@ function useListField(props: ListFieldProps) {
     onChange(text, options.immediate, options.change);
   };
   const { drag, setDrag, drop } = useListDrag(items, write);
-  // No index opens a new item, not yet in the list.
-  const openAt = (event: React.MouseEvent<HTMLElement>, index: number | undefined, item: Item): void => {
-    setEditor(listEditorAt(event.currentTarget, index, item));
+  const openFrom = (trigger: HTMLElement, index: number | undefined, item: Item): void => {
+    setEditor(listEditorAt(trigger, index, item));
   };
+  const openAt = (event: React.MouseEvent<HTMLElement>, index: number | undefined, item: Item): void => openFrom(event.currentTarget, index, item);
   const closePending = (): void => {
     setEditor({ kind: 'closed' });
     const item = pendingListItem(editor);
@@ -409,23 +504,47 @@ function useListField(props: ListFieldProps) {
       },
     );
   };
-  // The next item: shaped as the component declares its items, else like the ones already there.
+  const quote = items.find((item) => item.quote)?.quote ?? items.flatMap((item) => item.fields ?? []).find((field) => field.quote)?.quote ?? '"';
+  const variants = itemShape === undefined || itemShape.length === 0 ? listVariantsOf(props.itemVariants, items) : [];
+  const kind = variants.length > 0 ? 'mixed' : listItemKindOf(props.itemType, items, itemShape);
+  const showsImages = variants.some((variant) => variant.look === 'image');
+  const entries = useAssetEntries(showsImages ? props.projectPath : undefined);
+  const assets: RowAssetContext = {
+    projectPath: props.projectPath,
+    filePath: props.filePath,
+    imports: props.dataContext?.imports,
+    entries: entriesOrPending(entries),
+  };
+  const plain = kind !== 'object' && kind !== 'mixed' && !items.some((item) => item.fields !== undefined);
   const blank = (): Item => {
-    const quote = items.find((item) => item.quote)?.quote ?? items.flatMap((item) => item.fields ?? []).find((field) => field.quote)?.quote ?? '"';
+    if (plain) {
+      return defaultItemOf(kind, props.itemType, quote);
+    }
     return itemShape !== undefined && itemShape.length > 0 ? blankItemOf(itemShape, quote) : blankLike(items);
   };
   return {
     items,
     fallback,
     blank,
+    kind,
+    variants,
+    assets,
+    itemType: props.itemType,
+    quote,
     itemShape,
     projectPath: props.projectPath,
+    bindContext: props.bindContext,
+    dataContext: props.dataContext,
+    linkContext: props.linkContext,
+    layout: props.layout ?? 'list',
+    requiredFields: props.requiredFields,
     editor,
     setEditor,
     drag,
     setDrag,
     write,
     openAt,
+    openFrom,
     closePending,
     remove,
     drop,
@@ -439,8 +558,6 @@ function listEditorAt(trigger: HTMLElement, index: number | undefined, item: Ite
   return index === undefined ? { kind: 'pending', item, position, trigger } : { kind: 'existing', index, position, trigger };
 }
 
-// A new item is added once something is said in it: words in a text field,
-// or a number or a switch moved off where it started (0, off).
 function pendingListItem(editor: Editor): Item | undefined {
   if (editor.kind !== 'pending') {
     return undefined;
@@ -470,7 +587,6 @@ function useListDrag(
   const drop = (): void => {
     if (drag.kind === 'dragging' && drag.gap !== undefined) {
       const next = moveItem(items, drag.index, drag.gap);
-      // A drop into the original gap must not create an undo/save operation.
       if (next.some((item, index) => item !== items[index])) {
         write(next, {
           immediate: true,
@@ -497,17 +613,20 @@ function listPopupPosition(element: HTMLElement): Position {
 type ListState = ReturnType<typeof useListField>;
 
 function ListRow({ item, index, state }: { readonly item: Item; readonly index: number; readonly state: ListState }) {
+  const translate = useTranslate();
   const { drag, editor, setDrag, remove, drop } = state;
   const dragging = drag.kind === 'dragging' ? drag.index : undefined;
   const gap = drag.kind === 'dragging' ? drag.gap : undefined;
   const open = editor.kind === 'existing' && editor.index === index;
+  const variant = state.variants.length > 0 ? variantOfItem(item, state.variants) : undefined;
+  const oneItem = state.layout === 'one-item';
   return (
     <ListFieldRow
-      className={`${dragging === index ? 'is-dragging' : ''} ${gap === index ? 'is-before' : ''} ${
-        gap === index + 1 ? 'is-after' : ''
-      } ${open ? 'is-open' : ''}`}
+      className={`${dragging === index ? 'is-dragging' : ''} ${open ? 'is-open' : ''}`}
+      drop={dropEdgeOf(index, gap, state.items.length)}
+      {...(oneItem ? { grip: <></> } : {})}
       rowProps={{
-        draggable: !state.disabled,
+        draggable: !state.disabled && !oneItem,
         onDragStart: (event) => startListDrag(event, state, index),
         onDragEnd: () => setDrag({ kind: 'idle' }),
         onDragOver: (event) => {
@@ -528,11 +647,12 @@ function ListRow({ item, index, state }: { readonly item: Item; readonly index: 
       expanded={open}
       disabled={state.disabled}
       removeDisabled={state.disabled || state.items.length <= state.itemsMin}
-      removeLabel={`Remove ${itemLabel(item) || 'item'}`}
+      removeLabel={translate('props.list.removeItem', { item: rowLabelPlain(item) || translate('props.list.item') })}
+      icon={variant === undefined ? undefined : <RowLeading item={item} variant={variant} assets={state.assets} />}
       onOpen={(event) => toggleListRow(event, state, index, item)}
       onRemove={() => remove(index)}
     >
-      {itemLabel(item) || <span className="list-field-blank">Empty</span>}
+      {state.variants.length > 0 ? <RowWords item={item} variant={variant} /> : <RowLabel item={item} />}
     </ListFieldRow>
   );
 }
@@ -559,7 +679,6 @@ function startListDrag(event: React.DragEvent<HTMLElement>, state: ListState, in
   try {
     event.dataTransfer.setData('text/plain', String(index));
   } catch {
-    // Drag data is optional because this list keeps its gesture in local state.
   }
 }
 
@@ -577,14 +696,23 @@ function ListEditor({ state }: { readonly state: ListState }) {
         <ItemEditor
           item={item}
           shape={state.itemShape}
+          kind={state.kind}
+          itemType={state.itemType}
+          variants={state.variants}
+          quote={state.quote}
           projectPath={state.projectPath}
+          filePath={state.assets.filePath}
+          bindContext={state.bindContext}
+          dataContext={state.dataContext}
+          linkContext={state.linkContext}
           position={editor.position}
+          required={state.requiredFields}
           trigger={editor.trigger}
-          onChange={(next) =>
+          onChange={(next, immediate = false) =>
             write(
               items.map((item, index) => (index === editor.index ? next : item)),
               {
-                immediate: false,
+                immediate,
                 change: { kind: 'edit', index: editor.index },
               },
             )
@@ -598,8 +726,17 @@ function ListEditor({ state }: { readonly state: ListState }) {
         <ItemEditor
           item={editor.item}
           shape={state.itemShape}
+          kind={state.kind}
+          itemType={state.itemType}
+          variants={state.variants}
+          quote={state.quote}
           projectPath={state.projectPath}
+          filePath={state.assets.filePath}
+          bindContext={state.bindContext}
+          dataContext={state.dataContext}
+          linkContext={state.linkContext}
           position={editor.position}
+          required={state.requiredFields}
           trigger={editor.trigger}
           onChange={(item) => setEditor((current) => (current.kind === 'pending' ? { ...current, item } : current))}
           onClose={closePending}
@@ -612,9 +749,12 @@ function ListEditor({ state }: { readonly state: ListState }) {
   }
 }
 
+function entriesOrPending(entries: readonly WireAssetEntry[]): readonly WireAssetEntry[] | undefined {
+  return entries.length === 0 ? undefined : entries;
+}
+
 function closeListRowEditor(state: ListState): void {
   if (state.editor.kind === 'existing') {
-    // Commit before dismissing so scrolling cannot leave a popup detached from its row.
     state.write(state.items, {
       immediate: true,
       change: { kind: 'edit', index: state.editor.index },

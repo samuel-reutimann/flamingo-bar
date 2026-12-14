@@ -1,22 +1,20 @@
-// Text decoration's advanced options: which lines, their style and colour,
-// and skipping ink, read from and written back to the shorthand
-// (TypographySection.tsx).
 
 import Select, { type SelectOption } from './components/Select';
+import { VariableSelect, variableIn } from './KeywordConnect';
+import { RatioOtherInput } from './AspectRatioField';
 import ColorSwatch from './components/ColorSwatch';
 import { splitTopLevelSpaces } from './model/background';
 import { displayOf } from './model/styleDisplay';
+import TipAnchor from '../../ui/TipAnchor';
 import ImportantMark from './components/ImportantMark';
 import { DecorNoneIcon, DecorStrikeIcon, DecorUnderlineIcon, DecorOverlineIcon } from './TypographyIcons';
 import { type Props, LiveInput } from './TypographyKit';
 import { PopLabel, LengthRow } from './TypographyColumns';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
+import { useHoverPreview } from './connectFieldHelpers';
 
-// ─────────────────────────── Text-decoration advanced options ───────────────────────────
 
-// Webflow (and this control) stores line + style + color in the `text-decoration`
-// shorthand; thickness + skip-ink are separate longhands. Splitting the shorthand
-// lets the popover's Line / Style / Color each edit one facet without touching the
-// others — and it stays in sync with the Decor segmented bar (same property).
 export const DECOR_LINE_KW = ['underline', 'overline', 'line-through', 'blink'];
 export const DECOR_STYLE_KW = ['solid', 'double', 'dotted', 'dashed', 'wavy'];
 export const LINE_ORDER = ['underline', 'overline', 'line-through'];
@@ -49,13 +47,11 @@ export function composeDecoration({ lines, style, color }: DecorParts): string {
   const ordered = LINE_ORDER.filter((line) => lines.includes(line));
   return [...ordered, style, color].filter(Boolean).join(' ').trim() || 'none';
 }
-// The canonical Line-select key for a parsed value (ordered keywords, or 'none').
 export function lineKey(lines: string[]): string {
   const ordered = LINE_ORDER.filter((line) => lines.includes(line));
   return ordered.length ? ordered.join(' ') : 'none';
 }
 
-// Small horizontal glyphs for the Style select (a decoration line drawn each way).
 export function StyleGlyph({ variant }: { variant: 'solid' | 'double' | 'dotted' | 'dashed' | 'wavy' }) {
   if (variant === 'double') {
     return (
@@ -79,44 +75,39 @@ export function StyleGlyph({ variant }: { variant: 'solid' | 'double' | 'dotted'
   );
 }
 
-export const DECOR_LINE_OPTIONS: SelectOption<string>[] = [
-  { value: 'none', label: 'None', icon: <DecorNoneIcon /> },
-  { value: 'line-through', label: 'Strikethrough', icon: <DecorStrikeIcon /> },
-  { value: 'underline', label: 'Underline', icon: <DecorUnderlineIcon /> },
-  { value: 'overline', label: 'Overline', icon: <DecorOverlineIcon /> },
-  { value: 'underline overline', label: 'Underline + Overline' },
-  { value: 'underline line-through', label: 'Underline + Strikethrough' },
-  { value: 'overline line-through', label: 'Overline + Strikethrough' },
-  { value: 'underline overline line-through', label: 'All' },
+export const decorLineOptions = (translate: Translator): SelectOption<string>[] => [
+  { value: 'none', label: translate('style.decorationPopover.lineNone'), icon: <DecorNoneIcon /> },
+  { value: 'line-through', label: translate('style.decorationPopover.lineStrike'), icon: <DecorStrikeIcon /> },
+  { value: 'underline', label: translate('style.decorationPopover.lineUnderline'), icon: <DecorUnderlineIcon /> },
+  { value: 'overline', label: translate('style.decorationPopover.lineOverline'), icon: <DecorOverlineIcon /> },
+  { value: 'underline overline', label: translate('style.decorationPopover.lineUnderOver') },
+  { value: 'underline line-through', label: translate('style.decorationPopover.lineUnderStrike') },
+  { value: 'overline line-through', label: translate('style.decorationPopover.lineOverStrike') },
+  { value: 'underline overline line-through', label: translate('style.decorationPopover.lineAll') },
 ];
-export const DECOR_STYLE_OPTIONS: SelectOption<string>[] = [
-  { value: 'solid', label: 'Solid', icon: <StyleGlyph variant="solid" /> },
-  { value: 'double', label: 'Double', icon: <StyleGlyph variant="double" /> },
-  { value: 'dotted', label: 'Dotted', icon: <StyleGlyph variant="dotted" /> },
-  { value: 'dashed', label: 'Dashed', icon: <StyleGlyph variant="dashed" /> },
-  { value: 'wavy', label: 'Wavy', icon: <StyleGlyph variant="wavy" /> },
+export const decorStyleOptions = (translate: Translator): SelectOption<string>[] => [
+  { value: 'solid', label: translate('style.decorationPopover.styleSolid'), icon: <StyleGlyph variant="solid" /> },
+  { value: 'double', label: translate('style.decorationPopover.styleDouble'), icon: <StyleGlyph variant="double" /> },
+  { value: 'dotted', label: translate('style.decorationPopover.styleDotted'), icon: <StyleGlyph variant="dotted" /> },
+  { value: 'dashed', label: translate('style.decorationPopover.styleDashed'), icon: <StyleGlyph variant="dashed" /> },
+  { value: 'wavy', label: translate('style.decorationPopover.styleWavy'), icon: <StyleGlyph variant="wavy" /> },
 ];
-export const SKIP_INK_OPTIONS: SelectOption<string>[] = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'none', label: 'None' },
+export const skipInkOptions = (translate: Translator): SelectOption<string>[] => [
+  { value: 'auto', label: translate('style.decorationPopover.skipAuto') },
+  { value: 'none', label: translate('style.decorationPopover.skipNone') },
 ];
 
-// The Decoration & underline popover body: Line / Style / Color compose the
-// `text-decoration` shorthand; Thick and Skip ink are their own longhands.
 export function DecorationPopover(props: Props) {
+  const hoverPreview = useHoverPreview();
   const { read, busy, setProp, liveSetProp } = props;
+  const translate = useTranslate();
   const display = displayOf(read('text-decoration'));
   const raw = display.present ? display.value : displayOf(read('text-decoration-line')).value;
   const parts = parseDecoration(raw);
   const write: DecorationWrite = (next, mode = 'commit') =>
     (mode === 'live' ? liveSetProp : setProp)('text-decoration', composeDecoration(next), display.important);
-  // A preview that ends (the menu closed without a pick) puts the live write back.
   const preview = (value: string | undefined, next: (value: string) => DecorParts) => {
-    if (value === undefined) {
-      liveSetProp('text-decoration', undefined, display.important);
-    } else {
-      write(next(value), 'live');
-    }
+    hoverPreview('text-decoration', value === undefined ? undefined : composeDecoration(next(value)), display.important);
   };
   const rowProps = { props, parts, shorthandSet: display.isSelected, write };
   const skip = displayOf(read('text-decoration-skip-ink'));
@@ -125,56 +116,72 @@ export function DecorationPopover(props: Props) {
     <div className="embed-editor_more-group">
       <DecorationSelectRow
         {...rowProps}
-        label="Line"
+        label={translate('style.decorationPopover.line')}
         facet="lines"
         value={lineKey(parts.lines)}
-        options={DECOR_LINE_OPTIONS}
+        options={decorLineOptions(translate)}
         toParts={(value) => ({ ...parts, lines: value === 'none' ? [] : value.split(' ') })}
         preview={preview}
       />
       <DecorationSelectRow
         {...rowProps}
-        label="Style"
+        label={translate('style.decorationPopover.style')}
         facet="style"
         value={parts.style || 'solid'}
-        options={DECOR_STYLE_OPTIONS}
+        options={decorStyleOptions(translate)}
         toParts={(value) => ({ ...parts, style: value === 'solid' ? '' : value })}
         preview={preview}
       />
-      <LengthRow prop="text-decoration-thickness" label="Thick" placeholder="Auto" {...props} />
+      <LengthRow prop="text-decoration-thickness" label={translate('style.decorationPopover.thick')} placeholder={AUTO_KEYWORD} {...props} />
       <DecorationColorRow {...rowProps} />
       <div className="embed-editor_size-row">
-        <PopLabel label="Skip ink" prop="text-decoration-skip-ink" {...props} />
-        {/* No custom field: a flagged value is marked, and picks keep the flag. */}
-        <ImportantMark important={skip.important}>
-          <Select
-            value={skip.present ? skip.value.trim().toLowerCase() : 'auto'}
-            options={SKIP_INK_OPTIONS}
-            onChange={(value) => setProp('text-decoration-skip-ink', value, skip.important)}
-            onPreview={(value) => liveSetProp('text-decoration-skip-ink', value ?? undefined, skip.important)}
-            ariaLabel="Skip ink"
-            disabled={busy}
-          />
-        </ImportantMark>
+        <PopLabel label={translate('style.decorationPopover.skipInk')} prop="text-decoration-skip-ink" {...props} />
+        {}
+        {}
+        <TipAnchor text={translate('style.decorationPopover.note')}>
+          <ImportantMark important={skip.important}>
+            <VariableSelect
+              prop="text-decoration-skip-ink"
+              rawValue={skip.present ? skip.value : ''}
+              onVariable={(binding) => setProp('text-decoration-skip-ink', binding, skip.important)}
+              customInput={
+                skip.present && variableIn(skip.value) !== undefined ? (
+                  <RatioOtherInput
+                    value={skip.value}
+                    busy={busy}
+                    prop="text-decoration-skip-ink"
+                    ariaLabel={translate('style.decorationPopover.skipInk')}
+                    onCommit={(value, important) => setProp('text-decoration-skip-ink', value, important || skip.important)}
+                    onLiveCommit={(value, important) => props.liveSetProp('text-decoration-skip-ink', value, important || skip.important)}
+                    onClear={() => props.clearProp('text-decoration-skip-ink')}
+                  />
+                ) : undefined
+              }
+              value={skip.present ? skip.value.trim().toLowerCase() : 'auto'}
+              options={skipInkOptions(translate)}
+              onChange={(value) => setProp('text-decoration-skip-ink', value, skip.important)}
+              onPreview={(value) => hoverPreview('text-decoration-skip-ink', value ?? undefined, skip.important)}
+              ariaLabel={translate('style.decorationPopover.skipInk')}
+              disabled={busy}
+            />
+          </ImportantMark>
+        </TipAnchor>
       </div>
-      <p className="embed-editor_more-note">The browser will try to interrupt overlines and underlines to prevent drawing over glyphs.</p>
     </div>
   );
 }
 
-// Writes the `text-decoration` shorthand composed from its facets, committed by
-// default or as a live preview.
+const AUTO_KEYWORD = 'Auto';
+
 export type DecorationWrite = (next: DecorParts, mode?: 'live' | 'commit') => void;
 
 export type DecorationRowProps = {
   props: Props;
   parts: DecorParts;
-  /** Whether the picked selector sets the shorthand these rows edit. */
   shorthandSet: boolean;
   write: DecorationWrite;
 };
 
-// The Line or Style row: one facet of the shorthand, picked from a dropdown.
 export function DecorationSelectRow({
   props,
   parts,
@@ -194,8 +201,7 @@ export function DecorationSelectRow({
   toParts: (value: string) => DecorParts;
   preview: (value: string | undefined, next: (value: string) => DecorParts) => void;
 }) {
-  // The Line label clears the whole shorthand (and the longhand an embed may use);
-  // the Style label clears only its own facet.
+  const translate = useTranslate();
   const lines = facet === 'lines';
   return (
     <div className="embed-editor_size-row">
@@ -211,30 +217,36 @@ export function DecorationSelectRow({
         options={options}
         onChange={(next) => write(toParts(next))}
         onPreview={(next) => preview(next ?? undefined, toParts)}
-        ariaLabel={lines ? 'Decoration line' : 'Decoration style'}
+        ariaLabel={lines ? translate('style.decorationPopover.decorationLine') : translate('style.decorationPopover.decorationStyle')}
         disabled={props.busy}
       />
     </div>
   );
 }
 
-// The Color row: a swatch and a field for the shorthand's colour facet.
 export function DecorationColorRow({ props, parts, shorthandSet, write }: DecorationRowProps) {
+  const translate = useTranslate();
   return (
     <div className="embed-editor_size-row">
-      <PopLabel label="Color" prop="text-decoration" {...props} active={shorthandSet && parts.color !== ''} onClear={() => write({ ...parts, color: '' })} />
+      <PopLabel
+        label={translate('style.decorationPopover.color')}
+        prop="text-decoration"
+        {...props}
+        active={shorthandSet && parts.color !== ''}
+        onClear={() => write({ ...parts, color: '' })}
+      />
       <div className="embed-editor_type-field">
         <ColorSwatch
           value={parts.color}
           busy={props.busy}
-          ariaLabel="Decoration color"
+          ariaLabel={translate('style.decorationPopover.decorationColor')}
           onChange={(color, live) => write({ ...parts, color }, live ? 'live' : 'commit')}
         />
         <LiveInput
           value={parts.color}
           busy={props.busy}
-          placeholder="Set a color"
-          ariaLabel="Decoration color"
+          placeholder={translate('style.decorationPopover.setColor')}
+          ariaLabel={translate('style.decorationPopover.decorationColor')}
           className="u-input embed-editor_size-input"
           prop="color"
           onCommit={(value) => write({ ...parts, color: value })}

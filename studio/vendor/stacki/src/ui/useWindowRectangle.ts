@@ -1,19 +1,19 @@
 import { useEffect, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
+import { FLOATING_DRAG_IGNORE_SELECTOR } from './floatingDrag';
 import { usePointerDrag } from './usePointerDrag';
 import { fitWindowRectangle, resizeWindowRectangle, type WindowEdge, type WindowSize } from './windowGeometry';
 import { readWindowRectangle, storeWindowRectangle } from './windowPreferences';
 
-// Tool windows and the code editor share geometry, without knowing their dock location.
-export function useWindowRectangle(minimum: WindowSize, storageKey?: string) {
+export function useWindowRectangle(minimum: WindowSize, storageKey?: string, initialSize?: WindowSize) {
   const [dragging, setDragging] = useState(false);
-  const [rectangle, setRectangle] = useWindowPlacement(minimum, { storageKey, dragging });
+  const [rectangle, setRectangle] = useWindowPlacement(minimum, { storageKey, dragging, initialSize });
   const startPointer = usePointerDrag();
   const start = (event: PointerEvent<HTMLDivElement>, edge?: WindowEdge): void => {
     if (event.button !== 0 || event.isPrimary === false) {
       return;
     }
-    if (event.target instanceof Element && event.target.closest('button, input, select, textarea, a, [contenteditable], [role=button]')) {
+    if (event.target instanceof Element && event.target.closest(FLOATING_DRAG_IGNORE_SELECTOR)) {
       return;
     }
     event.preventDefault();
@@ -55,12 +55,14 @@ function useWindowPlacement(
   {
     storageKey,
     dragging,
+    initialSize,
   }: {
     readonly storageKey: string | undefined;
     readonly dragging: boolean;
+    readonly initialSize: WindowSize | undefined;
   },
 ) {
-  const [rectangle, setRectangle] = useState(() => readWindowRectangle(storageKey, viewportSize(), minimum));
+  const [rectangle, setRectangle] = useState(() => readWindowRectangle(storageKey, viewportSize(), minimum, initialSize));
   const { width, height } = minimum;
   useEffect(() => {
     const fit = (): void => {

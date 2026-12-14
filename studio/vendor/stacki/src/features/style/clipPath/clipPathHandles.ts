@@ -1,7 +1,5 @@
-// Inset radii and sides, the handles a shape is edited by — which one a
-// drag target is, its colour, its label — and comparing shapes, points and
-// radii (ClipPath.tsx).
 
+import type { Translator } from '../../../../shared/properties/i18n/messageRef';
 import {
   type Point,
   type CornerName,
@@ -19,9 +17,6 @@ import {
 import { assert } from '../../../../shared/core/assert';
 import { CORNERS } from './clipPathConstants';
 import { formatPercent, formatCssUnitValue, formatCssCoordinatePoint } from './clipPathMeasure';
-
-// The most parts a box list (inset sides, corner radii) has.
-const BOX_PARTS_MAX = 4;
 
 export function makeInsetRadii(radius: number): CornerRadii {
   return {
@@ -48,24 +43,14 @@ export function formatRadiusList(values: number[]) {
   return shortestBoxForm(values.map(formatPercent));
 }
 
-// The parts of a four-part box list — inset sides (top right bottom left) or
-// border radii (top-left top-right bottom-right bottom-left) — written out to
-// all four, as CSS fills them: a missing part copies the one two places back,
-// or the first. Clip paths list sides and corners in the same clockwise order,
-// so one rule serves both.
 export function expandBoxParts(parts: readonly string[]): readonly [string, string, string, string] {
   assert(parts.length >= 1, 'expandBoxParts: a box list has at least one part');
-  assert(parts.length <= BOX_PARTS_MAX, 'expandBoxParts: a box list has at most four parts');
+  assert(parts.length <= 4, 'expandBoxParts: a box list has at most four parts');
   const first = parts[0] ?? '';
   const second = parts[1] ?? first;
   return [first, second, parts[2] ?? first, parts[3] ?? second];
 }
 
-// A box list in its shortest equivalent form, as margin, padding and
-// border-radius are written by hand: four equal parts are one, top = bottom
-// with left = right is two, left = right alone is three. The parts compare as
-// written text, so `0` and `0px` stay apart; that only ever keeps a longer
-// form, never changes the value.
 export function shortestBoxForm(parts: readonly string[]): string {
   const [top, right, bottom, left] = expandBoxParts(parts);
   const shortest = shortestBoxParts(top, right, bottom, left);
@@ -77,7 +62,6 @@ export function shortestBoxForm(parts: readonly string[]): string {
   return shortest.join(' ');
 }
 
-// The fewest parts that expand back to these four.
 function shortestBoxParts(top: string, right: string, bottom: string, left: string): readonly string[] {
   if (right === left) {
     if (top === bottom) {
@@ -121,9 +105,6 @@ export function formatRawEditableClipPath(editable: RawEditableClipPath) {
     return `ellipse(${radii} at ${center})`;
   }
 
-  // Shortest forms, as the sides and radii are written by hand: a drag of one
-  // handle must not spell `inset(0.5rem round 2rem)` out to four sides, four
-  // radii and a `/` of the same four again.
   const sides = shortestBoxForm([editable.top, editable.right, editable.bottom, editable.left].map(formatCssUnitValue));
   if (!editable.radii) {
     return `inset(${sides})`;
@@ -131,8 +112,6 @@ export function formatRawEditableClipPath(editable: RawEditableClipPath) {
   return `inset(${sides} round ${formatRawInsetRadii(editable.radii)})`;
 }
 
-// An inset's `round` radii, shortest first; the `/ vertical` half only when it
-// differs from the horizontal one, since CSS reads a missing half as equal.
 export function formatRawInsetRadii(radii: { horizontal: CssUnitValue[]; vertical?: CssUnitValue[] }): string {
   const horizontalParts = radii.horizontal.map(formatCssUnitValue);
   const horizontal = shortestBoxForm(horizontalParts);
@@ -212,17 +191,17 @@ export function isInsetHandleAffected(activeHandle: HandleTarget | undefined, ca
   return mode === 'all' || candidateSide === oppositeInsetSide(activeSide);
 }
 
-export function cornerLabel(corner: CornerName) {
+export function cornerLabel(corner: CornerName, translate: Translator) {
   if (corner === 'topLeft') {
-    return 'top left';
+    return translate('styleModel.clipPath.corner.topLeft');
   }
   if (corner === 'topRight') {
-    return 'top right';
+    return translate('styleModel.clipPath.corner.topRight');
   }
   if (corner === 'bottomRight') {
-    return 'bottom right';
+    return translate('styleModel.clipPath.corner.bottomRight');
   }
-  return 'bottom left';
+  return translate('styleModel.clipPath.corner.bottomLeft');
 }
 
 export function pointsClose(left: Point[], right: Point[]) {

@@ -24,8 +24,6 @@ export function historyFileCategory(file: HistoryCommitFile): HistoryFileCategor
 
 export function summarizeHistoryFiles(files: readonly HistoryCommitFile[]): HistoryFileSummary {
   assert(files.length <= BOUNDARY_LIMITS.itemsMax, 'History files: file limit exceeded');
-  // Copies create a new path; renames and type changes update an existing file.
-  // Local counters keep the three categories disjoint without allocating lists.
   const counts = { added: 0, deleted: 0, updated: 0 };
   for (const file of files) {
     counts[historyFileCategory(file)] += 1;

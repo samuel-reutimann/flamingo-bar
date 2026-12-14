@@ -23,9 +23,6 @@ export function renderedPageImage(document: Document): string | undefined {
   if (image.length > BOUNDARY_LIMITS.pathLengthMax) {
     return undefined;
   }
-  // Social metadata uses the production origin even during local preview.
-  // Match it to the canonical page before treating it as a project asset;
-  // a CMS/CDN URL on another origin must keep pointing to that remote image.
   try {
     const url = new URL(parsePageImage(new URL(image, document.baseURI).href));
     const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href');
@@ -38,7 +35,6 @@ export function renderedPageImage(document: Document): string | undefined {
     }
     return parsePageImage(url.href);
   } catch {
-    // Malformed page metadata is unavailable, not an editor failure.
     return undefined;
   }
 }

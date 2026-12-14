@@ -1,21 +1,49 @@
+import { centralIcon } from '../../../ui/central/CentralIcon';
+import { useTranslate } from '../../../lib/i18n/useTranslate';
+import { check as centralCheck, chevronDown as centralChevronDown } from '../../../ui/central/centralGeometry';
+import type { InlineChip, InlineCodeView } from './useInlineTarget';
+import { InlineBranchEditor, InlineBranchPicker } from './InlineBranchEditor';
+import { useDraftOverSource } from './useDraftOverSource';
+import { CodeBlock } from '../../../ui/CodeBlock';
 import Popup from '../../../ui/Popup';
-// Media and container queries — picking one, adding and editing it — and the
-// style card's CSS code view (EmbedEditor.tsx).
+import TipAnchor from '../../../ui/TipAnchor';
+import { reportErrorToast } from '../../../ui/errorNotices';
+
+const ChevronDownGlyph = centralIcon(centralChevronDown, 12);
 
 import type { ClassPlacement } from '../../../editor/classAttr';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { CodeEditor } from '../components/CssCodeEditor';
-import { ruleEditorText } from '../model/cssRuleText';
-import SegmentedControl from '../components/SegmentedControl';
+import { ruleChainText, ruleTextFromChain } from '../model/cssRuleText';
+import SegmentedControl, { type SegmentedOption } from '../../../ui/SegmentedControl';
+import { useProjectBreakpoints } from '../../../ipc/useProjectBreakpoints';
+import { getHost } from '../model/host';
+import { breakpointLabel } from '../../../lib/breakpointLabel';
+import { iconFor } from '../../../../shared/properties/breakpointIcon';
+import { deviceIcon } from './breakpointIcons';
+import { defaultDirection, parseCustom, suggestionMatches, suggestionsFor, type CustomQuery, type QueryDirection } from './addQueryModel';
 import { type MatchedRule, type RuleModel } from '../model/cascade';
 import { cssTokens } from '../model/cssCode';
 import { buildCssRuleView, type CssRuleRange, type CssRuleView } from '../model/cssRuleView';
-import { selectorsMatch, type ContextInfo, type ContextKey, type MatchedSelector, type ResolvedStyle, type StyleContext } from '../model/resolved';
+import {
+  ruleOnLayer,
+  selectorsMatch,
+  type ContextInfo,
+  type ContextKey,
+  type MatchedSelector,
+  type PanelLayer,
+  type ResolvedStyle,
+  type StyleContext,
+} from '../model/resolved';
+import { selectorLayerOf } from '../model/selectors';
 import type { ElementSnapshot, ParsedRule } from '../model/styleTypes';
-import { type LiveSetProp } from './EditorBasics';
+import { type LiveSetProp, type SetProp } from './EditorBasics';
+import type { PreviewProp } from '../connectFieldHelpers';
+import { usePanelLayer } from './editorModel';
 import { type SourceOption, type SelectorSuggestion } from './LayoutRows';
-import { useHighlightInView, QUERY_MODES, type QuerySuggestion, type QueryComboProps } from './SelectorPicker';
+import { useHighlightInView, queryModes, type QuerySuggestion, type QueryComboProps } from './SelectorPicker';
+import type { SourcePinView } from './usePinnedSource';
 
 export function QueryCombo(props: QueryComboProps) {
   const { draft, setDraft, onSubmit, onCancel, suggestions, ariaLabel } = props;
@@ -73,8 +101,6 @@ export function QueryCombo(props: QueryComboProps) {
   );
 }
 
-// Focus the field on mount: select the whole value (editing), or park the caret at
-// its end (adding).
 export function useFocusOnMount({ inputRef, selectOnFocus }: { inputRef: React.RefObject<HTMLInputElement>; selectOnFocus: boolean }) {
   useEffect(() => {
     const input = inputRef.current;
@@ -105,8 +131,17 @@ export function QuerySuggestionList({
   setHighlight: (index: number) => void;
   submit: (text: string) => void;
 }) {
+  const translate = useTranslate();
   return (
-    <Popup mode="popover" portal={false} onClose={onClose} className="embed-editor_selector-suggest" ref={listRef} role="listbox" label="Query suggestions">
+    <Popup
+      mode="popover"
+      portal={false}
+      onClose={onClose}
+      className="embed-editor_selector-suggest"
+      ref={listRef}
+      role="listbox"
+      label={translate('styleModel.embed.query.suggestions')}
+    >
       {filtered.map((suggestion, i) => (
         <button
           key={`${suggestion.kind}:${suggestion.query}`}
@@ -126,10 +161,6 @@ export function QuerySuggestionList({
   );
 }
 
-// Filtering is for narrowing a query being typed. A field holding a WHOLE query — the
-// one being renamed, or a suggestion just picked — has nothing left to narrow:
-// matching it against itself leaves a list of one, hiding the very queries you opened
-// the field to switch to. So a complete query shows them all.
 export function filteredQueries(suggestions: QuerySuggestion[], draft: string, initial: string): QuerySuggestion[] {
   const query = draft.trim().toLowerCase();
   const whole = query === initial.trim().toLowerCase() || suggestions.some((suggestion) => suggestion.query.toLowerCase() === query);
@@ -139,9 +170,6 @@ export function filteredQueries(suggestions: QuerySuggestion[], draft: string, i
   return suggestions.filter((suggestion) => suggestion.query.toLowerCase().includes(query));
 }
 
-// The query field's keys: ↓/↑ move the highlight (opening the list), Enter submits the
-// highlighted suggestion or the typed query, Tab fills the highlighted (or first)
-// suggestion in, Escape closes the list and then cancels the form.
 export function queryKeyDown(
   event: ReactKeyboardEvent<HTMLInputElement>,
   combo: {
@@ -185,57 +213,201 @@ export function queryKeyDown(
   }
 }
 
-// Inline form to add a custom query (@media/@container/@supports) to the current
-// selector, choosing whether it WRAPS the selector (a new at-rule block) or NESTS
-// inside the selector's existing rule (CSS nesting). Nesting needs a picked selector.
-// The controls sit ABOVE the input so the suggestion list (opened below it) can't
-// cover them; the input pre-fills `@` and offers project + common queries.
 export function AddQueryForm({
   canNest,
-  suggestions,
+  contexts,
   onAdd,
+  onExisting,
   onCancel,
 }: {
   canNest: boolean;
-  suggestions: QuerySuggestion[];
+  contexts: readonly StyleContext[];
   onAdd: (query: string, mode: 'wrap' | 'nest') => void;
+  onExisting: (key: ContextKey) => void;
   onCancel: () => void;
 }) {
-  const [draft, setDraft] = useState('@');
+  const translate = useTranslate();
+  const { resolved } = useProjectBreakpoints(getHost().projectPath);
+  const lengthUnit = getHost().lengthUnit;
   const [mode, setMode] = useState<'wrap' | 'nest'>('nest');
-  const submit = (text: string) => onAdd(text, canNest ? mode : 'wrap');
-
+  const [direction, setDirection] = useState<QueryDirection>(() => defaultDirection(contexts.map((context) => context.embedAtContext ?? '')));
+  const [draft, setDraft] = useState('');
+  const [highlight, setHighlight] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => listRef.current?.focus(), []);
+  const suggestions = useMemo(() => suggestionsFor(resolved, direction, contexts), [resolved, direction, contexts]);
+  const shown = suggestions.filter((suggestion) => suggestionMatches(suggestion, draft, breakpointLabel(suggestion.breakpoint, translate)));
+  const custom = parseCustom(draft, { direction, lengthUnit, contexts });
+  const active = shown[Math.min(highlight, shown.length - 1)];
+  const write = (query: string, existingKey: ContextKey | undefined) => {
+    if (existingKey === undefined) {
+      onAdd(query, canNest ? mode : 'wrap');
+    } else {
+      onExisting(existingKey);
+    }
+  };
+  const addCustom = () => {
+    if (custom.kind === 'width') {
+      write(custom.query, custom.existingKey);
+    } else if (custom.kind === 'raw') {
+      onAdd(custom.query, canNest ? mode : 'wrap');
+    } else if (custom.kind === 'invalid') {
+      reportErrorToast(customPreview(custom, translate));
+    }
+  };
+  const onListKey = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setHighlight((previous) => Math.min(previous + 1, shown.length - 1));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setHighlight((previous) => Math.max(previous - 1, 0));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (active !== undefined) {
+        write(active.query, active.existingKey);
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      onCancel();
+    }
+  };
+  const directionOptions: SegmentedOption<QueryDirection>[] = [
+    { value: 'up', label: translate('styleModel.embed.query.mobileFirst') },
+    { value: 'down', label: translate('styleModel.embed.query.desktopFirst') },
+  ];
   return (
-    <div className="embed-editor_add-query">
+    <div className="embed-editor_add-query is-suggested">
       <div className="embed-editor_add-query-controls">
-        <SegmentedControl
-          className="embed-editor_add-query-mode"
-          options={QUERY_MODES}
-          value={canNest ? mode : 'wrap'}
-          onChange={setMode}
-          ariaLabel="How to add the query"
-          disabled={!canNest}
-          widthMode="hug"
-        />
+        {}
+        <TipAnchor text={canNest ? undefined : translate('styleModel.embed.query.pickToNest')}>
+          <SegmentedControl
+            className="embed-editor_add-query-mode"
+            options={queryModes(translate)}
+            value={canNest ? mode : 'wrap'}
+            onChange={setMode}
+            ariaLabel={translate('styleModel.embed.query.howToAdd')}
+            disabled={!canNest}
+            widthMode="hug"
+          />
+        </TipAnchor>
         <div className="embed-editor_add-query-actions">
           <button type="button" className="u-button is-ghost is-small" onClick={onCancel}>
-            Cancel
-          </button>
-          <button type="button" className="u-button is-primary is-small" onClick={() => submit(draft)} disabled={draft.trim() === '' || draft.trim() === '@'}>
-            Add
+            {translate('ui.cancel')}
           </button>
         </div>
       </div>
-      {!canNest ? <p className="embed-editor_add-query-note">Pick a selector to nest inside it.</p> : undefined}
-      <QueryCombo draft={draft} setDraft={setDraft} onSubmit={submit} onCancel={onCancel} suggestions={suggestions} ariaLabel="Query to add" />
+      <SegmentedControl
+        className="embed-editor_add-query-direction"
+        options={directionOptions}
+        value={direction}
+        onChange={(next) => {
+          setDirection(next);
+          setHighlight(0);
+        }}
+        ariaLabel={translate('styleModel.embed.query.direction')}
+        widthMode="hug"
+      />
+      <div
+        ref={listRef}
+        className="embed-editor_aq-list"
+        role="listbox"
+        tabIndex={0}
+        aria-label={translate('styleModel.embed.query.breakpoints')}
+        aria-activedescendant={active === undefined ? undefined : `aq-${active.breakpoint.id}`}
+        onKeyDown={onListKey}
+      >
+        {shown.map((suggestion, index) => {
+          const name = breakpointLabel(suggestion.breakpoint, translate);
+          const added = suggestion.existingKey !== undefined;
+          return (
+            <div
+              key={suggestion.breakpoint.id}
+              id={`aq-${suggestion.breakpoint.id}`}
+              role="option"
+              aria-selected={added}
+              aria-label={added ? `${name}, ${suggestion.condition}, ${translate('styleModel.embed.query.alreadyAdded')}` : `${name}, ${suggestion.condition}`}
+              className={['embed-editor_aq-row', index === Math.min(highlight, shown.length - 1) ? 'is-active' : '', added ? 'is-added' : '']
+                .filter(Boolean)
+                .join(' ')}
+              onMouseEnter={() => setHighlight(index)}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => write(suggestion.query, suggestion.existingKey)}
+            >
+              <span className="embed-editor_aq-icon">{deviceIcon(iconFor(suggestion.breakpoint, resolved))}</span>
+              <span className="embed-editor_aq-name">{name}</span>
+              <span className="embed-editor_aq-detail">{added ? translate('styleModel.embed.query.alreadyAdded') : suggestion.condition}</span>
+              <span className="embed-editor_aq-check">{added ? <CheckGlyph /> : undefined}</span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="embed-editor_aq-custom">
+        <input
+          className="u-input embed-editor_aq-input"
+          value={draft}
+          placeholder={translate('styleModel.embed.query.customPlaceholder')}
+          spellCheck={false}
+          aria-label={translate('styleModel.embed.query.custom')}
+          aria-invalid={custom.kind === 'invalid'}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setHighlight(0);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              addCustom();
+            } else if (event.key === 'Escape') {
+              event.preventDefault();
+              onCancel();
+            }
+          }}
+        />
+        {}
+        <TipAnchor text={custom.kind === 'width' || custom.kind === 'raw' ? customPreview(custom, translate) : undefined}>
+          <button type="button" className="u-button is-primary is-small" onClick={addCustom} disabled={custom.kind !== 'width' && custom.kind !== 'raw'}>
+            {translate('styleModel.embed.query.add')}
+          </button>
+        </TipAnchor>
+      </div>
     </div>
   );
 }
 
-// Rename a query wherever this stylesheet spells it. A breakpoint is one idea
-// written in several places — this component's four `@media (width >= 64rem)`
-// blocks are one breakpoint — so editing it here rewrites every one of them, and
-// the count says how many before you commit to it.
+function customPreview(custom: CustomQuery, translate: ReturnType<typeof useTranslate>): string {
+  switch (custom.kind) {
+    case 'empty':
+      return '';
+    case 'raw':
+      return translate('styleModel.embed.query.willAdd', { query: custom.query });
+    case 'width':
+      if (custom.existingKey !== undefined) {
+        return translate('styleModel.embed.query.alreadyAdded');
+      }
+      return translate(custom.converted ? 'styleModel.embed.query.willAddRem' : 'styleModel.embed.query.willAdd', { query: custom.query });
+    case 'invalid':
+      switch (custom.code) {
+        case 'pxWhole':
+          return translate('styleModel.embed.query.invalidPxWhole');
+        case 'range':
+          return translate('styleModel.embed.query.invalidRange');
+        case 'syntax':
+          return translate('styleModel.embed.query.invalidSyntax');
+        default: {
+          const exhaustive: never = custom.code;
+          return exhaustive;
+        }
+      }
+    default: {
+      const exhaustive: never = custom;
+      return exhaustive;
+    }
+  }
+}
+
+const CheckGlyph = centralIcon(centralCheck, 12);
+
 export function EditQueryForm({
   query,
   uses,
@@ -251,6 +423,7 @@ export function EditQueryForm({
   onRename: (from: string, to: string) => void;
   onCancel: () => void;
 }) {
+  const translate = useTranslate();
   const [draft, setDraft] = useState(query);
   const changed = draft.trim() !== '' && draft.trim() !== '@' && draft.trim() !== query;
   const submit = (text: string) => {
@@ -263,15 +436,15 @@ export function EditQueryForm({
   return (
     <div className="embed-editor_add-query is-rename">
       <div className="embed-editor_add-query-controls">
-        <span className="embed-editor_add-query-count" title={`${uses === 1 ? '1 block' : `${uses} blocks`} in ${sourceLabel}`}>
-          {uses === 1 ? '1 block' : `${uses} blocks`} in {sourceLabel}
+        <span className="embed-editor_add-query-count" data-tooltip={translate('styleModel.embed.query.blocksIn', { count: uses, source: sourceLabel })}>
+          {translate('styleModel.embed.query.blocksIn', { count: uses, source: sourceLabel })}
         </span>
         <div className="embed-editor_add-query-actions">
           <button type="button" className="u-button is-ghost is-small" onClick={onCancel}>
-            Cancel
+            {translate('ui.cancel')}
           </button>
           <button type="button" className="u-button is-primary is-small" onClick={() => submit(draft)} disabled={!changed}>
-            Rename
+            {translate('styleModel.embed.query.rename')}
           </button>
         </div>
       </div>
@@ -281,7 +454,7 @@ export function EditQueryForm({
         onSubmit={submit}
         onCancel={onCancel}
         suggestions={suggestions}
-        ariaLabel="Query"
+        ariaLabel={translate('styleModel.embed.query.query')}
         initial={query}
         selectOnFocus
       />
@@ -298,6 +471,13 @@ export function cssRuleMatchesSelector(matched: MatchedRule, selector: string): 
 
 export function cssRuleMatchesVisibleSelector(matched: MatchedRule, visibleSelectors: readonly string[]): boolean {
   return visibleSelectors.some((selector) => cssRuleMatchesSelector(matched, selector));
+}
+
+export function cssRuleForLayer(matched: MatchedRule, layer: PanelLayer): MatchedRule {
+  if (layer === 'every' || !ruleOnLayer(matched, layer)) {
+    return matched;
+  }
+  return { ...matched, matchedSelectors: matched.matchedSelectors.filter((selector) => selectorLayerOf(selector.pseudoElement) === layer) };
 }
 
 export function cssSelectorLine(line: string, lineFrom: number, matchedRanges: readonly CssRuleRange[]): ReactNode {
@@ -333,8 +513,6 @@ export function cssSelectorLine(line: string, lineFrom: number, matchedRanges: r
   return segments;
 }
 
-// A code line that is not part of a selector list: a declaration, a rule's opening
-// line, or punctuation.
 export function cssCodeLine(line: string): ReactNode {
   const declaration = line.match(/^(\s*)([-\w]+)(:\s*)(.*?)(;?)$/);
   if (declaration) {
@@ -396,22 +574,12 @@ export function EditableCssRule({
   readonly busy: boolean;
   readonly onSave: (rule: ParsedRule, css: string) => void;
 }) {
-  // Flush left with two-space levels, whatever the <style> block's own indentation
-  // (replaceRuleCss puts the block's indentation back on save).
-  const sourceCss = ruleEditorText(rule.node);
-  const [draft, setDraft] = useState(sourceCss);
+  const translate = useTranslate();
+  const chain = ruleChainText(rule.node);
+  const sourceCss = chain.text;
+  const [draft, setDraft] = useDraftOverSource(sourceCss);
   const attemptedDraftRef = useRef<string | undefined>(undefined);
-  const previousSourceRef = useRef(sourceCss);
 
-  // External style-panel edits replace a clean draft, while text currently being
-  // authored stays untouched. After our own autosave, draft already equals sourceCss.
-  useEffect(() => {
-    setDraft((current) => (current === previousSourceRef.current ? sourceCss : current));
-    previousSourceRef.current = sourceCss;
-  }, [sourceCss]);
-
-  // A short pause is the commit boundary. Busy saves serialize naturally: if a
-  // newer draft arrives during one write, busy clearing schedules that latest text.
   useEffect(() => {
     if (draft === sourceCss) {
       attemptedDraftRef.current = undefined;
@@ -425,7 +593,10 @@ export function EditableCssRule({
     }
     const timer = window.setTimeout(() => {
       attemptedDraftRef.current = draft;
-      onSave(rule, draft);
+      const ruleCss = ruleTextFromChain(draft, ruleChainText(rule.node));
+      if (ruleCss !== undefined) {
+        onSave(rule, ruleCss);
+      }
     }, 300);
     return () => window.clearTimeout(timer);
   }, [busy, draft, onSave, rule, sourceCss]);
@@ -434,11 +605,11 @@ export function EditableCssRule({
     <CodeEditor
       value={draft}
       language="css"
-      ariaLabel={`Editable CSS for ${rule.selectorText}; changes save automatically`}
-      // A whole rule: `--` offers variables in each declaration's value. There is
-      // no one property to bind the whole text to, so it has no bind dot.
+      ariaLabel={translate('styleModel.embed.query.editableCss', { rule: rule.nestedDisplay ?? rule.selectorText })}
       variables={{ kind: 'declarations' }}
       minHeight="100px"
+      lineOverflow="scroll"
+      lockedEdges={{ prefixLength: chain.prefix.length, suffixLength: chain.suffix.length }}
       onChange={setDraft}
       className="embed-editor_css-code-editor"
     />
@@ -454,55 +625,69 @@ export type CssCodeSectionProps = {
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly onSave: (rule: ParsedRule, css: string) => void;
+  readonly inlineCode?: InlineCodeView | undefined;
 };
 
 export function CssCodeHeader({ open, sourceLabel, onToggle }: { readonly open: boolean; readonly sourceLabel: string; readonly onToggle: () => void }) {
+  const translate = useTranslate();
   return (
     <button
       type="button"
       className="embed-editor_css-code-header embed-editor_css-code-toggle"
       aria-expanded={open}
-      aria-label={`${open ? 'Collapse' : 'Expand'} CSS Code`}
+      aria-label={open ? translate('styleModel.embed.query.codeCollapse') : translate('styleModel.embed.query.codeExpand')}
       onClick={onToggle}
     >
-      <span className="embed-editor_css-code-title">CSS Code</span>
+      <span className="embed-editor_css-code-title">{translate('styleModel.embed.query.codeTitle')}</span>
       {sourceLabel ? (
-        <span className="embed-editor_css-code-source" title={sourceLabel}>
+        <span className="embed-editor_css-code-source" data-tooltip={sourceLabel}>
           {sourceLabel}
         </span>
       ) : undefined}
       <span className="embed-editor_css-code-chevron" aria-hidden="true">
-        <svg className="embed-editor_section-chevron" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4.2 6.2 8 10l3.8-3.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <ChevronDownGlyph className="embed-editor_section-chevron" />
       </span>
     </button>
   );
 }
 
-export function CssCodeSection({ model, activeSelector, visibleSelectors, editableRule, busy, open, onToggle, onSave }: CssCodeSectionProps) {
+export function CssCodeSection({ model, activeSelector, visibleSelectors, editableRule, busy, open, onToggle, onSave, inlineCode }: CssCodeSectionProps) {
+  const translate = useTranslate();
+  const layer = usePanelLayer();
   const rules = useMemo(() => {
     const visible = [...model.base, ...model.conditional].filter((rule) => cssRuleMatchesVisibleSelector(rule, visibleSelectors));
-    if (!activeSelector) {
-      return visible;
-    }
-    return visible.filter((rule) => cssRuleMatchesSelector(rule, activeSelector));
-  }, [model, activeSelector, visibleSelectors]);
+    const picked = activeSelector ? visible.filter((rule) => cssRuleMatchesSelector(rule, activeSelector)) : visible;
+    return picked.map((rule) => cssRuleForLayer(rule, layer));
+  }, [model, activeSelector, visibleSelectors, layer]);
   const view = useMemo(() => buildCssRuleView(rules), [rules]);
   const sources = useMemo(() => [...new Set(rules.map((entry) => entry.rule.embedLabel))], [rules]);
-  const sourceLabel = activeSelector ? (editableRule?.embedLabel ?? sources.join(', ')) : '';
+  const sourceLabel =
+    inlineCode !== undefined ? translate('styleModel.embed.query.attributeSource') : activeSelector ? (editableRule?.embedLabel ?? sources.join(', ')) : '';
 
   return (
     <section className={`embed-editor_css-code ${open ? 'is-open' : 'is-collapsed'}`}>
       <CssCodeHeader open={open} sourceLabel={sourceLabel} onToggle={onToggle} />
+      {open && inlineCode?.kind === 'branches' ? <InlineBranchPicker view={inlineCode.view} busy={busy} /> : undefined}
       {open ? (
         <div className="embed-editor_css-code-body">
-          {activeSelector && editableRule ? (
+          {inlineCode?.kind === 'branches' ? (
+            <InlineBranchEditor view={inlineCode.view} busy={busy} />
+          ) : inlineCode?.kind === 'readonly' ? (
+            <>
+              <p className="embed-editor_inline-writes-to">{inlineCode.reason}</p>
+              <CodeBlock
+                text={inlineCode.code}
+                language="css"
+                className="embed-editor_css-code-preview"
+                label={translate('styleModel.embed.query.attributeReadOnly')}
+              />
+            </>
+          ) : activeSelector && editableRule ? (
             <EditableCssRule key={editableRule.ruleId} rule={editableRule} busy={busy} onSave={onSave} />
           ) : view.code ? (
-            <CssCodePreview view={view} ariaLabel="CSS matching this element" />
+            <CssCodePreview view={view} ariaLabel={translate('styleModel.embed.query.matching')} />
           ) : (
-            <p className="embed-editor_css-code-empty">No matching CSS rules.</p>
+            <p className="embed-editor_css-code-empty">{translate('styleModel.embed.query.noRules')}</p>
           )}
         </div>
       ) : undefined}
@@ -514,6 +699,8 @@ export type StyleCardProps = {
   snapshot: ElementSnapshot | undefined;
   selectedSelector: string;
   activePicked: boolean;
+  selectionSettled: boolean;
+  selectionAwaiting: boolean;
   cssCodeOpen: boolean;
   onToggleCssCode: () => void;
   model: RuleModel;
@@ -522,34 +709,34 @@ export type StyleCardProps = {
   contextInfos: ContextInfo[];
   context: ContextKey;
   onContext: (context: ContextKey) => void;
+  contextFollow: { readonly following: boolean; readonly onFollow: () => void; readonly onHold: () => void } | undefined;
   onAddQuery: (query: string, mode: 'wrap' | 'nest') => void;
   onRenameQuery: (from: string, to: string) => void;
-  /** How many blocks in the source stylesheet each query is written in — the
-   *  queries it's possible to rename from here, and how much a rename touches. */
   queryUses: Map<string, number>;
   sourceLabel: string;
   querySuggestions: QuerySuggestion[];
   selectors: MatchedSelector[];
   suggestions: SelectorSuggestion[];
   activeSelector: string;
+  inline?: InlineChip | undefined;
+  inlineCode?: InlineCodeView | undefined;
   onSelectActive: (selector: string) => void;
   onDeselect: () => void;
   onAddSelector: (selector: string, placement: ClassPlacement) => void;
   sourceValue: string;
   sourceOptions: SourceOption[];
   onSourceChange: (value: string) => void;
+  sourcePin?: SourcePinView | undefined;
   sourceNote: string | undefined;
   nativeStyleName: string | undefined;
-  /** Still fetching embeds — show a spinner in place of the source picker. */
   loading: boolean;
-  /** Still working out which selectors style this element — the well says so
-   *  rather than reading as "none". */
   resolving: boolean;
   busy: boolean;
   pending: boolean;
-  setProp: (prop: string, value: string, important: boolean) => void;
-  clearProp: (prop: string | string[]) => void;
+  setProp: SetProp;
+  clearProp: (prop: string | string[]) => Promise<void>;
   liveSetProp: LiveSetProp;
+  previewProp: PreviewProp;
   onSelectSelector: (selector: string, prop?: string) => void;
   onAdd: (prop: string, value: string, important: boolean) => void;
   onSaveCssRule: (rule: ParsedRule, css: string) => void;

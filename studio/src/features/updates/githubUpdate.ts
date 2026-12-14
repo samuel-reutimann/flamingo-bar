@@ -11,8 +11,8 @@ interface TreeEntry {
 function parseTree(input: unknown): readonly TreeEntry[] {
   const value = record(input);
   const entries = value['tree'];
-  if (value['truncated'] || !Array.isArray(entries) || entries.length > 10_000) {
-    throw new Error('Studio repository tree is incomplete or too large');
+  if (value['truncated'] || !Array.isArray(entries)) {
+    throw new Error('Studio repository tree is incomplete');
   }
   return entries.map((input: unknown) => {
     const entry = record(input);
@@ -54,6 +54,7 @@ export async function prepareStudioBranch(repository: string, head: string, rele
   );
   const commit = record(
     await request(`${prefix}/commits`, 'POST', {
+      // i18n-ignore: a git commit message written to the person's repository (developer-facing history), not interface text.
       message: `Update Stacki Studio to ${release.version}\n\nReplaces Studio customizations; retains project configuration and drafts.`,
       tree: string(combined['sha'], 64),
       parents: [head],

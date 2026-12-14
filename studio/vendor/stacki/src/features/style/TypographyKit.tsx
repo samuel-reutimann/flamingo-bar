@@ -1,8 +1,6 @@
+import { centralIcon } from '../../ui/central/CentralIcon';
+import { more as centralMore } from '../../ui/central/centralGeometry';
 import Popup from '../../ui/Popup';
-// The field kit the style panel's sections are drawn with — first written for
-// typography, now shared: the property and group labels, the live text input
-// and its stacked field, and the segmented bar with its custom value and
-// overflow menu (TypographySection.tsx).
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -16,8 +14,11 @@ import ProvenanceList from './ProvenanceList';
 import type { Contributor, ResolvedProp } from './model/resolved';
 import SegmentPill from './components/SegmentPill';
 import { ChevronIcon, MenuItem } from './components/MenuParts';
+import KeywordConnect, { VariableMenuItem } from './KeywordConnect';
 import { displayOf, type Display, withImportant } from './model/styleDisplay';
 import { LiveInput } from './LiveTextInput';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import { useSelectorState } from './model/selectorScope';
 export { LiveInput, type LiveInputProps, useLiveInputEditing, useDebouncedLive, stepLiveKey } from './LiveTextInput';
 
 export type SetProp = (prop: string, value: string, important: boolean) => void;
@@ -37,11 +38,7 @@ export type Props = {
 
 export const CUSTOM = '__custom__';
 
-// ─────────────────────────── Label ───────────────────────────
 
-// A typography control's label: blue (picked selector sets it) → FieldLabel with a
-// clear menu; orange (another selector) → a button opening provenance; unset → a
-// dim caption. Mirrors the Size section's SizeLabel.
 export function PropLabel({
   label,
   prop,
@@ -55,7 +52,6 @@ export function PropLabel({
 }: {
   label: string;
   prop: string;
-  /** Properties named in the hover tooltip — defaults to the one `prop` shown. */
   tipProps?: readonly string[];
   display: Display;
   contributors: Contributor[];
@@ -64,6 +60,7 @@ export function PropLabel({
   onProvenance: (prop: string, anchor: DOMRect) => void;
   onSelectSelector: (selector: string, prop?: string) => void;
 }) {
+  const translate = useTranslate();
   const tip = tipProps ?? [prop];
   if (display.present && !display.isSelected) {
     return <ProvenanceLabel label={label} props={tip} anchorProp={prop} busy={busy} onProvenance={onProvenance} />;
@@ -75,9 +72,9 @@ export function PropLabel({
       {...(display.present ? {} : { inheritedProp: prop })}
       disabled={busy}
       onReset={onClear}
-      resetLabel="Clear"
+      resetLabel={translate('style.typographyKit.clear')}
       tooltip={<PropTip props={tip} />}
-      {...(display.overridden ? { title: `Overridden by ${display.winnerSelector}` } : {})}
+      {...(display.overridden ? { title: translate('style.typographyKit.overriddenBy', { selector: display.winnerSelector }) } : {})}
       menuNote={(close) => (
         <ProvenanceList
           contributors={contributors}
@@ -94,11 +91,6 @@ export function PropLabel({
   );
 }
 
-// A PropLabel for a control backed by SEVERAL properties (Gap = row/column gaps,
-// Direction = flex-direction/-wrap, …). Picks the representative property — one the
-// picked selector sets first (blue), else any that's set at all (orange + provenance),
-// else the first (grey/unset) — so these grouped labels get the same blue/orange/clear
-// states as single-property ones. `onClear` clears the whole group.
 export function GroupLabel({
   label,
   props,
@@ -135,16 +127,11 @@ export function GroupLabel({
   );
 }
 
-// A label + text field bound to one property. An optional swatch (color field)
-// renders inside the field to the left of the input.
 export type TextFieldProps = {
   prop: string;
   label: string;
   placeholder?: string;
   swatch?: ReactNode;
-  /** Render a colour swatch for this same property before the field. Owned here
-   *  rather than passed in as `swatch` so a drag on it shows in the field: the
-   *  drag writes to the canvas, not to the model this field reads. */
   swatchLabel?: string;
 } & Props;
 
@@ -161,7 +148,6 @@ export function TextField(props: TextFieldProps) {
       busy={busy}
       ariaLabel={swatchLabel}
       onChange={(color, live) => {
-        // The swatch picks a colour, not the flag: a flagged colour stays so.
         noteLive(live ? withImportant({ value: color, important: display.important }) : undefined);
         if (live) {
           liveSetProp(prop, color, display.important);
@@ -210,10 +196,6 @@ export function TextField(props: TextFieldProps) {
   );
 }
 
-// A stacked cell for the three-up bottom row: the input on top with its clickable
-// label centered underneath (Webflow's Letter spacing / Text indent / Columns
-// layout). DOM order (input, then label) doesn't affect the label's popup, which
-// positions relative to its own wrap and clamps into the panel.
 export function StackedField({
   prop,
   label,
@@ -260,34 +242,21 @@ export function StackedField({
   );
 }
 
-// ─────────────────────────── Segmented bar (align / decor) ───────────────────────────
 
 export type Seg = { value: string; icon: ReactNode; label: string };
 
-// A segmented icon bar + a dropdown arrow whose menu offers Custom; a free value
-// (anything outside the segments) shows an editable field. Mirrors the Size
-// section's overflow bar, reusing the Display control's segmented-bar CSS.
 export function SegBar(props: SegBarProps) {
   const { segs, current, ariaLabel, busy, onCommit, moreSegment, moreValue = 'unset' } = props;
   const supported = new Set(segs.map((segment) => segment.value));
-  // `forceCustom` keeps the input open even when the seeded value happens to match a
-  // segment (e.g. Order seeds `1`, which is also the "Last" preset) — the user
-  // explicitly asked for a custom value, so don't collapse back to that segment.
-  const [forceCustom, setForceCustom] = useState(false);
-  // The just-seeded custom value. `current` derives from the committed style, which
-  // lags a beat behind the write (and won't sync into the focused input), so the seed
-  // drives the field until the user edits it or picks a segment.
-  const [seed, setSeed] = useState<string | undefined>(undefined);
-  const customMode = forceCustom || !supported.has(current);
+  const [forceCustom, setForceCustom] = useSelectorState(false);
+  const [seed, setSeed] = useSelectorState<string | undefined>(undefined);
+  const customMode = forceCustom || (current !== '' && !supported.has(current));
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dropUp = useSegMenuClamp({ open, customMode, rootRef, menuRef });
   const { inputRef, requestFocus } = useSegCustomFocus({ customMode, busy });
 
-  // Always commit — `current` may be a CSS default (unset) or an inherited value
-  // from another selector, so clicking the shown segment must still apply it to the
-  // picked selector (turning it blue), not be treated as a no-op.
   const pick = (next: string) => {
     setForceCustom(false);
     setSeed(undefined);
@@ -303,60 +272,52 @@ export function SegBar(props: SegBarProps) {
   };
 
   return (
-    <div ref={rootRef} className={`embed-editor_display ${customMode ? 'is-custom' : ''}`} role="group" aria-label={ariaLabel}>
-      <SegmentPill />
-      {customMode ? (
-        <SegBarCustomInput bar={props} seed={seed} inputRef={inputRef} onSeedDone={() => setSeed(undefined)} onBackToBar={() => setForceCustom(false)} />
-      ) : (
-        <SegBarSegments
-          segs={segs}
-          current={current}
+    <KeywordConnect prop={props.prop} value={current} ariaLabel={ariaLabel} disabled={busy} dot={customMode ? 'field' : 'wrapper'} onPick={pick}>
+      <div ref={rootRef} className={`embed-editor_display ${customMode ? 'is-custom' : ''}`} role="group" aria-label={ariaLabel}>
+        <SegmentPill />
+        {customMode ? (
+          <SegBarCustomInput bar={props} seed={seed} inputRef={inputRef} onSeedDone={() => setSeed(undefined)} onBackToBar={() => setForceCustom(false)} />
+        ) : (
+          <SegBarSegments
+            segs={segs}
+            current={current}
+            ariaLabel={ariaLabel}
+            busy={busy}
+            onPick={pick}
+            onMore={moreSegment ? () => enterCustom(moreValue) : undefined}
+          />
+        )}
+        <SegBarMenu
+          open={open}
+          dropUp={dropUp}
+          menuRef={menuRef}
           ariaLabel={ariaLabel}
           busy={busy}
+          customMode={customMode}
+          segs={segs}
+          current={current}
+          onToggle={() => setOpen((value) => !value)}
           onPick={pick}
-          onMore={moreSegment ? () => enterCustom(moreValue) : undefined}
+          onEnterCustom={() => enterCustom(moreValue)}
         />
-      )}
-      <SegBarMenu
-        open={open}
-        dropUp={dropUp}
-        menuRef={menuRef}
-        ariaLabel={ariaLabel}
-        busy={busy}
-        customMode={customMode}
-        segs={segs}
-        current={current}
-        onToggle={() => setOpen((value) => !value)}
-        onPick={pick}
-        onEnterCustom={() => enterCustom(moreValue)}
-      />
-    </div>
+      </div>
+    </KeywordConnect>
   );
 }
 
 export type SegBarProps = {
   segs: readonly Seg[];
-  /** The resolved value, already defaulted to a concrete segment when unset. */
   current: string;
   ariaLabel: string;
-  /** The CSS property being edited — filters the custom-value variable picker. */
   prop: string;
   busy: boolean;
   onCommit: (value: string, important: boolean) => void;
   onLiveCommit: (value: string, important: boolean) => void;
   onClear: () => void;
-  /** Append a full-size "…" segment that switches straight to a custom value
-      (in addition to the dropdown arrow). */
   moreSegment?: boolean;
-  /** Value seeded into the custom input when switching to custom — via the "…"
-      segment or the dropdown's "Custom" item. Lets a control preset a sensible
-      starting value (e.g. `2` for Order); defaults to `unset` (e.g. Align). */
   moreValue?: string;
 };
 
-// The free-value field of a bar in custom mode. Typing a value that matches a
-// segment collapses back to the bar; clearing/emptying the field does too. Either
-// way the seed override is done.
 export function SegBarCustomInput({
   bar,
   seed,
@@ -370,12 +331,13 @@ export function SegBarCustomInput({
   onSeedDone: () => void;
   onBackToBar: () => void;
 }) {
+  const translate = useTranslate();
   const supported = new Set(bar.segs.map((segment) => segment.value));
   return (
     <LiveInput
       value={seed ?? bar.current}
       busy={bar.busy}
-      placeholder="custom value"
+      placeholder={translate('style.typographyKit.customValuePlaceholder')}
       ariaLabel={bar.ariaLabel}
       className="embed-editor_value-input embed-editor_display-input"
       prop={bar.prop}
@@ -397,7 +359,6 @@ export function SegBarCustomInput({
   );
 }
 
-// The bar's segments, and the trailing "…" segment when the bar has one.
 export function SegBarSegments({
   segs,
   current,
@@ -413,6 +374,7 @@ export function SegBarSegments({
   onPick: (value: string) => void;
   onMore: (() => void) | undefined;
 }) {
+  const translate = useTranslate();
   return (
     <>
       {segs.map((seg) => (
@@ -424,7 +386,7 @@ export function SegBarSegments({
           className={`embed-editor_display-seg ${current === seg.value ? 'is-selected' : ''}`}
           disabled={busy}
           aria-label={seg.label}
-          title={seg.label}
+          data-tooltip={seg.label}
           onClick={() => onPick(seg.value)}
         >
           {seg.icon}
@@ -435,8 +397,8 @@ export function SegBarSegments({
           type="button"
           className="embed-editor_display-seg"
           disabled={busy}
-          aria-label={`Custom ${ariaLabel}`}
-          title={`Custom ${ariaLabel}`}
+          aria-label={translate('style.typographyKit.customAria', { name: ariaLabel })}
+          data-tooltip={translate('style.typographyKit.customAria', { name: ariaLabel })}
           onClick={onMore}
         >
           <MoreIcon />
@@ -446,8 +408,6 @@ export function SegBarSegments({
   );
 }
 
-// The dropdown arrow and its menu: "Custom" from the bar, or the segments to
-// switch back to from a custom value.
 export function SegBarMenu({
   open,
   dropUp,
@@ -473,6 +433,7 @@ export function SegBarMenu({
   onPick: (value: string) => void;
   onEnterCustom: () => void;
 }) {
+  const translate = useTranslate();
   return (
     <>
       <button
@@ -480,7 +441,7 @@ export function SegBarMenu({
         className="embed-editor_display-arrow"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`More ${ariaLabel} options`}
+        aria-label={translate('style.typographyKit.moreOptions', { name: ariaLabel })}
         disabled={busy}
         onClick={onToggle}
       >
@@ -488,10 +449,11 @@ export function SegBarMenu({
       </button>
       {open ? (
         <Popup mode="popover" portal={false} onClose={onToggle} ref={menuRef} className={`embed-editor_display-menu ${dropUp ? 'is-up' : ''}`} role="menu">
+          <VariableMenuItem onClose={onToggle} />
           {customMode ? (
             segs.map((seg) => <MenuItem key={seg.value} label={seg.label} selected={current === seg.value} onClick={() => onPick(seg.value)} />)
           ) : (
-            <MenuItem label="Custom" selected={false} onClick={onEnterCustom} />
+            <MenuItem label={translate('style.typographyKit.custom')} selected={false} onClick={onEnterCustom} />
           )}
         </Popup>
       ) : undefined}
@@ -499,7 +461,6 @@ export function SegBarMenu({
   );
 }
 
-// While the menu is open, a press outside the bar or Escape closes it.
 export function useSegMenuClamp({
   open,
   customMode,
@@ -532,8 +493,6 @@ export function useSegMenuClamp({
   return dropUp;
 }
 
-// Focus the custom field after switching to Custom, once its seeded write
-// settles: the request is remembered until the field exists and is enabled.
 export function useSegCustomFocus({ customMode, busy }: { customMode: boolean; busy: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const wantFocus = useRef(false);
@@ -552,12 +511,4 @@ export function useSegCustomFocus({ customMode, busy }: { customMode: boolean; b
   };
 }
 
-export function MoreIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="3" cy="8" r="1.35" fill="currentColor" />
-      <circle cx="8" cy="8" r="1.35" fill="currentColor" />
-      <circle cx="13" cy="8" r="1.35" fill="currentColor" />
-    </svg>
-  );
-}
+export const MoreIcon = centralIcon(centralMore);

@@ -1,25 +1,31 @@
-// Heuristic static analysis powering the loop "Data" suggestions: top-level
-// frontmatter declarations and imports, ancestor loop variables, and — by
-// reading object literals — the keys nested inside them, so `service`
-// suggests `service.tags` without executing any code.
 
 import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
 import { toRecord, toArray } from '../../shared/core/record';
 import {
-  DATA_SUGGEST_LIMITS,
   parseDeclarations,
+  parseDeclarationTypes,
   type ImportLike,
   mayHoldData,
+  NON_DATA_EXT,
+  TOOL_MODULE,
   type Destructure,
   parseDestructures,
   looksCallable,
   collectionCallIn,
   referenceCallIn,
 } from './dataSource';
-import { entrySampleKey, sampleAt, sampleKey, type TreeNode, sampleNode, literalNode } from './dataSample';
-import { queriesInScope, namesInScope, type CollectionReader, type DataContext, type SchemaField, autoQueryName } from './dataScope';
+import { CODE_MARKER, codeMarker, entrySampleKey, marker, sampleAt, sampleKey, type TreeNode, sampleNode, literalNode, previewFields } from './dataSample';
+import { englishText, messageRef, type TypedMessageRef } from '../../shared/properties/i18n/messageRef';
+import { queriesInScope, namesInScope, type CollectionReader, type DataContext, type SchemaField, type ShapeMember, autoQueryName } from './dataScope';
+import { IMPORTED_FILES_PART } from './dataParts';
+import { isImageType } from './imagePropDefault';
+import { derivedProp, imageImports, writtenValue, type WrittenScope } from './writtenValue';
 import { loopSourcePath, parseLoopHead } from './loopSource';
+import { loopIndexesOfCopy } from './loopSelection';
+import type { LoopCopy } from './loopSelection';
+import type { ImportedValue } from './importedValues';
+import type { TemplateCodeName } from '../../shared/page/templateCodeTypes';
 export {
   QUERY_MARK,
   type MarkedQuery,
@@ -55,16 +61,6 @@ export {
   referenceCallIn,
 } from './dataSource';
 
-/**
- * The names an expression field can offer while it is typed, for the scope it
- * sits in: this file's props, its frontmatter values, the item of any loop
- * around it — the same things the data picker lists, flattened into labels and
- * carrying their preview as the note beside each one.
- *
- * Frontmatter names the tree leaves out (functions, imported components) come
- * after them: the picker can't offer those because they aren't data, but a
- * condition or an expression is free to name any of them.
- */
 export function scopeCompletions(context: DataContext = {}): { label: string; detail: string }[] {
   const out: { label: string; detail: string }[] = [];
   const seen = new Set<string>();
@@ -75,18 +71,21 @@ export function scopeCompletions(context: DataContext = {}): { label: string; de
     seen.add(label);
     out.push({ label, detail });
   };
-  const walk = (nodes: readonly TreeNode[] | undefined, depth: number): void => {
-    for (const node of nodes ?? []) {
+  const walk = (roots: readonly TreeNode[]): void => {
+    const pending = [...roots].reverse();
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
       add(node.path, node.preview ? String(node.preview).slice(0, 40) : (node.section ?? ''));
-      if (depth < DATA_SUGGEST_LIMITS.completionDepthMax && Array.isArray(node.children)) {
-        walk(node.children, depth + 1);
+      for (let index = (node.children?.length ?? 0) - 1; index >= 0; index--) {
+        const child = node.children?.[index];
+        if (child !== undefined) {
+          pending.push(child);
+        }
       }
     }
   };
   try {
-    walk(dataTree(context), 0);
+    walk(dataTree(context));
   } catch {
-    /* a half-written frontmatter parses to nothing; the names below still do */
   }
   for (const name of namesInScope(context.frontmatter ?? '', context.imports ?? [])) {
     add(name, 'frontmatter');
@@ -94,10 +93,6 @@ export function scopeCompletions(context: DataContext = {}): { label: string; de
   return out;
 }
 
-// `const { Content, headings } = await render(post)` — made while the page
-// renders, so there is nothing to sample. The shape is Astro's own and fixed,
-// and the field names are the point: a table of contents is built out of
-// heading.depth and heading.slug. Names and types only; no invented values.
 const RENDER_SHAPE: Record<string, readonly { key: string; kind: string }[]> = {
   headings: [
     { key: 'depth', kind: 'number' },
@@ -123,21 +118,11 @@ function shapeNode(name: string, fields: readonly { key: string; kind: string }[
   return { path: name, key: name, kind: 'list', preview: '', children: [item] };
 }
 
-// `const toc = headings.filter(h => h.depth < 4)` — fewer of the same thing.
-// Whatever `headings` turned out to be, `toc` is that too, so the fields under
-// one belong under the other.
-// The pattern is assembled from two literal pieces only to fit the line width; each piece is a
-// complete regular expression on its own, and the joined source is the original pattern.
 const KEEPS_SHAPE = new RegExp(
   /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*/.source + /(filter|slice|sort|reverse|concat|toSorted|toReversed|flat)\s*\(/.source,
   '',
 );
 
-// `const featured = portfolio.find(…) ?? portfolio[0]` — ONE of the same thing.
-// The picker knew `portfolio` was a list of entries and could open it, and knew
-// nothing at all about `featured`: it offered it as a bare value with no fields
-// under it, so the one entry the page is actually built around was the one
-// thing you couldn't pick a title out of.
 const PICKS_ONE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*(?:\.\s*(?:find|at|pop|shift)\s*\(|\[\s*\d+\s*\])/;
 
 function addUnique(list: TreeNode[], node: TreeNode | undefined, seen: Set<string>): void {
@@ -148,26 +133,29 @@ function addUnique(list: TreeNode[], node: TreeNode | undefined, seen: Set<strin
   list.push(node);
 }
 
-// What a prop's declared type says one of these is made of. A component has
-// no entry on the canvas to read real values from, so its own `interface
-// Props` is the only description of its data there is — and a loop over
-// `times?: ServiceTime[]` offered nothing at all without it.
 function shapeChildren(field: SchemaField | undefined, base: string): TreeNode[] | undefined {
   if (!field?.shape?.length) {
     return undefined;
   }
-  const shape = field.shape;
+  return shapeNodes(field, base, 1);
+}
+
+function shapeNodes(owner: Pick<ShapeMember, 'shape' | 'shapeIsList'>, base: string, depth: number): TreeNode[] {
+  const shape = owner.shape ?? [];
+  assert(depth <= LIMITS.treeDepthMax, 'shapeNodes: the shape nests within the tree bound');
   const fields = (at: string): TreeNode[] =>
-    shape.map((field) => ({
-      path: `${at}.${field.name}`,
-      key: field.name,
-      kind: field.type === 'code' ? 'value' : (field.type ?? 'value'),
-      preview: '',
-      children: undefined,
-    }));
-  // A list is written the way a sample of one is, so everything downstream —
-  // the loop item's fields, the picker's own walk — reads it the same way.
-  return field.shapeIsList
+    shape.map((member) => {
+      const path = `${at}.${member.name}`;
+      const nested = member.shape?.length && depth < LIMITS.treeDepthMax ? shapeNodes(member, path, depth + 1) : undefined;
+      return {
+        path,
+        key: member.name,
+        kind: nested ? (member.shapeIsList ? 'list' : 'object') : shapeMemberKind(member),
+        preview: '',
+        children: nested,
+      };
+    });
+  return owner.shapeIsList === true
     ? [
         {
           path: `${base}[0]`,
@@ -180,9 +168,23 @@ function shapeChildren(field: SchemaField | undefined, base: string): TreeNode[]
     : fields(base);
 }
 
-// 1. This file's own props. Real values when the canvas is showing an entry
-//    that carries them; the declared type otherwise.
-function buildPropNodes(destructures: readonly Destructure[], schema: readonly SchemaField[], sample: unknown, seen: Set<string>): TreeNode[] {
+function shapeMemberKind(member: ShapeMember): string {
+  if (member.type === 'code') {
+    return 'value';
+  }
+  if (member.format === 'image' || member.format === 'video' || member.format === 'file') {
+    return 'image url';
+  }
+  return member.format === 'date' ? 'date' : (member.type ?? 'value');
+}
+
+function buildPropNodes(
+  destructures: readonly Destructure[],
+  schema: readonly SchemaField[],
+  values: { readonly sample: unknown; readonly instance: DataContext['propsInstance'] },
+  seen: Set<string>,
+): TreeNode[] {
+  const { sample, instance } = values;
   const props: TreeNode[] = [];
   const sampleRecord = toRecord(sample);
   const known = (name: string): boolean => sampleRecord !== undefined && Object.prototype.hasOwnProperty.call(sample, name);
@@ -191,34 +193,32 @@ function buildPropNodes(destructures: readonly Destructure[], schema: readonly S
     if (!/^Astro\.props\b/.test(destructure.from)) {
       continue;
     }
-    // A renamed prop (`paddingTop: propPaddingTop`) is read by its local name,
-    // the one the code can use, with the value and type of the prop itself.
-    // Its prop name is then taken, so it is not listed again below as if it
-    // were a name in scope.
     const prop = destructure.prop;
     if (prop !== destructure.name) {
       renamed.add(prop);
     }
     if (known(prop) && sampleRecord) {
-      addUnique(props, sampleNode(destructure.name, destructure.name, sampleRecord[prop], 0), seen);
+      addUnique(props, withRenamedFrom(sampleNode(destructure.name, destructure.name, sampleRecord[prop], 0), prop), seen);
       continue;
     }
     const field = schema.find((field) => field.name === prop);
     const shape = shapeChildren(field, destructure.name);
+    const node: TreeNode = {
+      path: destructure.name,
+      key: destructure.name,
+      kind:
+        shape && field?.shapeIsList ? 'list' : destructure.kind === 'rest' ? 'rest props' : propTreeKind(field, destructure.name) || destructure.kind || 'prop',
+      preview: '',
+      children: shape,
+    };
     addUnique(
       props,
-      {
-        path: destructure.name,
-        key: destructure.name,
-        kind: shape && field?.shapeIsList ? 'list' : destructure.kind === 'rest' ? 'rest props' : field?.type || destructure.kind || 'prop',
-        preview: field?.default !== undefined ? String(field.default) : '',
-        children: shape,
-      },
+      destructure.kind === 'rest'
+        ? node
+        : withRenamedFrom(withForwardedOptions(withPropValue(node, prop, { field, defaultText: destructure.defaultText, instance }), field), prop),
       seen,
     );
   }
-  // A prop the file declares but destructures elsewhere (or reads off
-  // Astro.props directly) is still a prop of this file.
   for (const field of schema) {
     if (seen.has(field.name) || renamed.has(field.name)) {
       continue;
@@ -227,22 +227,92 @@ function buildPropNodes(destructures: readonly Destructure[], schema: readonly S
       props,
       known(field.name) && sampleRecord
         ? sampleNode(field.name, field.name, sampleRecord[field.name], 0)
-        : {
-            path: field.name,
-            key: field.name,
-            kind: field.shape && field.shapeIsList ? 'list' : field.type || 'prop',
-            preview: field.default !== undefined ? String(field.default) : '',
-            children: shapeChildren(field, field.name),
-          },
+        : withForwardedOptions(
+            withPropValue(
+              {
+                path: field.name,
+                key: field.name,
+                kind: field.shape && field.shapeIsList ? 'list' : propTreeKind(field, field.name) || 'prop',
+                preview: '',
+                children: shapeChildren(field, field.name),
+              },
+              field.name,
+              { field, defaultText: undefined, instance },
+            ),
+            field,
+          ),
       seen,
     );
   }
   return props;
 }
 
-// A reference followed through the data: `getEntry(post.data.author)` is this
-// post's author, so the fields shown are that author's. Undefined when the
-// declaration follows no reference the samples resolve.
+function withRenamedFrom(node: TreeNode, prop: string): TreeNode {
+  if (prop === node.key) {
+    return node;
+  }
+  return node.detailRef === undefined ? { ...node, detailRef: messageRef('editor.dataTree.fromProp', { name: prop }) } : node;
+}
+
+const IMAGE_PROP_NAME = /(?:^|[a-z0-9_])(?:image|img|photo|picture|poster|thumbnail)$/i;
+
+function propTreeKind(field: SchemaField | undefined, name: string): string | undefined {
+  if (field === undefined) {
+    return undefined;
+  }
+  const typeText = field.typeText ?? '';
+  if (typeText.length <= IMAGE_TYPE_TEXT_CHARS_MAX) {
+    if (isImageType(typeText)) {
+      return 'image';
+    }
+  }
+  if (field.type === 'other') {
+    if (IMAGE_PROP_NAME.test(name)) {
+      return 'image';
+    }
+  }
+  return field.type;
+}
+
+const IMAGE_TYPE_TEXT_CHARS_MAX = 512;
+
+const DETAIL_OPTIONS_MAX = 6;
+
+function withForwardedOptions(node: TreeNode, field: SchemaField | undefined): TreeNode {
+  const component = field?.forwardedFrom;
+  const options = field?.options ?? [];
+  if (component === undefined || options.length === 0) {
+    return node;
+  }
+  const shown = options.slice(0, DETAIL_OPTIONS_MAX).join(', ') + (options.length > DETAIL_OPTIONS_MAX ? ', …' : '');
+  assert(shown.length > 0, 'withForwardedOptions: a choice lists its options');
+  return { ...node, detailRef: messageRef('editor.dataTree.optionsFrom', { component, options: shown }) };
+}
+
+function withPropValue(
+  node: TreeNode,
+  prop: string,
+  from: { readonly field: SchemaField | undefined; readonly defaultText: string | undefined; readonly instance: DataContext['propsInstance'] },
+): TreeNode {
+  assert(node.preview === '', 'withPropValue: the prop has no value of its own yet');
+  const passed = from.instance?.passed.includes(prop) ?? false;
+  if (passed) {
+    return node;
+  }
+  const fieldDefault = from.field?.default;
+  if (fieldDefault !== undefined) {
+    return { ...node, preview: typeof fieldDefault === 'string' ? JSON.stringify(fieldDefault) : String(fieldDefault) };
+  }
+  const literal = from.defaultText === undefined ? '' : literalNode(node.path, node.key, from.defaultText, 0).preview;
+  if (literal !== '') {
+    const words = /^(['`])([\s\S]*)\1$/.exec(literal);
+    return { ...node, preview: words === null ? literal : `"${words[2] ?? ''}"` };
+  }
+  return from.instance === undefined
+    ? node
+    : { ...node, note: englishText(messageRef('editor.dataTree.notSet')), noteRef: messageRef('editor.dataTree.notSet') };
+}
+
 function referenceNode(name: string, value: string, samples: Record<string, unknown>, sample: unknown): TreeNode | undefined {
   const ref = referenceCallIn(value);
   if (ref === undefined) {
@@ -263,11 +333,10 @@ function referenceNode(name: string, value: string, samples: Record<string, unkn
   }
   const many = ref.fn === 'getEntries';
   const node = sampleNode(name, name, many ? [resolved] : resolved, 0);
-  node.preview = `${targetCollection} ${many ? 'entries' : 'entry'}`;
+  Object.assign(node, previewFields(messageRef(many ? 'editor.dataTree.collectionEntries' : 'editor.dataTree.collectionEntry', { name: targetCollection })));
   return node;
 }
 
-// 2. The frontmatter's own values, and one level of any object literal.
 function buildValueNodes(
   decls: ReadonlyMap<string, string>,
   destructures: readonly Destructure[],
@@ -278,34 +347,26 @@ function buildValueNodes(
 ): TreeNode[] {
   const { imports, samples } = page;
   const values: TreeNode[] = [];
+  const scope = writtenScopeOf(destructures, sample, imports);
   for (const [name, value] of decls) {
     if (looksCallable(value)) {
-      continue; // getStaticPaths and friends are code, not data
+      continue;
     }
-    // What a call to an import returned, as the dev server ran it: a CMS
-    // query's real entries, with every field they carry.
     const returned = valueSamples[name];
     if (returned !== undefined && returned !== null) {
       addUnique(values, sampledValueNode(name, value, returned), seen);
       continue;
     }
-    // A collection read by name gets the real thing: one entry, sampled, with
-    // the query's own shape around it — `getCollection` hands back a list.
-    // An object or array written out (`{ campus: await getCollection(…) }`)
-    // holds lists; it is not one itself.
     const written = /^[{[]/.test(value.trim());
     const call = written ? undefined : collectionCallIn(value);
     const entry = call ? samples[call.name] : undefined;
     if (call && entry) {
       const many = call.fn !== 'getEntry';
       const node = sampleNode(name, name, many ? [entry] : entry, 0);
-      // "blog entries", not "1 item" — the sample is one of them, not all.
-      node.preview = `${call.name} ${many ? 'entries' : 'entry'}`;
+      Object.assign(node, previewFields(messageRef(many ? 'editor.dataTree.collectionEntries' : 'editor.dataTree.collectionEntry', { name: call.name })));
       addUnique(values, node, seen);
       continue;
     }
-    // A list the loop reader can follow to a collection, however the page
-    // reshapes it on the way (a builder export's `queryItems(collections[…])`).
     const listed = value.includes('(') ? (written ? listsHolderNode(name, value, page) : collectionListNode(name, page)) : undefined;
     if (listed !== undefined) {
       addUnique(values, listed, seen);
@@ -316,13 +377,12 @@ function buildValueNodes(
       addUnique(values, referenced, seen);
       continue;
     }
-    addUnique(values, literalNode(name, name, value, 0), seen);
+    addUnique(values, writtenNode(name, value, scope), seen);
   }
   for (const destructure of destructures) {
     if (/^Astro\.props\b/.test(destructure.from)) {
       continue;
     }
-    // `const { items } = await response.json()`: the render's own value.
     const destructured = valueSamples[destructure.name];
     if (destructured !== undefined && destructured !== null) {
       addUnique(values, sampleNode(destructure.name, destructure.name, destructured, 0), seen);
@@ -343,61 +403,102 @@ function buildValueNodes(
       seen,
     );
   }
-  addImportNodes(values, decls, imports, seen, valueSamples);
+  addImportNodes(values, decls, { imports, importedValues: page.importedValues, valueSamples }, seen);
   return values;
 }
 
-// A value the render computed, sampled. One read from a collection by name
-// keeps saying which: "stats entries" says where the list comes from, which
-// "8 items" does not.
 function sampledValueNode(name: string, declaration: string, sampled: unknown): TreeNode {
   const node = sampleNode(name, name, sampled, 0);
   const call = /^[{[]/.test(declaration.trim()) ? undefined : collectionCallIn(declaration);
   if (call !== undefined) {
-    node.preview = `${call.name} ${call.fn === 'getEntry' ? 'entry' : 'entries'}`;
+    Object.assign(
+      node,
+      previewFields(messageRef(call.fn === 'getEntry' ? 'editor.dataTree.collectionEntry' : 'editor.dataTree.collectionEntries', { name: call.name })),
+    );
   }
   assert(node.path === name, 'A sampled value is named as the page names it');
   return node;
 }
 
-// The imports that may hold data, for a value read straight from one — with
-// what it held on the last render when the dev server has said
-// (`import team from '../data/team.json'`).
 function addImportNodes(
   values: TreeNode[],
   decls: ReadonlyMap<string, string>,
-  imports: readonly ImportLike[],
+  scope: {
+    readonly imports: readonly ImportLike[];
+    readonly importedValues: Readonly<Record<string, ImportedValue>>;
+    readonly valueSamples: Record<string, unknown>;
+  },
   seen: Set<string>,
-  valueSamples: Record<string, unknown>,
 ): void {
-  for (const imp of imports) {
-    if (imp.name === undefined || decls.has(imp.name)) {
+  const before = values.length;
+  for (const imp of scope.imports) {
+    if (imp.name === undefined || imp.typeOnly === true || decls.has(imp.name)) {
       continue;
     }
-    if (!mayHoldData(imp)) {
-      continue;
+    const node = importNode(imp.name, imp, scope.importedValues[imp.name], scope.valueSamples[imp.name]);
+    if (node !== undefined) {
+      assert(node.path === imp.name, 'An import is named as the file names it');
+      addUnique(values, { ...node, part: IMPORTED_FILES_PART }, seen);
     }
-    const sampled = valueSamples[imp.name];
-    const node =
-      sampled === undefined || sampled === null
-        ? { path: imp.name, key: imp.name, kind: 'import', preview: '', children: undefined }
-        : sampleNode(imp.name, imp.name, sampled, 0);
-    addUnique(values, node, seen);
+  }
+  assert(values.length - before <= scope.imports.length, 'One node per import at most');
+}
+
+const CONSTANT_CASE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
+
+function importNode(name: string, imp: ImportLike, declared: ImportedValue | undefined, sampled: unknown): TreeNode | undefined {
+  const path = imp.path ?? '';
+  if (NON_DATA_EXT.test(path) || TOOL_MODULE.test(path)) {
+    return undefined;
+  }
+  if (declared === undefined && !mayHoldData(imp) && !CONSTANT_CASE.test(name)) {
+    return undefined;
+  }
+  if (sampled !== undefined && sampled !== null) {
+    return sampleNode(name, name, sampled, 0);
+  }
+  const from = `from ${path}`;
+  if (declared === undefined) {
+    return {
+      path: name,
+      key: name,
+      kind: 'imported',
+      preview: path === '' ? '' : from,
+      ...(path === '' ? {} : { previewRef: messageRef('editor.dataTree.from', { path }) }),
+      children: undefined,
+    };
+  }
+  switch (declared.kind) {
+    case 'function':
+      return {
+        path: name,
+        key: name,
+        kind: 'function',
+        preview: englishText(functionPreviewRef(path)),
+        previewRef: functionPreviewRef(path),
+        children: undefined,
+        unbindable: englishText(messageRef('editor.dataTree.unbindable', { name })),
+        unbindableRef: messageRef('editor.dataTree.unbindable', { name }),
+      };
+    case 'data':
+      return sampleNode(name, name, declared.value, 0);
+    case 'literal': {
+      const node = literalNode(name, name, declared.text, 0);
+      return node.kind === 'value' ? { ...node, kind: 'imported', preview: from, previewRef: messageRef('editor.dataTree.from', { path }) } : node;
+    }
+    default: {
+      const exhaustive: never = declared;
+      return exhaustive;
+    }
   }
 }
 
-// A value that is another value narrowed — `headings.filter(…)` — gets that
-// value's fields. Done after everything else is in, so it doesn't matter
-// which was declared first. Returns new lists; a value derived from one
-// derived earlier sees the fields it was given (the lookup is updated as it
-// goes, in declaration order).
 function withDerivedShapes(
   decls: ReadonlyMap<string, string>,
   props: readonly TreeNode[],
   values: readonly TreeNode[],
 ): { readonly props: TreeNode[]; readonly values: TreeNode[] } {
   const byName = new Map<string, TreeNode>();
-  // By identity: a prop and a value may share a path.
   const replaced = new Map<TreeNode, TreeNode>();
   for (const node of [...props, ...values]) {
     byName.set(node.path, node);
@@ -420,8 +521,6 @@ function withDerivedShapes(
   return derived;
 }
 
-// The fields `node` takes from the value its declaration narrows or picks
-// from, or undefined when it reads no known shape.
 function derivedShape(node: TreeNode, declaration: string, byName: ReadonlyMap<string, TreeNode>): TreeNode | undefined {
   const name = node.path;
   const match = declaration.match(KEEPS_SHAPE);
@@ -429,11 +528,8 @@ function derivedShape(node: TreeNode, declaration: string, byName: ReadonlyMap<s
   const base = baseName !== undefined ? byName.get(baseName) : undefined;
   if (base?.children) {
     const children = rebase(base.children, base.path, name);
-    return { ...node, kind: base.kind, preview: base.preview, children };
+    return { ...node, kind: base.kind, preview: base.preview, ...(base.previewRef === undefined ? {} : { previewRef: base.previewRef }), children };
   }
-  // One OF a list is one of whatever the list holds, so the fields to show
-  // are the item's — `featured` opens onto the same fields as `portfolio`'s
-  // first entry, because that is what it is.
   const one = declaration.match(PICKS_ONE);
   const oneName = one?.[1];
   const from = oneName !== undefined ? byName.get(oneName) : undefined;
@@ -441,15 +537,12 @@ function derivedShape(node: TreeNode, declaration: string, byName: ReadonlyMap<s
   if (!item?.children) {
     return undefined;
   }
-  // "portfolio entries" describes the list; this is one of them.
   const preview = /\bentries$/.test(from?.preview ?? '') ? (from?.preview ?? '').replace(/\bentries$/, 'entry') : item.preview || '';
-  return { ...node, kind: item.kind, preview, children: rebase(item.children, item.path, name) };
+  const listRef = from?.previewRef;
+  const previewRef = listRef?.key === 'editor.dataTree.collectionEntries' ? messageRef('editor.dataTree.collectionEntry', listRef.params) : item.previewRef;
+  return { ...node, kind: item.kind, preview, ...(previewRef === undefined ? {} : { previewRef }), children: rebase(item.children, item.path, name) };
 }
 
-// 4. Every other collection in the project, whether or not this page reads
-//    one. Data anywhere in the site is reachable from here: picking from one
-//    of these writes the query that fetches it, and the path is then an
-//    ordinary binding like any other.
 function buildCollectionNodes(
   collections: readonly { readonly name: string; readonly count?: number }[],
   fm: string,
@@ -462,37 +555,31 @@ function buildCollectionNodes(
   const taken = namesInScope(fm, imports);
   for (const collection of collections) {
     if (queried.has(collection.name)) {
-      continue; // already read here, so it is above
+      continue;
     }
     const identifier = autoQueryName(collection.name, taken);
     taken.add(identifier);
     const entry = samples[collection.name];
     const children = collectionEntryNodes(identifier, collection, samples);
     const node: TreeNode = { path: identifier, key: collection.name, kind: 'list', preview: '', children };
-    node.preview = collection.count === undefined ? 'collection' : `${collection.count} entries`;
+    Object.assign(
+      node,
+      previewFields(
+        collection.count === undefined ? messageRef('editor.dataTree.collection') : messageRef('editor.dataTree.entryCount', { count: collection.count }),
+      ),
+    );
     node.section = 'collections';
-    // Browsed one entry at a time (DataPicker's pager), across the whole
-    // collection: an entry not read yet is asked for when it is stepped to.
-    // Without a count there is nothing to step through but what was read.
     const entryCount = collection.count ?? children?.length ?? 0;
     if (entryCount > 1) {
       node.entryCount = entryCount;
     }
-    // What picking anything under this node has to write first.
     node.query = { collection: collection.name, name: identifier };
-    // Nothing fetched yet: the picker asks for it when this row is opened,
-    // rather than the app loading every collection in the project up front.
     node.lazy = !entry;
     addUnique(out, node, seen);
   }
   return out;
 }
 
-// The entries of a project collection the app has read, each at its place in
-// the collection: `stats[2]` is the third entry of getCollection('stats'), as
-// the query the pick writes will read it. The representative sample — the
-// first entry a list would show — stands in for `[0]` until that exact entry
-// has been read: they differ only when the first entry is a draft.
 function collectionEntryNodes(
   identifier: string,
   collection: { readonly name: string; readonly count?: number },
@@ -501,7 +588,7 @@ function collectionEntryNodes(
   const indexes = new Set<number>();
   const prefix = `${collection.name}[`;
   for (const key of Object.keys(samples)) {
-    const match = key.startsWith(prefix) ? /^\[(\d{1,6})\]$/.exec(key.slice(collection.name.length)) : undefined;
+    const match = key.startsWith(prefix) ? /^\[(\d+)\]$/.exec(key.slice(collection.name.length)) : undefined;
     const index = match?.[1] === undefined ? undefined : Number(match[1]);
     if (index !== undefined && (collection.count === undefined || index < collection.count)) {
       indexes.add(index);
@@ -524,11 +611,6 @@ function collectionEntryNodes(
   return nodes.length > 0 ? nodes : undefined;
 }
 
-// Every field any entry in a list has, each shown with a value from the entry
-// being looked at — `at`, which the item's own arrows step — and from whichever
-// other entry has it when that one doesn't. A field the first entry left out is
-// still a field of the item; a value from another entry is better than a blank
-// row; and which entry you are reading is a thing you can move.
 function everyField(entries: readonly TreeNode[] | undefined, at = 0): TreeNode[] | undefined {
   const first = entries?.[0];
   if (!first) {
@@ -536,15 +618,9 @@ function everyField(entries: readonly TreeNode[] | undefined, at = 0): TreeNode[
   }
   const out: TreeNode[] = [];
   const seenKeys = new Set<string>();
-  // The entry being read leads, in its own order, so stepping to it shows what
-  // it holds rather than what the first one holds.
   const chosen = entries[at];
   const order = chosen !== undefined && at !== 0 ? [chosen, ...entries] : entries;
   for (const entry of order) {
-    // Written as a field of the FIRST entry, whatever entry it came from —
-    // the whole branch, not just its top: the tree is rebased onto the loop's
-    // item name from there, and a path through `[3]` would name one particular
-    // service rather than the item.
     const home = entries[at] ?? first;
     const kids = entry === home ? (entry.children ?? []) : (rebase(entry.children, entry.path, home.path) ?? []);
     for (const child of kids) {
@@ -558,18 +634,59 @@ function everyField(entries: readonly TreeNode[] | undefined, at = 0): TreeNode[
   return out.length ? out : undefined;
 }
 
-// 3. Loop items, resolved against everything above: an enclosing
-//    `posts.map((post) => …)` hands `post` one element of `posts`, so the
-//    item shows that element's fields with its values. Resolved outermost
-//    first, because an inner loop's list is often a field of an outer item
-//    (`item.pastors.map((pastor) => …)`), then listed innermost first.
 function buildLoopNodes(
   ancestorHeads: readonly string[],
   props: readonly TreeNode[],
   values: readonly TreeNode[],
   itemIndex: Record<string, number> | undefined,
+  selection: LoopCopy | undefined,
+  selectedItems: readonly (number | undefined)[] | undefined,
   seen: Set<string>,
 ): TreeNode[] {
+  const first = resolveLoops(ancestorHeads, props, values, itemIndex);
+  const marked = selectedItems !== undefined && selectedItems.length === ancestorHeads.length ? selectedItems : undefined;
+  const indexes = marked === undefined ? (selection === undefined ? undefined : loopIndexesOfCopy(selection, first.counts)) : marked;
+  const settled = indexes === undefined ? first : resolveLoops(ancestorHeads, props, values, withSelectionIndexes(first.items, indexes, itemIndex));
+  const resolved = settled.nodes;
+  assert(resolved.length <= ancestorHeads.length, 'One loop item per loop head at most');
+  const loops: TreeNode[] = [];
+  for (const nodes of [...resolved].reverse()) {
+    for (const node of nodes) {
+      addUnique(loops, node, seen);
+    }
+  }
+  return loops;
+}
+
+function withSelectionIndexes(
+  items: readonly (string | undefined)[],
+  indexes: readonly (number | undefined)[],
+  manual: Record<string, number> | undefined,
+): Record<string, number> {
+  assert(items.length === indexes.length, 'withSelectionIndexes: one index per loop');
+  const merged: Record<string, number> = {};
+  for (let position = 0; position < items.length; position++) {
+    const name = items[position];
+    const index = indexes[position];
+    if (name !== undefined && index !== undefined) {
+      merged[name] = index;
+    }
+  }
+  return { ...merged, ...manual };
+}
+
+interface ResolvedLoops {
+  readonly nodes: TreeNode[][];
+  readonly items: (string | undefined)[];
+  readonly counts: (number | undefined)[];
+}
+
+function resolveLoops(
+  ancestorHeads: readonly string[],
+  props: readonly TreeNode[],
+  values: readonly TreeNode[],
+  itemIndex: Record<string, number> | undefined,
+): ResolvedLoops {
   const byPath = new Map<string, TreeNode>();
   const index = (list: readonly TreeNode[], depth: number): void => {
     assert(depth <= LIMITS.treeDepthMax, 'Data tree exceeds depth limit');
@@ -583,89 +700,66 @@ function buildLoopNodes(
   index(props, 0);
   index(values, 0);
 
-  const resolved: TreeNode[][] = [];
+  const nodes: TreeNode[][] = [];
+  const items: (string | undefined)[] = [];
+  const counts: (number | undefined)[] = [];
   for (const head of ancestorHeads) {
     const loop = parseLoopHead(String(head));
     if (loop === undefined) {
+      items.push(undefined);
+      counts.push(undefined);
       continue;
     }
-    const item = loopItemNode(loop.item, loop.source, byPath, itemIndex);
-    // The item shadows any outer name it repeats, fields and all.
+    const { node: item, count } = loopItemNode(loop.item, loop.source, byPath, itemIndex);
     for (const path of [...byPath.keys()]) {
       if (path === loop.item || path.startsWith(`${loop.item}.`) || path.startsWith(`${loop.item}[`)) {
         byPath.delete(path);
       }
     }
     index([item], 0);
-    const nodes = [item];
+    const loopNodes = [item];
     if (loop.index !== undefined) {
-      nodes.push({ path: loop.index, key: loop.index, kind: 'number', preview: '0', children: undefined });
+      loopNodes.push({ path: loop.index, key: loop.index, kind: 'number', preview: '0', children: undefined });
     }
-    resolved.push(nodes);
+    nodes.push(loopNodes);
+    items.push(loop.item);
+    counts.push(count);
   }
-  assert(resolved.length <= ancestorHeads.length, 'One loop item per loop head at most');
-  // Innermost first: the loop you are standing in is the one whose item you
-  // are most likely reaching for, and an outer loop is further away in every
-  // sense.
-  const loops: TreeNode[] = [];
-  for (const nodes of [...resolved].reverse()) {
-    for (const node of nodes) {
-      addUnique(loops, node, seen);
-    }
-  }
-  return loops;
+  assert(items.length === ancestorHeads.length, 'resolveLoops: one item name per head');
+  assert(counts.length === ancestorHeads.length, 'resolveLoops: one count per head');
+  return { nodes, items, counts };
 }
 
-// What a loop hands `item`: one element of the list `source` names, with
-// every field any element has. "no sample" when the list is not one the app
-// has values for — the item is still offered, with whatever fields are known.
-function loopItemNode(item: string, source: string, byPath: ReadonlyMap<string, TreeNode>, itemIndex: Record<string, number> | undefined): TreeNode {
+function loopItemNode(
+  item: string,
+  source: string,
+  byPath: ReadonlyMap<string, TreeNode>,
+  itemIndex: Record<string, number> | undefined,
+): { readonly node: TreeNode; readonly count: number | undefined } {
   const named = loopSourcePath(source);
   const list = named === undefined ? undefined : byPath.get(named.path);
-  // A list's elements are its children; so are an object's values, for
-  // `Object.values(modules)`.
   const listed = named?.kind === 'values' ? list?.kind === 'object' : list?.kind === 'list';
   const entries = listed ? (list?.children ?? []) : [];
   const first = entries[0];
-  // Which entry of the list the item is being read as. One list, one place
-  // in it — the arrows on the row move it (see `nav` below).
   const at = Math.min(Math.max(itemIndex?.[item] ?? 0, 0), Math.max(entries.length - 1, 0));
   const shown = entries[at] ?? first;
   const node: TreeNode = {
     path: item,
     key: item,
     kind: first ? first.kind : 'loop item',
-    preview: shown ? shown.preview : listed && list?.preview === '0 items' ? 'no items' : 'no sample',
-    // What the arrows on this row say, and what they have to step through.
-    // Only when there is more than one entry to look at: a list of one, or a
-    // shape with no values behind it at all, has nowhere to go.
+    preview: shown ? shown.preview : englishText(emptyLoopPreview(listed && list?.preview === '0 items' ? 'emptyList' : 'noSample')),
+    ...(shown === undefined
+      ? { previewRef: emptyLoopPreview(listed && list?.preview === '0 items' ? 'emptyList' : 'noSample') }
+      : shown.previewRef === undefined
+        ? {}
+        : { previewRef: shown.previewRef }),
     ...(entries.length > 1 ? { nav: { index: at, count: entries.length } } : {}),
-    // Re-rooted onto the item's name: `posts[0].title` is `post.title` here.
-    // Every entry contributes: a field the first one happens not to have — a
-    // campus on one service and not another — is still a field of the item,
-    // and leaving it out meant typing `service.campus` from memory to reach
-    // a value the picker was already holding.
     children: shown ? rebase(everyField(entries, at), shown.path, item) : undefined,
   };
   assert(node.path === item, 'A loop item is named as its loop names it');
-  return node;
+  return { node, count: shown === undefined ? undefined : entries.length };
 }
 
-/**
- * Everything in scope at the selection that a prop can be bound to, as a tree.
- *
- * context: {frontmatter, imports, ancestorHeads, propsSample, propsSchema}
- *   propsSample — the page's real Astro.props for the entry on the canvas,
- *                 from getStaticPaths (see page:dynamicPaths). Absent for a
- *                 static page or a component, where the shape is all there is.
- *   propsSchema — this file's own `interface Props`, so a component's props
- *                 still say what they are (`overlap` — boolean) without one.
- *   collectionSamples — {blog: <one sampled entry>}, so a page that lists a
- *                 collection shows what one of them holds.
- *
- * Ordered by what you are likeliest to want: this file's props, the item of
- * each enclosing loop, the frontmatter's own values, then imports.
- */
 export function dataTree(context: DataContext | undefined): TreeNode[] {
   const fm = context?.frontmatter ?? '';
   const decls = parseDeclarations(fm);
@@ -678,31 +772,53 @@ export function dataTree(context: DataContext | undefined): TreeNode[] {
 
   const derived = withDerivedShapes(
     decls,
-    buildPropNodes(destructures, schema, sample, seen),
-    buildValueNodes(decls, destructures, { frontmatter: fm, imports, samples, reader: context?.collectionReader }, sample, seen, context?.valueSamples),
+    buildPropNodes(destructures, schema, { sample, instance: context?.propsInstance }, seen),
+    buildValueNodes(
+      decls,
+      destructures,
+      { frontmatter: fm, imports, samples, reader: context?.collectionReader, importedValues: context?.importedValues ?? {} },
+      sample,
+      seen,
+      context?.valueSamples,
+    ),
   );
   const props = derived.props;
-  const values = [...derived.values, ...buildCollectionNodes(context?.collections ?? [], fm, imports, samples, seen)];
-  const loops = buildLoopNodes(context?.ancestorHeads ?? [], props, values, context?.itemIndex, seen);
+  const types = parseDeclarationTypes(fm);
+  const typedValues = derived.values.map((node) => {
+    const type = types.get(node.path);
+    return type === undefined ? node : { ...node, declaredType: type };
+  });
+  const values = [...typedValues, ...buildCollectionNodes(context?.collections ?? [], fm, imports, samples, seen)];
+  for (const node of context?.projectSources ?? []) {
+    assert(node.importNeed !== undefined, 'A project source carries the import it needs');
+    addUnique(values, node, seen);
+  }
+  const loops = buildLoopNodes(context?.ancestorHeads ?? [], props, values, context?.itemIndex, context?.selectedCopy, context?.selectedItems, seen);
+  const declared = buildCodeNodes(context?.ancestorCode ?? [], seen);
 
-  // The loop item leads: inside a loop, it is what the markup is FOR — every
-  // field in there is a field of that item. Then this file's props, then
-  // everything else it holds. Each root says which of those it is, so the
-  // picker can head each group with where its data lives (dataPickerModel.ts).
-  const tree = [...inSection(loops, 'loop'), ...inSection(props, 'props'), ...inSection(values, 'frontmatter')];
-  assert(tree.length === loops.length + props.length + values.length, 'Sectioning keeps every root');
+  const tree = [...inSection(loops, 'loop'), ...inSection(declared, 'code'), ...inSection(props, 'props'), ...inSection(values, 'frontmatter')];
+  assert(tree.length === loops.length + declared.length + props.length + values.length, 'Sectioning keeps every root');
   return tree;
 }
 
-// Roots without a section of their own take `section`; a project collection
-// keeps 'collections', because it is not this file's data at all.
+function buildCodeNodes(names: readonly TemplateCodeName[], seen: Set<string>): TreeNode[] {
+  const nodes: TreeNode[] = [];
+  for (const entry of [...names].reverse()) {
+    const read: TreeNode =
+      entry.value === undefined
+        ? { path: entry.name, key: entry.name, kind: entry.kind, preview: '', children: undefined }
+        : { ...literalNode(entry.name, entry.name, entry.value, 0), kind: entry.kind };
+    const node: TreeNode = entry.type === undefined ? read : { ...read, declaredType: entry.type, ...(read.preview === '' ? { note: entry.type } : {}) };
+    addUnique(nodes, node, seen);
+  }
+  assert(nodes.length <= names.length, 'buildCodeNodes: one row per name at most');
+  return nodes;
+}
+
 function inSection(nodes: readonly TreeNode[], section: string): TreeNode[] {
   return nodes.map((node) => (node.section === undefined ? { ...node, section } : node));
 }
 
-// `items1`, read through the loop reader to the collection it lists, with one
-// sampled entry in the shape the page gives its items: `{ id, fields }` for a
-// builder export's reshaped items, the entry itself otherwise.
 function collectionListNode(name: string, page: PageData): TreeNode | undefined {
   const listed = page.reader?.listOf(name, page.frontmatter, page.imports);
   if (listed === undefined) {
@@ -718,58 +834,51 @@ function collectionListNode(name: string, page: PageData): TreeNode | undefined 
   const id = toRecord(data)?.['_id'] ?? toRecord(entry)?.['id'];
   const item = itemPath[0] === 'fields' ? { id, fields: data } : entry;
   const node = sampleNode(name, name, [item], 0);
-  node.preview = `${collection} entries`;
+  Object.assign(node, previewFields(messageRef('editor.dataTree.collectionEntries', { name: collection })));
   assert(node.path === name, 'A collection list is named as the page names it');
   return node;
 }
 
-// `const collections = { "campus": …, "nav-links": … }`: an object written out
-// whose entries are collection lists, each opening to one sampled item.
-// Undefined when none of its entries is one.
-const HOLDER_ENTRIES_MAX = 100;
 function listsHolderNode(name: string, value: string, page: PageData): TreeNode | undefined {
   const keys = page.reader?.keysOf(value);
   if (keys === undefined) {
     return undefined;
   }
   const children: TreeNode[] = [];
-  for (const key of keys.slice(0, HOLDER_ENTRIES_MAX)) {
+  for (const key of keys) {
     const path = /^[A-Za-z_$][\w$]*$/.test(key) ? `${name}.${key}` : `${name}[${JSON.stringify(key)}]`;
     const node = collectionListNode(path, page);
     if (node !== undefined) {
       children.push({ ...node, key });
     }
   }
-  assert(children.length <= HOLDER_ENTRIES_MAX, 'A holder lists a bounded number of lists');
+  assert(children.length <= keys.length, 'A holder lists at most one list per key');
   return children.length === 0
     ? undefined
-    : { path: name, key: name, kind: 'object', preview: `${children.length} ${children.length === 1 ? 'list' : 'lists'}`, children };
+    : {
+        path: name,
+        key: name,
+        kind: 'object',
+        preview: englishText(messageRef('editor.dataTree.lists', { count: children.length })),
+        previewRef: messageRef('editor.dataTree.lists', { count: children.length }),
+        children,
+      };
 }
 
-// The page's frontmatter, imports and sampled entries, and the loop reader's
-// answers about them when the app passes it in.
 interface PageData {
   readonly frontmatter: string;
   readonly imports: readonly ImportLike[];
   readonly samples: Record<string, unknown>;
   readonly reader: CollectionReader | undefined;
+  readonly importedValues: Readonly<Record<string, ImportedValue>>;
 }
 
-// What can be looped over: a list, or a value whose shape the app cannot see
-// and which may well be one (an import, a query result, a loop item). Text,
-// numbers, dates and objects cannot.
-const LOOPABLE = new Set(['list', 'value', 'import', 'loop item', 'prop', 'rest props']);
+const LOOPABLE = new Set(['list', 'value', 'imported', 'loop item', 'prop', 'rest props']);
 
 export interface PickableNode extends TreeNode {
   pickable: boolean;
 }
 
-/**
- * The tree with only the branches that lead somewhere loopable, for the loop
- * editor's Data field. Ancestors are kept so the list can be reached — you
- * navigate through `post` and `post.data` to get to `post.data.tags` — but
- * they are marked unpickable, because looping over an object is not a thing.
- */
 export function listsOnly(nodes: readonly TreeNode[] | undefined): PickableNode[] {
   return listsOnlyAt(nodes, 0);
 }
@@ -788,7 +897,6 @@ function listsOnlyAt(nodes: readonly TreeNode[] | undefined, depth: number): Pic
   return out;
 }
 
-// `posts[0].data.title` seen from inside the loop is `post.data.title`.
 function rebase(nodes: readonly TreeNode[] | undefined, from: string, to: string, depth = 0): TreeNode[] | undefined {
   assert(depth <= LIMITS.treeDepthMax, 'Data tree exceeds depth limit');
   if (!nodes) {
@@ -800,3 +908,60 @@ function rebase(nodes: readonly TreeNode[] | undefined, from: string, to: string
     children: rebase(node.children, from, to, depth + 1),
   }));
 }
+
+function emptyLoopPreview(reason: 'emptyList' | 'noSample'): TypedMessageRef {
+  return messageRef(reason === 'emptyList' ? 'editor.dataTree.noItems' : 'editor.dataTree.noSample');
+}
+
+function functionPreviewRef(path: string): TypedMessageRef {
+  return path === '' ? messageRef('editor.dataTree.function') : messageRef('editor.dataTree.functionFrom', { path });
+}
+
+interface DeclarationScope {
+  readonly known: Map<string, unknown>;
+  readonly images: ReadonlyMap<string, string>;
+  readonly props: ReadonlyMap<string, string>;
+}
+
+function writtenScopeOf(destructures: readonly Destructure[], sample: unknown, imports: readonly ImportLike[]): DeclarationScope {
+  const record = toRecord(sample);
+  const known = new Map<string, unknown>();
+  const props = new Map<string, string>();
+  const images = imageImports(imports);
+  for (const destructure of destructures) {
+    if (/^Astro\.props\b/.test(destructure.from)) {
+      if (destructure.kind !== 'rest') {
+        props.set(destructure.name, destructure.prop);
+        known.set(destructure.name, propValueOf(record, destructure, { known, images }));
+      }
+    }
+  }
+  assert(props.size <= destructures.length, 'writtenScopeOf: one prop per destructured name at most');
+  return { known, images, props };
+}
+
+function propValueOf(record: Readonly<Record<string, unknown>> | undefined, destructure: Destructure, scope: WrittenScope): unknown {
+  if (record !== undefined) {
+    if (Object.prototype.hasOwnProperty.call(record, destructure.prop)) {
+      return record[destructure.prop];
+    }
+  }
+  if (destructure.defaultText !== undefined) {
+    return writtenValue(destructure.defaultText, scope);
+  }
+  return record === undefined ? codeMarker(destructure.name) : undefined;
+}
+
+function writtenNode(name: string, declaration: string, scope: DeclarationScope): TreeNode {
+  const value = writtenValue(declaration, scope);
+  scope.known.set(name, value);
+  const literal = literalNode(name, name, declaration, 0);
+  const computed = marker(value) === CODE_MARKER;
+  const node = literal.kind === 'value' ? { ...sampleNode(name, name, value, 0), ...(computed ? { code: clipCode(declaration) } : {}) } : literal;
+  assert(node.path === name, 'writtenNode: the row is the constant');
+  const prop = derivedProp(declaration, scope.props);
+  return prop === undefined ? node : { ...node, detailRef: messageRef('editor.dataTree.fromProp', { name: prop }) };
+}
+
+const DECLARATION_TOOLTIP_CHARS_MAX = 200;
+const clipCode = (text: string): string => (text.length > DECLARATION_TOOLTIP_CHARS_MAX ? `${text.slice(0, DECLARATION_TOOLTIP_CHARS_MAX)}…` : text);

@@ -1,25 +1,35 @@
-// A prop field's model: what its value means (bound, an asset import, media,
-// a number in bounds), the state the field holds, the actions it takes and its
-// placeholder (PropField.tsx).
 
+import { objectGroupFieldsOf, objectGroupShape } from './objectGroupValue';
 import { PropValuePolicyContext } from './propValuePolicy';
+import { usePropFieldExtra } from './propFieldExtras';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import { ENGLISH_TRANSLATE } from '../../../shared/properties/i18n/englishTranslator';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import type { Attr } from '../../../shared/page/pageNode';
 import type { PageText } from '../../../shared/properties/pageText';
 import type { FieldDefinition, PropValues } from './propRules';
 import type { RichContext } from './RichContent';
+import type { ClassListOffer } from './classListProp';
 import type { SourceContext, ValueChange, FieldPosition, FieldPickerAt, InsertAPI } from './propBindings';
 import type { AssetDimensions } from '../../ui/AssetThumb';
-import type { PickedAsset } from '../../ui/AssetField';
+import type { AltPick, PickedAsset } from '../../ui/AssetField';
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
 import { findImportOf } from '../../editor/dataSuggest';
 import { isHrefName, isMediaName } from '../../editor/fieldNames';
 import { arrayItems, objectFields } from './arrayValue';
 import { optionAttr } from './propKinds';
+import { decideNormalField, planReset, type ResetPlan } from './normalFieldDecision';
+import { reportBindingRemoved } from './codeCleared';
+import { toastTicket } from '../../ui/toastRelevance';
 import { deprecationOf, readPropDocumentation } from '../../editor/propDocumentation';
 import LinkField from './LinkField';
+import type { SpreadFieldReading } from '../../editor/spread/spreadFields';
+import { useSpreadField } from './spread/useSpreadField';
+import type { SpreadView } from './spread/spreadDisplay';
+import { plainTextOf, textValue } from './propLiteral';
 
 export interface AssetContext {
   readonly layoutText?: PageText | undefined;
@@ -34,6 +44,8 @@ export interface AssetContext {
   readonly onPickAsset?: ((name: string, picked: PickedAsset) => void) | false | undefined;
   readonly onPickDimensions?: ((name: string, dimensions: AssetDimensions) => void) | undefined;
   readonly onSrcDimensions?: ((dimensions: AssetDimensions) => void) | undefined;
+  readonly nodeId?: string | undefined;
+  readonly onPickWithAlt?: ((name: string, pick: AltPick, alt: string) => void) | undefined;
 }
 export interface AssetBinding {
   readonly ident: string;
@@ -49,6 +61,7 @@ export interface PropFieldProps {
   readonly field: FieldDefinition;
   readonly branchDefault?: string | number | undefined;
   readonly value?: Attr | undefined;
+  readonly spread?: SpreadFieldReading | undefined;
   readonly nodeKey?: string | undefined;
   readonly bindContext?: RichContext | undefined;
   readonly slotOptions?: readonly string[] | undefined;
@@ -56,14 +69,14 @@ export interface PropFieldProps {
   readonly assetContext?: AssetContext | undefined;
   readonly linkContext?: ComponentProps<typeof LinkField>['context'] | undefined;
   readonly dataContext?: SourceContext | undefined;
+  readonly classList?: ClassListOffer | undefined;
+  readonly htmlHost?: 'inline' | undefined;
   readonly onChange: ValueChange;
 }
 export function attrText(value: Attr | undefined): string | undefined {
   return value?.type === 'bare' ? undefined : value?.value;
 }
 
-// What a name says a field holds lives in one place, shared with the new
-// property form and a list's item editor (fieldNames.ts).
 export { isHrefName, isMediaName, MEDIA_WORDS, mediaWord } from '../../editor/fieldNames';
 
 export const MEDIA_IMPORT_RE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp|mp4|webm|mov|m4v|ogg|mp3|wav)(\?.*)?$/i;
@@ -82,22 +95,22 @@ export function assetImportOf(expr: unknown, frontmatter: unknown) {
   return { ident: match[1] ?? '', spec: imported.spec };
 }
 
-export function boundsHint(field: FieldDefinition) {
+export function boundsHint(field: FieldDefinition, translate: Translator = ENGLISH_TRANSLATE) {
   const { min, max, step, minExclusive, maxExclusive } = field;
   const parts = [];
   if (min !== undefined && max !== undefined) {
     parts.push(`${minExclusive ? '>' : ''}${min}–${maxExclusive ? '<' : ''}${max}`);
   } else if (min !== undefined) {
-    parts.push(minExclusive ? `greater than ${min}` : `${min} or more`);
+    parts.push(minExclusive ? translate('props.bounds.greaterThan', { min }) : translate('props.bounds.orMore', { min }));
   } else if (max !== undefined) {
-    parts.push(maxExclusive ? `less than ${max}` : `${max} or less`);
+    parts.push(maxExclusive ? translate('props.bounds.lessThan', { max }) : translate('props.bounds.orLess', { max }));
   }
   if (step === 1) {
-    parts.push('whole numbers');
+    parts.push(translate('props.bounds.wholeNumbers'));
   } else if (step !== undefined) {
-    parts.push(`steps of ${step}`);
+    parts.push(translate('props.bounds.steps', { step }));
   }
-  return parts.length ? `Accepts ${parts.join(', ')}` : undefined;
+  return parts.length ? translate('props.bounds.accepts', { parts: parts.join(', ') }) : undefined;
 }
 
 export function isBoundValue(field: FieldDefinition, value: Attr | undefined) {
@@ -114,28 +127,23 @@ export function isBoundValue(field: FieldDefinition, value: Attr | undefined) {
   if (field.type === 'enum') {
     return !(field.options || []).includes(source);
   }
-  // A list of plain items is a list, and the list control writes exactly that.
-  // Anything else an array prop can hold — a name, a spread, an object per item
-  // — is a program, and the code editor is the only field that can show one.
-  // An object of simple fields is the same: the object control writes it.
   if (field.type === 'code' && field.codeKind === 'object') {
+    if (objectGroupShape(field) !== undefined && objectGroupFieldsOf(source) !== undefined) {
+      return false;
+    }
     return objectFields(source) === undefined;
   }
   if (field.type === 'code') {
-    return arrayItems(source) === undefined;
+    return arrayItems(source, 0, 'bindable') === undefined;
   }
   return true;
 }
 
 export function valueFromExpr(field: FieldDefinition, raw: string): Attr | undefined {
   const source = String(raw ?? '').trim();
-  const quoted = source.match(/^(['"])((?:[^\\]|\\.)*)\1$/);
-  if (quoted) {
-    if (field.type === 'boolean' || field.type === 'number') {
-      return undefined;
-    }
-    const text = (quoted[2] ?? '').replace(/\\n/g, '\n').replace(/\\(['"\\])/g, '$1');
-    return field.type === 'enum' && !(field.options || []).includes(text) ? undefined : { type: 'string', value: text };
+  const text = plainTextOf(source);
+  if (text !== undefined) {
+    return textValue(field, text);
   }
   if (field.type === 'boolean') {
     return /^(true|false)$/.test(source) ? { type: 'expr', value: source } : undefined;
@@ -147,17 +155,16 @@ export function valueFromExpr(field: FieldDefinition, raw: string): Attr | undef
     return (field.options || []).includes(source) ? optionAttr(field, source) : undefined;
   }
   if (field.type === 'code' && field.codeKind === 'object') {
-    return objectFields(source) ? { type: 'expr', value: source } : undefined;
+    const fieldsShown = objectFields(source) !== undefined || (objectGroupShape(field) !== undefined && objectGroupFieldsOf(source) !== undefined);
+    return fieldsShown ? { type: 'expr', value: source } : undefined;
   }
-  // An array of plain items survives the trip: the list can show it, so going
-  // back to the control keeps the value rather than dropping the prop.
-  if (field.type === 'code' && arrayItems(source)) {
+  if (field.type === 'code' && arrayItems(source, 0, 'bindable')) {
     return { type: 'expr', value: source };
   }
   return undefined;
 }
 
-export function controlWord(field: FieldDefinition) {
+export function controlKind(field: FieldDefinition) {
   if (field.type === 'boolean') {
     return 'toggle';
   }
@@ -168,59 +175,89 @@ export function controlWord(field: FieldDefinition) {
     return 'list';
   }
   if (field.type === 'enum' && field.options?.length) {
-    return 'options list';
+    return 'optionsList';
   }
   if (field.type === 'style') {
-    return 'CSS editor';
+    return 'cssEditor';
   }
   if (isMediaName(field.name)) {
-    return 'asset picker';
+    return 'assetPicker';
   }
   if (isHrefName(field.name)) {
-    return 'link settings';
+    return 'linkSettings';
   }
-  return 'normal field';
+  return 'normal';
 }
+export function controlLabel(field: FieldDefinition, translate: Translator = ENGLISH_TRANSLATE): string {
+  const word = controlKind(field);
+  switch (word) {
+    case 'toggle':
+      return translate('props.control.toggle');
+    case 'fields':
+      return translate('props.control.fields');
+    case 'list':
+      return translate('props.control.list');
+    case 'optionsList':
+      return translate('props.control.optionsList');
+    case 'cssEditor':
+      return translate('props.control.cssEditor');
+    case 'assetPicker':
+      return translate('props.control.assetPicker');
+    case 'linkSettings':
+      return translate('props.control.linkSettings');
+    case 'normal':
+      return translate('props.control.normal');
+    default: {
+      const exhaustive: never = word;
+      return exhaustive;
+    }
+  }
+}
+
+export function normalFieldBlocked(input: { readonly field: FieldDefinition; readonly value: Attr | undefined; readonly required: boolean }): boolean {
+  const { field, value, required } = input;
+  return value?.type === 'expr' && decideNormalField({ field, source: value.value, required }).kind === 'blocked';
+}
+
 export function usePropField(props: PropFieldProps) {
   const state = usePropFieldModel(props);
   return { ...state, ...propFieldActions(state) };
 }
 export function usePropFieldModel(props: PropFieldProps) {
+  const translate = useTranslate();
   const policy = useContext(PropValuePolicyContext);
-  // Choice controls show the effective fallback while isSet tracks authored values.
   const showsFallback = ['boolean', 'enum'].includes(props.field.type);
   const field = policy === 'defaults' && !showsFallback ? { ...props.field, default: undefined, hint: '' } : props.field;
   const {
     branchDefault,
-    value,
+    value: written,
     nodeKey,
 
     assetContext,
 
     dataContext,
   } = props;
+  const spread = useSpreadField({ spread: props.spread, field: props.field, written, nodeKey, onChange: props.onChange, translate });
+  const value = spread.shown;
+  const extra = usePropFieldExtra(props.field.name);
+  const mixed = extra?.mixed ?? (spread.unknown ? spread.placeholder : undefined);
+  const spreadPlaceholder = mixed ?? spread.placeholder;
+  const hostReset = extra?.reset;
   const placeholderFor = (target: FieldDefinition) =>
-    policy === 'defaults' && !showsFallback ? '' : propFieldPlaceholder(target, assetContext, branchDefault);
+    spreadPlaceholder !== undefined && target.name === props.field.name
+      ? spreadPlaceholder
+      : policy === 'defaults' && !showsFallback
+        ? ''
+        : propFieldPlaceholder(target, assetContext, branchDefault);
   const { name, type } = field;
-  const isSet = value !== undefined;
+  const isSet = written !== undefined && extra?.unset !== true;
   const [menuPosition, setMenuPosition] = useState<FieldPosition | undefined>(undefined);
-  const lastGoodRef = useRef('');
-  const [custom, setCustomState] = useState(false);
-  // Why the field stayed on its code after "use the control" was asked for:
-  // code the control cannot show is kept as written rather than dropped.
-  const [customProblem, setCustomProblem] = useState<string | undefined>(undefined);
-  const setCustom = (next: boolean): void => {
-    setCustomState(next);
-    setCustomProblem(undefined);
-  };
+  const [custom, setCustom] = useState(false);
   const [insertAt, setInsertAt] = useState<FieldPickerAt | undefined>(undefined);
-  // A ref prop: BindField fills it with its caret API while it is mounted.
   const bindApiRef = useRef<InsertAPI | undefined>(undefined);
   useEffect(() => {
-    setCustomState(false);
-    setCustomProblem(undefined);
+    setCustom(false);
   }, [nodeKey, name]);
-  // An action is set in code only; there is nothing a binding could give it.
   const bindable = type !== 'attrs' && name !== 'slot' && field.codeKind !== 'function';
   const valueText = attrText(value) ?? '';
   const assetBinding = assetImportOf(valueText, dataContext?.imports);
@@ -230,35 +267,48 @@ export function usePropFieldModel(props: PropFieldProps) {
     !/^(quality|format|formats|fallbackFormat|densities|widths|sizes)$/i.test(name) || !assetContext?.srcKind
       ? undefined
       : assetContext.srcKind === 'svg'
-        ? 'SVG sources are passed through unoptimized, so this has no effect.'
+        ? translate('props.field.svgNoEffect')
         : assetContext.srcKind === 'public'
-          ? 'Files in public/ are served as-is — import from src/assets to optimize.'
+          ? translate('props.field.publicAsIs')
           : undefined;
   assert(valueText.length <= LIMITS.attrCharsMax, 'PropField: value limit exceeded');
   assert((field.options?.length ?? 0) <= LIMITS.propOptionsMax, 'PropField: option limit exceeded');
   const isExpr = value?.type === 'expr' || (type === 'code' && value?.type !== 'string');
-  // An Image prop (its default imports a file, `image = placeholder`) is
-  // media whatever it is called; otherwise its name says so.
-  const isMediaAttr = isMediaName(name) || field.defaultAsset !== undefined;
-  // Required and its note are an instance's concern: a defaults recipe or a
-  // CMS entry states its own obligations (remoteCms.css marks those).
+  const format = readPropDocumentation(field.doc).format;
+  const typedImage = field.valueType?.kind === 'image';
+  const isMediaAttr =
+    typedImage ||
+    (format === undefined ? isMediaName(name) || field.defaultAsset !== undefined : MEDIA_FORMATS.has(format) || field.defaultAsset !== undefined);
   const required = policy === 'instance' && isRequiredField(props.field, branchDefault);
-  const missingRequired = required && !isSet && !spreadsProps(assetContext?.siblingProps);
+  const missingRequired = required && isMissing({ view: spread.view, isSet, props: assetContext?.siblingProps });
   const deprecated = fieldDeprecation(props.field);
+  const normalBlockedText = normalFieldBlocked({ field, value: written, required }) ? translate('props.control.normalRequired') : undefined;
+  const resetPlan: ResetPlan =
+    props.spread?.underneath === true && isSet
+      ? { kind: 'remove' }
+      : planReset({ field, value: isSet ? written : undefined, required: required && !spreadsProps(assetContext?.siblingProps) });
+  const resetRefusal =
+    hostReset !== undefined || policy === 'preview' || resetPlan.kind !== 'disabled'
+      ? undefined
+      : translate(resetPlan.reason === 'already-default' ? 'props.control.resetAlready' : 'props.control.resetNoEmpty');
   const isColor = isColorField(props.field);
   return {
     ...props,
+    value,
+    written,
+    onChange: spread.onChange,
+    spreadView: spread.view,
+    keepsDefault: spread.keepsDefault,
+    leaveSpreadField: spread.leave,
+    policy,
     field,
     name,
     type,
     isSet,
     menuPosition,
     setMenuPosition,
-    lastGoodRef,
     custom,
     setCustom,
-    customProblem,
-    setCustomProblem,
     insertAt,
     setInsertAt,
     bindApiRef,
@@ -268,22 +318,22 @@ export function usePropFieldModel(props: PropFieldProps) {
     shownAsAsset,
     showExpr,
     reason,
+    translate,
     placeholderFor,
     isExpr,
     isMediaAttr,
     required,
     missingRequired,
     deprecated,
+    normalBlockedText,
+    resetPlan,
+    resetRefusal,
     isColor,
+    mixed,
+    hostReset,
   };
 }
 
-/**
- * A prop the component cannot do without: declared without `?` and with no
- * default, neither its own nor its variant's. A destructure default makes the
- * runtime fine, so it is not flagged (docs/plans/prop-controls.md §7.1).
- * Element attributes leave `optional` unset and are never required.
- */
 export function isRequiredField(field: FieldDefinition, branchDefault: string | number | undefined): boolean {
   if (field.optional !== false) {
     return false;
@@ -297,41 +347,37 @@ export function isRequiredField(field: FieldDefinition, branchDefault: string | 
   return branchDefault === undefined;
 }
 
-// A spread (`{...rest}`) on the instance may well carry any prop, so a missing
-// one is not reported as missing.
+function isMissing(input: { readonly view: SpreadView | undefined; readonly isSet: boolean; readonly props: PropValues | undefined }): boolean {
+  const { view, isSet } = input;
+  if (view === undefined) {
+    return !isSet && !spreadsProps(input.props);
+  }
+  return !view.supplies && (!isSet || view.fromSpread);
+}
+
 function spreadsProps(siblings: PropValues | undefined): boolean {
   const values = Object.values(siblings ?? {});
   assert(values.length <= LIMITS.attrsPerNodeMax, 'spreadsProps: attribute limit exceeded');
   return values.some((sibling) => sibling?.type === 'spread');
 }
 
-/**
- * A prop's `@deprecated` text ('' for the bare tag), or undefined. The schema
- * states it when the prop model read it; a schema from elsewhere (a CMS, an
- * older scan) still has the tag in its doc comment.
- */
 export function fieldDeprecation(field: FieldDefinition): string | undefined {
   return field.deprecated ?? deprecationOf(field.doc);
 }
 
-// A literal colour: hex, a colour function, or a CSS variable (a token).
+const MEDIA_FORMATS: ReadonlySet<string> = new Set(['image', 'video', 'file']);
+
 const COLOR_HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const COLOR_FUNCTION = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)$/i;
 const COLOR_VARIABLE = /^var\(--[\w-]+(?:\s*,[^()]*)?\)$/;
 const COLOR_NAME = /(?:^|[a-z])colou?r$/i;
 
-/** Whether text is a CSS colour a swatch can be painted with, or a token that names one. */
 export function isColorText(text: string): boolean {
   const value = text.trim();
   assert(value.length <= LIMITS.attrCharsMax, 'isColorText: value limit exceeded');
   return COLOR_HEX.test(value) || COLOR_FUNCTION.test(value) || COLOR_VARIABLE.test(value);
 }
 
-/**
- * A text prop that holds a colour: typed so by its Kind (`@format color`), or
- * named for one (`color`, `accentColour`) with a colour for its default. The
- * name alone is not enough — `color="primary"` is a word, not a colour.
- */
 export function isColorField(field: FieldDefinition): boolean {
   if (field.type !== 'string' && field.type !== 'other') {
     return false;
@@ -345,10 +391,21 @@ export function isColorField(field: FieldDefinition): boolean {
   return typeof field.default === 'string' && isColorText(field.default);
 }
 export function propFieldActions(state: ReturnType<typeof usePropFieldModel>) {
-  const { setMenuPosition, onChange, setCustom, setCustomProblem, value, field, isSet, showExpr } = state;
+  const { translate, setMenuPosition, onChange, setCustom, value, field, isSet, showExpr, required, resetPlan } = state;
   const reset = () => {
     setMenuPosition(undefined);
-    onChange(undefined, true);
+    if (state.hostReset !== undefined) {
+      state.hostReset();
+      return;
+    }
+    if (state.policy === 'preview') {
+      onChange(undefined, true);
+      return;
+    }
+    if (resetPlan.kind === 'disabled') {
+      return;
+    }
+    onChange(resetPlan.kind === 'write' ? resetPlan.value : undefined, true);
   };
   const fromCustom = () => {
     setMenuPosition(undefined);
@@ -356,20 +413,23 @@ export function propFieldActions(state: ReturnType<typeof usePropFieldModel>) {
       setCustom(false);
       return;
     }
-    const back = valueFromExpr(field, value.value);
-    if (back === undefined && value.value.trim() !== '') {
-      // The control cannot hold this code: going back to it used to drop the
-      // value. It stays as code, and the field says why.
-      setCustomProblem(`The ${controlWord(field)} cannot show this code, so it stays as code. Change it to a value the ${controlWord(field)} can hold first.`);
+    const decision = decideNormalField({ field, source: value.value, required });
+    if (decision.kind === 'blocked') {
       return;
     }
+    const code = value;
+    const ticket = toastTicket();
     setCustom(false);
-    onChange(back, true);
+    onChange(decision.value, true);
+    if (decision.kind === 'replace') {
+      reportBindingRemoved(translate, ticket, () => {
+        setCustom(true);
+        onChange(code, true);
+      });
+    }
   };
   const onLabelClick = (event: React.MouseEvent<HTMLSpanElement>) => {
-    // A field switched to a value has something to offer even before anything
-    // is set: the way back to its control.
-    if (!isSet && !showExpr) {
+    if (!isSet && !showExpr && state.hostReset === undefined) {
       return;
     }
     if (event.altKey) {
@@ -379,9 +439,8 @@ export function propFieldActions(state: ReturnType<typeof usePropFieldModel>) {
     const rect = event.currentTarget.getBoundingClientRect();
     setMenuPosition({ left: rect.left, top: rect.bottom + 4 });
   };
-  // The label's context menu is the same menu, opened where the click was.
   const onLabelContextMenu = (event: React.MouseEvent<HTMLSpanElement>) => {
-    if (!isSet && !showExpr) {
+    if (!isSet && !showExpr && state.hostReset === undefined) {
       return;
     }
     event.preventDefault();
@@ -396,7 +455,6 @@ export type PropControlState = PropState & {
   readonly menu: React.ReactNode;
 };
 export function propFieldPlaceholder(field: FieldDefinition, assetContext: AssetContext | undefined, branchDefault: string | number | undefined): string {
-  // Rendered layout metadata resolves delegated and CMS defaults that source hints cannot.
   if (field.name === 'title' || field.name === 'description') {
     const rendered = assetContext?.layoutText?.[field.name];
     if (rendered !== undefined) {
@@ -412,6 +470,9 @@ export function propFieldPlaceholder(field: FieldDefinition, assetContext: Asset
     return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
   };
 
+  if (field.computedDefault !== undefined) {
+    return branchDefault === undefined ? '' : String(branchDefault);
+  }
   if (field.default !== undefined) {
     return String(field.default);
   }
@@ -423,9 +484,6 @@ export function propFieldPlaceholder(field: FieldDefinition, assetContext: Asset
     const isWidth = /^width$/i.test(field.name);
     const isHeight = /^height$/i.test(field.name);
     if ((isWidth || isHeight) && dimensions.w && dimensions.h) {
-      // Setting one dimension makes the other follow the source's aspect
-      // ratio — that, not the asset's own size, is what leaving this field
-      // empty now means.
       const other = siblingNumber(isWidth ? 'height' : 'width');
       if (other) {
         const ratio = isWidth ? dimensions.w / dimensions.h : dimensions.h / dimensions.w;
@@ -455,7 +513,6 @@ export function numberControlBounds(field: FieldDefinition) {
     if (max !== undefined && (maxExclusive ? candidate >= max : candidate > max)) {
       return false;
     }
-    // Rounded before comparing, or 0.1 + 0.2 fails a step of 0.1.
     if (grain !== undefined && Math.abs(Math.round(candidate / grain) * grain - candidate) > 1e-9) {
       return false;
     }
@@ -477,7 +534,57 @@ export function numberControlBounds(field: FieldDefinition) {
   return { bounded, allows, clamp };
 }
 
-/** A colour as the six-digit hex the platform picker takes, or undefined when it is not a hex colour. */
+const NUMBER_LITERAL = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i;
+
+export type NumberTyped = { readonly kind: 'clear' } | { readonly kind: 'write'; readonly text: string } | { readonly kind: 'hold'; readonly text: string };
+export function numberTyped(field: FieldDefinition, text: string): NumberTyped {
+  assert(text.length <= LIMITS.attrCharsMax, 'numberTyped: typed text is bounded');
+  if (text === '') {
+    return { kind: 'clear' };
+  }
+  const { bounded, allows } = numberControlBounds(field);
+  if (!bounded) {
+    return { kind: 'write', text };
+  }
+  const trimmed = text.trim();
+  if (NUMBER_LITERAL.test(trimmed)) {
+    if (allows(Number(trimmed))) {
+      return { kind: 'write', text: trimmed };
+    }
+    return { kind: 'hold', text };
+  }
+  return { kind: 'hold', text };
+}
+
+export function numberCommitted(field: FieldDefinition, draft: string): string | undefined {
+  assert(draft.length <= LIMITS.attrCharsMax, 'numberCommitted: the draft is bounded');
+  const parsed = Number.parseFloat(draft);
+  if (!Number.isFinite(parsed)) {
+    return undefined;
+  }
+  const { bounded, allows, clamp } = numberControlBounds(field);
+  const next = bounded ? clamp(parsed) : parsed;
+  assert(!bounded || allows(next), 'numberCommitted: a clamped value is one the field accepts');
+  return String(next);
+}
+
+export function numberStepped(field: FieldDefinition, base: number, direction: 1 | -1, mods: { readonly shiftKey: boolean; readonly altKey: boolean }): string {
+  assert(Number.isFinite(base), 'numberStepped: steps from a number');
+  const grain = field.step;
+  const unit = grain ?? 1;
+  let size = unit;
+  if (mods.shiftKey) {
+    size = unit * 10;
+  } else if (mods.altKey) {
+    size = grain === undefined ? 0.1 : grain;
+  }
+  const next = Math.round((base + direction * size) * 1e6) / 1e6;
+  const { bounded, allows, clamp } = numberControlBounds(field);
+  const stepped = bounded ? clamp(next) : next;
+  assert(!bounded || allows(stepped), 'numberStepped: a step lands inside the range');
+  return String(stepped);
+}
+
 export function hexOfColor(text: string): string | undefined {
   const match = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text.trim()) ?? undefined;
   const digits = match?.[1];

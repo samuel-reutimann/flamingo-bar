@@ -1,13 +1,5 @@
 import type { PreloadBridge } from '../../shared/ipc/preloadApi';
-// The renderer's typed face of window.avb. Raw IPC results are unknown; every
-// call through here is parsed by the contract layer (shared/) before any
-// renderer code sees it. A contract violation throws — a malformed payload is
-// a programmer error (AGENTS.md §9), and crashing next to the channel beats
-// corrupting the tree twenty renders later.
-//
-// New and converted code imports from here, not from window.avb.
 
-// Vite consumes the ESM sources; dist/shared is CommonJS for Electron and Node.
 import { toProjectPath, toFilePath } from '../../shared/core/brand';
 import { parseScanResult, type ScanResult } from '../../shared/properties/projectScan';
 import { parsePageReadResult, type ParsePageResult } from '../../shared/page/pageNode';
@@ -21,7 +13,6 @@ import {
   type ResolvePathResult,
 } from '../../shared/ipc/ipcContract';
 
-// Raw results stay unknown. Renderer boundary modules parse them before use.
 declare global {
   interface Window {
     avb: PreloadBridge;

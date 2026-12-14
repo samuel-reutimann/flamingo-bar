@@ -1,6 +1,3 @@
-// Between CSS units and canvas percent: a unit's pixels, a coordinate or an
-// expression on the canvas and back, and where a raw shape's handles sit
-// (ClipPath.tsx).
 
 import {
   type Point,
@@ -172,7 +169,6 @@ export function rawEditableHandlePoint(editable: RawEditableClipPath, handle: Ha
   return rawInsetHandlePoint(editable, handle, canvas);
 }
 
-// Where a raw inset's edge or corner-radius handle sits on the canvas.
 export function rawInsetHandlePoint(editable: Extract<RawEditableClipPath, { kind: 'inset' }>, handle: HandleTarget, canvas: HTMLElement): Point | undefined {
   const box = rawInsetBox(editable, canvas);
   if (handle.kind === 'inset-top') {
@@ -261,7 +257,6 @@ export function rawEditableHandleCssPoint(editable: RawEditableClipPath, handle:
   return rawInsetHandleCssPoint(editable, handle);
 }
 
-// Where a raw inset's edge or corner-radius handle sits, as CSS the preview resolves.
 export function rawInsetHandleCssPoint(editable: Extract<RawEditableClipPath, { kind: 'inset' }>, handle: HandleTarget): { x: string; y: string } | undefined {
   const left = cssUnitValueToken(editable.left);
   const top = cssUnitValueToken(editable.top);

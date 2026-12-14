@@ -1,25 +1,10 @@
-// A content collection's settings, carried through the project: the schema in
-// the content config (astroSchemaEdit.ts), the entries that hold its fields,
-// and the code that names it.
-//
-//   rename a field       its key in the config, in every entry, and where code
-//                        that reads this collection reads it (`.data.old`,
-//                        `data["old"]`, `["old"]`)
-//   remove a field       from the config, and its value from every entry
-//   rename a collection  its key in the config; a glob collection whose folder
-//                        bears its name moves with it; and every
-//                        `getCollection('old')`, `getEntry`, `getEntries`,
-//                        `reference('old')` and `CollectionEntry<'old'>` in src
-//
-// Code is matched by those forms, not understood: a field read through a
-// variable the matcher cannot see keeps its old name, and the count of files
-// changed is reported so the person can check.
 
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { assert } from '../../shared/core/assert';
 import type { CollectionSettings, SettingsChange } from '../../shared/properties/collectionSettings';
+import { DescribedError } from '../../shared/properties/describedError';
 import { createProjectText, writeProjectText } from '../../../../src/features/cms/cmsHost';
 import { cmsSourcePath } from '../lib/contentPaths';
 import type { AstroRemoteHost } from './astroRemoteService';
@@ -27,22 +12,17 @@ import { editCollectionSchema, readCollectionSchema } from './astroSchemaEdit';
 import { configPathOf } from './contentConfig';
 import { listEntries, writeEntry, type ContentCollection, type Entry } from './contentEntries';
 
-const SOURCE_FILES_MAX = 5000;
-const SOURCE_FILE_BYTES_MAX = 2 * 1024 * 1024;
-const SOURCE_DEPTH_MAX = 24;
 const CODE_FILE = /\.(astro|[cm]?[jt]sx?)$/i;
 
-/** A collection's settings as the config states them. */
 export function readCollectionSettings(projectPath: string, name: string): CollectionSettings {
   const { text } = configText(projectPath);
   const read = readCollectionSchema(text, name);
   if (!read.ok) {
-    throw new Error(read.error);
+    throw new DescribedError(read.error);
   }
   return { name, source: read.value.source, fields: read.value.fields };
 }
 
-/** Makes `change` to the collection, its entries and the code that names it. */
 export async function changeCollectionSettings(
   projectPath: string,
   host: AstroRemoteHost,
@@ -55,10 +35,9 @@ export async function changeCollectionSettings(
   }
   const edit = editCollectionSchema(config.text, name, change);
   if (!edit.ok) {
-    throw new Error(edit.error);
+    throw new DescribedError(edit.error);
   }
   const collection = (await host.readConfig()).collections.find((each) => each.name === name);
-  // Entries first: a failure there leaves the config naming what the entries still hold.
   if (collection !== undefined && change.kind === 'renameField') {
     migrateEntries(projectPath, collection, { from: change.from, to: change.to });
   }
@@ -79,8 +58,6 @@ export async function changeCollectionSettings(
   return readCollectionSettings(projectPath, renamed);
 }
 
-// A collection removed: the fields of other collections that point at it, with their
-// values; its entries, to the Trash; and code that reads it, given nothing to read.
 async function deleteCollection(
   projectPath: string,
   host: AstroRemoteHost,
@@ -89,7 +66,7 @@ async function deleteCollection(
   const { name, config } = request;
   const edit = editCollectionSchema(config.text, name, { kind: 'deleteCollection' });
   if (!edit.ok) {
-    throw new Error(edit.error);
+    throw new DescribedError(edit.error);
   }
   const collections = (await host.readConfig()).collections;
   for (const other of collections.filter((each) => each.name !== name)) {
@@ -108,7 +85,6 @@ async function deleteCollection(
   return { name, source: undefined, fields: [] };
 }
 
-// The files a collection's entries live in: a glob's own files, or a loader's data file.
 function entryFiles(projectPath: string, collection: ContentCollection): readonly string[] {
   const loader = collection.loader;
   if (loader?.kind === 'glob') {
@@ -122,11 +98,6 @@ function entryFiles(projectPath: string, collection: ContentCollection): readonl
   return [];
 }
 
-/**
- * Code reading a deleted collection given nothing to read, so the site still
- * builds: its list calls an empty list, an entry call no entry, its entry type any.
- * A call whose arguments hold parentheses (a filter function) is left as written.
- */
 export function unlinkCollectionIn(source: string, name: string): string {
   const quoted = `(['"\`])${escape(name)}\\1`;
   return source
@@ -149,7 +120,6 @@ function configText(projectPath: string): {
   return { rel: found.rel, abs, text: fs.readFileSync(abs, 'utf8') };
 }
 
-// Renames (or, with no `to`, removes) a key in every entry holding it, one write per file.
 function migrateEntries(projectPath: string, collection: ContentCollection, key: { readonly from: string; readonly to: string | undefined }): void {
   const byFile = new Map<string, Entry[]>();
   for (const entry of listEntries(projectPath, collection).entries) {
@@ -164,10 +134,8 @@ function migrateEntries(projectPath: string, collection: ContentCollection, key:
     );
     writeEntry(projectPath, { file, locator: [] }, edits);
   }
-  assert(byFile.size <= SOURCE_FILES_MAX * 10, 'A migration writes bounded files');
 }
 
-// A glob collection's files, moved to its renamed folder; the old ones go to the Trash.
 async function moveFolder(projectPath: string, host: AstroRemoteHost, move: { readonly from: string; readonly to: string }): Promise<void> {
   const from = cmsSourcePath(projectPath, move.from);
   const to = cmsSourcePath(projectPath, move.to);
@@ -183,16 +151,12 @@ async function moveFolder(projectPath: string, host: AstroRemoteHost, move: { re
   fs.mkdirSync(to, { recursive: true });
 }
 
-// Every code file under src, bounded; the config itself is edited on its own.
 function rewriteSources(projectPath: string, configRel: string, rewrite: (source: string) => string): number {
   let changed = 0;
   const root = cmsSourcePath(projectPath, 'src');
   for (const rel of filesUnder(root).filter((file) => CODE_FILE.test(file))) {
     const abs = path.join(root, rel);
     if (path.relative(projectPath, abs).split(path.sep).join('/') === configRel) {
-      continue;
-    }
-    if (fs.statSync(abs).size > SOURCE_FILE_BYTES_MAX) {
       continue;
     }
     const before = fs.readFileSync(abs, 'utf8');
@@ -205,7 +169,6 @@ function rewriteSources(projectPath: string, configRel: string, rewrite: (source
   return changed;
 }
 
-// The calls that name a collection by its first argument.
 const COLLECTION_CALLS = `(${[
   'getCollection',
   'getEntry',
@@ -217,7 +180,6 @@ const COLLECTION_CALLS = `(${[
   'reference',
 ].join('|')})`;
 
-/** Code naming collection `from` by its name, renamed to `to`. */
 export function renameCollectionIn(source: string, from: string, to: string): string {
   const name = escape(from);
   return source
@@ -226,11 +188,6 @@ export function renameCollectionIn(source: string, from: string, to: string): st
     .replace(new RegExp(`(CollectionEntry<\\s*)(['"])${name}\\2`, 'g'), `$1$2${to}$2`);
 }
 
-/**
- * Code fetching entry `from` of `collection` by its id, renamed to `to`:
- * `getEntry('stats', 'old')` and its siblings, and `{ collection: 'stats', id: 'old' }`.
- * A reference field's value is an entry's own data, renamed with the entry (contentRefs.ts).
- */
 export function renameEntryIn(source: string, rename: { readonly collection: string; readonly from: string; readonly to: string }): string {
   assert(rename.from !== '', 'A rename names the id it changes');
   assert(rename.to !== '', 'A rename names the id it makes');
@@ -238,25 +195,20 @@ export function renameEntryIn(source: string, rename: { readonly collection: str
   const from = escape(rename.from);
   const calls = `((?:getEntry|getEntryBySlug|getDataEntryById|getLiveEntry)\\(\\s*(['"\`])${name}\\2\\s*,\\s*)(['"\`])${from}\\3`;
   const objects = `(collection:\\s*(['"\`])${name}\\2\\s*,\\s*(?:id|slug):\\s*)(['"\`])${from}\\3`;
-  // A function, so nothing in the new id is read as a replacement pattern.
   const swap = (_match: string, head: string, _collectionQuote: string, quote: string): string => `${head}${quote}${rename.to}${quote}`;
   return source.replace(new RegExp(calls, 'g'), swap).replace(new RegExp(objects, 'g'), swap);
 }
 
-/** Renames entry `from` of `collection` in every code file under src; how many files changed. */
 export function renameEntryInSources(projectPath: string, rename: { readonly collection: string; readonly from: string; readonly to: string }): number {
   const config = configPathOf(projectPath);
   return rewriteSources(projectPath, config?.rel ?? '', (source) => renameEntryIn(source, rename));
 }
 
-/** Whether code reads collection `name`, so its field reads can be renamed. */
 export function namesCollection(source: string, name: string): boolean {
-  // The calls' pattern holds the first group, so the quote is the second there, the first here.
   const escaped = escape(name);
   return new RegExp(`${COLLECTION_CALLS}\\(\\s*(['"\`])${escaped}\\2`).test(source) || new RegExp(`CollectionEntry<\\s*(['"\`])${escaped}\\1`).test(source);
 }
 
-/** A field's reads renamed: `.data.old`, `data["old"]`, and `["old"]` where it is quoted. */
 export function renameFieldIn(source: string, from: string, to: string): string {
   const name = escape(from);
   const identifier = /^[A-Za-z_$][\w$]*$/;
@@ -269,27 +221,24 @@ function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Files below `root`, as relative paths, without dot folders or node_modules; bounded.
 function filesUnder(root: string): string[] {
   const out: string[] = [];
-  const pending: { readonly directory: string; readonly depth: number }[] = [{ directory: root, depth: 0 }];
-  while (pending.length > 0 && out.length < SOURCE_FILES_MAX) {
-    const next = pending.pop();
-    if (next === undefined || next.depth > SOURCE_DEPTH_MAX || !fs.existsSync(next.directory)) {
+  const pending: string[] = [root];
+  for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
+    if (!fs.existsSync(directory)) {
       continue;
     }
-    for (const entry of fs.readdirSync(next.directory, { withFileTypes: true })) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules') {
         continue;
       }
-      const full = path.join(next.directory, entry.name);
+      const full = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        pending.push({ directory: full, depth: next.depth + 1 });
-      } else if (out.length < SOURCE_FILES_MAX) {
+        pending.push(full);
+      } else {
         out.push(path.relative(root, full));
       }
     }
   }
-  assert(out.length <= SOURCE_FILES_MAX, 'A scan reads bounded files');
   return out;
 }

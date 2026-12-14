@@ -4,13 +4,6 @@ import { GUIDE_NUMBER_OPACITY, guideColumns, type ResolvedGuide } from './guideM
 import type { GuideSettings } from './guideModel';
 import './guide.css';
 
-// The column guide over the preview: full-height columns pinned to the visible
-// part of the page, numbered along the bottom. It is drawn in the overlay
-// layer, before the outlines (PreviewPane.tsx), so every selection and spacing
-// band paints over it; like the rest of that layer it never takes a click.
-//
-// Its geometry is in the frame's CSS pixels; the layer is in screen pixels, so
-// every box is scaled here, exactly as the outlines are.
 export function GuideOverlay({
   guide,
   settings,

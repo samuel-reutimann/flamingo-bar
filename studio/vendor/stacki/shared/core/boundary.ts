@@ -1,12 +1,7 @@
-// Small bounded parsers shared by IPC and disk readers. Parsers construct typed
-// values; no library or assertion is needed to trust a field after this boundary.
 import { toDigest, type Digest } from './brand';
 import { LIMITS } from './limits';
 import { toArray, toRecord } from './record';
 
-// The wire bounds, named for these parsers. The numbers live in limits.ts so a
-// disk reader and the IPC field that carries what it read answer to one bound
-// (a 5 MiB copy here once refused files the 10 MB readers accepted).
 export const BOUNDARY_LIMITS = {
   textLengthMax: LIMITS.ipcFieldCharsMax,
   pathLengthMax: LIMITS.ipcPathCharsMax,
@@ -16,8 +11,6 @@ export const BOUNDARY_LIMITS = {
 
 export type Parser<T> = (input: unknown) => T;
 export type Parsed<P> = P extends Parser<infer T> ? T : never;
-// `null` here is a JSON value a project's data files hold, not absence: a content
-// entry's `null` field must round-trip to the file as `null`.
 // eslint-disable-next-line stacki/no-null -- JSON null is data in project files, not absence
 export type Data = undefined | null | boolean | number | string | Data[] | DataRecord;
 export interface DataRecord {
@@ -76,8 +69,6 @@ export function optional<T>(parse: Parser<T>): Parser<T | undefined> {
   return (input) => (input === undefined ? undefined : parse(input));
 }
 
-// For external producers that write `null` themselves (a project iframe's
-// messages, legacy payloads). Our own results say absence with `undefined`.
 // eslint-disable-next-line stacki/no-null -- parses producers outside our types that send null
 export function nullable<T>(parse: Parser<T>): Parser<T | null> {
   return (input) => (input === null ? input : parse(input));
@@ -124,7 +115,6 @@ export function object<S extends Shape>(shape: S): Parser<ShapeValue<S>> {
         result[key] = value;
       }
     }
-    // Each declared field was parsed above, and the shape controls the keys.
     return result as ShapeValue<S>;
   };
 }
@@ -134,7 +124,6 @@ export function dictionary<T>(parse: Parser<T>): Parser<Record<string, T>> {
 }
 
 export function data(input: unknown): Data {
-  // A per-message node budget also bounds wide nested objects, not just depth.
   let remaining = BOUNDARY_LIMITS.itemsMax;
   const visit = (value: unknown, depth: number): Data => {
     if (--remaining < 0) {
@@ -175,6 +164,5 @@ type DefinedFields<T> = {
 } & { readonly [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined> };
 
 export function definedFields<T extends Readonly<Record<string, unknown>>>(source: T): DefinedFields<T> {
-  // Dropping undefined keys makes explicit options safe for exact optional types.
   return Object.fromEntries(Object.entries(source).filter(([, value]) => value !== undefined)) as DefinedFields<T>;
 }

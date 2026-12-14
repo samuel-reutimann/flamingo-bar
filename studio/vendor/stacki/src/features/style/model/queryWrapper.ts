@@ -1,58 +1,33 @@
-// Where an authored query is written, and the style context each place is.
-//
-// A query written at the top level of a stylesheet and the same query nested
-// inside `.layout { }` are different places: the nested one only reaches
-// `.layout` and what sits inside it, and a rule written into it is written
-// inside `.layout`. So each is its own context in the dropdown, keyed by WHERE
-// the block is, not by the selected element's styles. A top-level query keeps
-// its old key (its at-rule chain, `@media (width < 42rem)`); a nested one is
-// keyed `<wrapper> { <chain> }` (`.layout { @media (width < 42rem) }`), which no
-// top-level key can equal (those start with `@`), and which reads back into its
-// two halves (nestedQueryOfKey) because neither half can hold a brace.
-//
-// The placement comes from the parsed stylesheets' own postcss nodes: the rules
-// enclosing the innermost query, resolved through CSS nesting
-// (css.ts resolveSelectorChain), are the wrapper.
 
 import { AtRule, Rule, type ChildNode, type Container, type Document } from 'postcss';
 import { assert } from '../../../../shared/core/assert';
 import { LIMITS } from '../../../../shared/core/limits';
 import type { RuleModel } from './cascade';
-import { resolveSelectorChain, type BlockPlacement, type NestStep } from './css';
-import { contextKeyOf, indexContexts, type ContextInfo, type ContextKey, type StyleContext } from './resolved';
+import { listAtRuleBlocks, resolveSelectorChain, type BlockPlacement, type NestStep } from './css';
+import { contextKeyOf, indexContexts, ruleOnLayer, type ContextInfo, type ContextKey, type PanelLayer, type StyleContext } from './resolved';
+import { selectorListMembers } from './selectorParse';
 import type { ParsedRule } from './styleTypes';
+import type { EmbedDocument } from './webflow';
 
 export type { BlockPlacement } from './css';
 
-// The at-rules that open a style context (the same three css.ts walks into).
 const CONDITIONAL_AT_RULES: ReadonlySet<string> = new Set(['media', 'supports', 'container']);
 
-// The text between a nested key's wrapper and its chain, and after the chain.
 const NESTED_KEY_OPEN = ' { ';
 const NESTED_KEY_CLOSE = ' }';
-// Around the stylesheet a context's block is written in. The same query in two
-// stylesheets is two places, so two rows: the key ends with the source's key
-// (`@media (width < 50rem) ⟦astro:/p/Button.astro⟧`). Neither bracket can occur
-// in a selector, a query or a source key, so the last opening splits it.
 const SOURCE_KEY_OPEN = ' ⟦';
 const SOURCE_KEY_CLOSE = '⟧';
 
-/**
- * Where a rule's innermost query sits: `top-level` when no rule encloses it, or
- * `nested` with the selector the enclosing rules resolve to (`.layout`,
- * `.layout .card`). `none` when the rule is in no query at all.
- */
 export type QueryPlacement = { readonly kind: 'none' } | BlockPlacement;
 
-/** A nested query context's two halves. */
 export type NestedQuery = { readonly wrapper: string; readonly atContext: string };
 
-/** A context key's place (Base, a breakpoint, or a placed query key) and the
- *  stylesheet it names, when it names one. Typed queries, not yet written
- *  anywhere, name none. */
+export type QuerySelectorIndex = ReadonlyMap<ContextKey, readonly string[]>;
+
+const WRITTEN_OUT_SELECTORS = 256;
+
 export type SourcedKey = { readonly placed: ContextKey; readonly source: string | undefined };
 
-/** The key of a query placed in one stylesheet. */
 export function sourcedContextKey(placed: ContextKey, source: string): ContextKey {
   assert(placed.length > 0, 'sourcedContextKey: Base is not a query of one stylesheet');
   assert(source.length > 0, 'sourcedContextKey: a source has a key');
@@ -60,7 +35,6 @@ export function sourcedContextKey(placed: ContextKey, source: string): ContextKe
   return `${placed}${SOURCE_KEY_OPEN}${source}${SOURCE_KEY_CLOSE}`;
 }
 
-/** A context key's placed part and its stylesheet. */
 export function splitSourcedKey(key: ContextKey): SourcedKey {
   if (!key.endsWith(SOURCE_KEY_CLOSE)) {
     return { placed: key, source: undefined };
@@ -79,8 +53,6 @@ export function queryPlacementOf(rule: ParsedRule): QueryPlacement {
   if (rule.atContext.length === 0) {
     return { kind: 'none' };
   }
-  // A nested query's own bare declarations are carried by the at-rule node itself
-  // (css.ts binds the rule to it), so the search starts at the node, not above it.
   const query = innermostQuery(rule.node);
   assert(query !== undefined, 'queryPlacementOf: a rule with an at-context sits inside a query');
   const wrapper = resolveSelectorChain(enclosingSelectors(query));
@@ -90,7 +62,6 @@ export function queryPlacementOf(rule: ParsedRule): QueryPlacement {
   return { kind: 'nested', wrapper };
 }
 
-/** The dropdown key of a query written at `placement`. */
 export function placedContextKey(atContext: string, placement: BlockPlacement): ContextKey {
   assert(atContext.startsWith('@'), 'placedContextKey: an at-context names a query');
   switch (placement.kind) {
@@ -109,7 +80,6 @@ export function placedContextKey(atContext: string, placement: BlockPlacement): 
   }
 }
 
-/** The context key a rule sits in: '' for Base, else its query and placement. */
 export function ruleContextKey(rule: ParsedRule): ContextKey {
   const placement = queryPlacementOf(rule);
   switch (placement.kind) {
@@ -125,7 +95,6 @@ export function ruleContextKey(rule: ParsedRule): ContextKey {
   }
 }
 
-/** A nested context key's wrapper and chain, or undefined for any other key. */
 export function nestedQueryOfKey(sourcedKey: ContextKey): NestedQuery | undefined {
   const key = splitSourcedKey(sourcedKey).placed;
   if (key.length === 0 || key.startsWith('@') || key.startsWith('bp:')) {
@@ -134,8 +103,6 @@ export function nestedQueryOfKey(sourcedKey: ContextKey): NestedQuery | undefine
   if (!key.endsWith(NESTED_KEY_CLOSE)) {
     return undefined;
   }
-  // The chain holds no brace (a brace would have opened a block), so the last
-  // opening is the one between the halves, whatever the wrapper holds.
   const split = key.lastIndexOf(NESTED_KEY_OPEN);
   if (split <= 0) {
     return undefined;
@@ -149,15 +116,11 @@ export function nestedQueryOfKey(sourcedKey: ContextKey): NestedQuery | undefine
   return { wrapper, atContext };
 }
 
-/** The key a rule sits at, with its stylesheet: '' for Base. */
 export function ruleSourcedContextKey(rule: ParsedRule): ContextKey {
   const placed = ruleContextKey(rule);
   return placed === '' ? '' : sourcedContextKey(placed, rule.embedKey);
 }
 
-/** Where a context's embed rules must sit: the placed key and the stylesheet.
- *  A breakpoint row (`bp:<id>`) stands for its query at the top level, in any
- *  stylesheet. Undefined for a context with no embed query. */
 export function contextPlacement(context: Pick<StyleContext, 'key' | 'embedAtContext'>): SourcedKey | undefined {
   const atContext = context.embedAtContext;
   if (atContext === undefined || atContext === '') {
@@ -169,12 +132,6 @@ export function contextPlacement(context: Pick<StyleContext, 'key' | 'embedAtCon
   return splitSourcedKey(context.key);
 }
 
-/**
- * The element's matched rules as one context sees them: a rule in the same query
- * written at another place is dropped, so a nested context neither shows nor
- * edits the top-level block's rules, and the other way round. Rules in other
- * queries, and Base, are kept as they were.
- */
 export function modelForContext(model: RuleModel, context: Pick<StyleContext, 'key' | 'embedAtContext'>): RuleModel {
   const placement = contextPlacement(context);
   const atContext = context.embedAtContext;
@@ -197,11 +154,10 @@ export function modelForContext(model: RuleModel, context: Pick<StyleContext, 'k
   return { base, conditional, matchedRuleCount: base.length + conditional.length };
 }
 
-/** The placed contexts, each in its stylesheet, the element has at least one declaration in. */
-export function contextKeysWithStyles(model: RuleModel): ReadonlySet<ContextKey> {
+export function contextKeysWithStyles(model: RuleModel, layer: PanelLayer = ''): ReadonlySet<ContextKey> {
   const keys = new Set<ContextKey>();
   for (const entry of [...model.base, ...model.conditional]) {
-    if (entry.rule.declarations.length === 0) {
+    if (entry.rule.declarations.length === 0 || !ruleOnLayer(entry, layer)) {
       continue;
     }
     const key = ruleSourcedContextKey(entry.rule);
@@ -213,28 +169,59 @@ export function contextKeysWithStyles(model: RuleModel): ReadonlySet<ContextKey>
   return keys;
 }
 
-/**
- * The dropdown's per-row summary (dot, combos, wrapper line), each row read
- * through its own placement: a nested row's dot says whether the element has
- * styles in THAT block, not in the same query somewhere else.
- */
-export function indexPlacedContexts(model: RuleModel, contexts: readonly StyleContext[]): ContextInfo[] {
+export function querySelectorsOf(query: AtRule): readonly string[] {
+  const selectors = new Set<string>();
+  collectQuerySelectors(query, { chain: [], expansion: 1, depth: 0 }, selectors);
+  return [...selectors];
+}
+
+export function indexQuerySelectors(documents: readonly Pick<EmbedDocument, 'source' | 'regions'>[]): QuerySelectorIndex {
+  const merged = new Map<ContextKey, Set<string>>();
+  const ordered = [...documents].sort((left, right) => left.source.order - right.source.order);
+  for (const embedDocument of ordered) {
+    for (const region of embedDocument.regions) {
+      for (const block of listAtRuleBlocks(region)) {
+        const placed = placedContextKey(block.atContext.join(' › '), block.placement);
+        const selectors = querySelectorsOf(block.node);
+        mergeQuerySelectors(merged, placed, selectors);
+        mergeQuerySelectors(merged, sourcedContextKey(placed, embedDocument.source.key), selectors);
+      }
+    }
+  }
+  return new Map([...merged].map(([key, selectors]) => [key, [...selectors]]));
+}
+
+export function selectorsInContext(index: QuerySelectorIndex, context: Pick<StyleContext, 'key' | 'embedAtContext'>): readonly string[] {
+  const placement = contextPlacement(context);
+  if (placement === undefined) {
+    return [];
+  }
+  const key = placement.source === undefined ? placement.placed : sourcedContextKey(placement.placed, placement.source);
+  return index.get(key) ?? [];
+}
+
+export function indexPlacedContexts(
+  model: RuleModel,
+  contexts: readonly StyleContext[],
+  selectorIndex: QuerySelectorIndex,
+  layer: PanelLayer = '',
+): ContextInfo[] {
   const infos = contexts.map((context): ContextInfo => {
     const atContext = context.embedAtContext;
     const nested = nestedQueryOfKey(context.key);
-    const wrapper = nested === undefined ? {} : { wrapper: nested.wrapper };
+    const selectors = selectorsInContext(selectorIndex, context);
+    const place = { ...(nested === undefined ? {} : { wrapper: nested.wrapper }), ...(selectors.length === 0 ? {} : { querySelectors: selectors }) };
     if (atContext === undefined) {
-      return { key: context.key, hasStyles: false, styledCombos: [], bestTokens: undefined, ...wrapper };
+      return { key: context.key, hasStyles: false, styledCombos: [], bestTokens: undefined, ...place };
     }
-    const [info] = indexContexts(modelForContext(model, context), [atContext]);
+    const [info] = indexContexts(modelForContext(model, context), [atContext], layer);
     assert(info !== undefined, 'indexPlacedContexts: one summary per asked context');
-    return { ...info, key: context.key, ...wrapper };
+    return { ...info, key: context.key, ...place };
   });
   assert(infos.length === contexts.length, 'indexPlacedContexts: one summary per row');
   return infos;
 }
 
-/** A context key with one query in its chain renamed (the dropdown's pencil). */
 export function renameQueryInContextKey(sourcedKey: ContextKey, from: string, next: string): ContextKey {
   const { placed, source } = splitSourcedKey(sourcedKey);
   const renamed = renamePlacedKey(placed, from, next);
@@ -254,8 +241,6 @@ function renamePlacedKey(key: ContextKey, from: string, next: string): ContextKe
   return placedContextKey(swapChain(nested.atContext), { kind: 'nested', wrapper: nested.wrapper });
 }
 
-/** Where a typed nesting path (`.hero { @container (…) { .title } }`) puts its
- *  innermost query: the selectors before that query step are its wrapper. */
 export function placementOfPath(path: readonly NestStep[]): BlockPlacement {
   assert(path.length <= LIMITS.treeDepthMax, 'placementOfPath: a typed path is bounded');
   const selectors: string[] = [];
@@ -271,8 +256,59 @@ export function placementOfPath(path: readonly NestStep[]): BlockPlacement {
   return wrapper.length === 0 ? { kind: 'top-level' } : { kind: 'nested', wrapper };
 }
 
-// The nearest conditional at-rule at or above `node`. Bounded by the tree depth
-// limit css.ts parses to, so a malformed parent chain cannot spin.
+function collectQuerySelectors(
+  container: AtRule | Rule,
+  { chain, expansion, depth }: { readonly chain: readonly string[]; readonly expansion: number; readonly depth: number },
+  selectors: Set<string>,
+): void {
+  if (depth >= LIMITS.treeDepthMax) {
+    return;
+  }
+  container.each((child: ChildNode) => {
+    if (child.type === 'atrule') {
+      if (child.name.toLowerCase() === 'layer') {
+        collectQuerySelectors(child, { chain, expansion, depth: depth + 1 }, selectors);
+      }
+      return;
+    }
+    if (child.type !== 'rule') {
+      return;
+    }
+    const nextChain = [...chain, child.selector.trim()];
+    const nextExpansion = expansion * selectorListMembers(child.selector).length;
+    if (ruleCarriesStyles(child)) {
+      if (nextExpansion <= WRITTEN_OUT_SELECTORS) {
+        addQuerySelectors(selectors, nextChain);
+      } else {
+        selectors.add(`${nextChain.join(' { ')}${' }'.repeat(nextChain.length - 1)}`);
+      }
+    }
+    collectQuerySelectors(child, { chain: nextChain, expansion: nextExpansion, depth: depth + 1 }, selectors);
+  });
+}
+
+function addQuerySelectors(selectors: Set<string>, chain: readonly string[]): void {
+  const members = selectorListMembers(resolveSelectorChain(chain)).filter((member) => member.text !== '&');
+  for (const member of members) {
+    selectors.add(member.text);
+  }
+}
+
+function ruleCarriesStyles(rule: Rule): boolean {
+  if (rule.some((node) => node.type === 'decl')) {
+    return true;
+  }
+  return rule.every((node) => node.type === 'comment');
+}
+
+function mergeQuerySelectors(merged: Map<ContextKey, Set<string>>, key: ContextKey, selectors: readonly string[]): void {
+  const entries = merged.get(key) ?? new Set<string>();
+  for (const selector of selectors) {
+    entries.add(selector);
+  }
+  merged.set(key, entries);
+}
+
 function innermostQuery(node: ChildNode): ChildNode | undefined {
   let current: ChildNode | Container | Document | undefined = node;
   for (let depth = 0; depth <= LIMITS.treeDepthMax; depth += 1) {
@@ -287,9 +323,6 @@ function innermostQuery(node: ChildNode): ChildNode | undefined {
   assert(false, 'innermostQuery: the parent chain is deeper than the tree depth limit');
 }
 
-// The raw selectors of every rule enclosing `query`, outermost first, across
-// any queries between them: `.a { @media x { .b { @media y { … } } } }` is
-// reached only inside `.a .b`, so both are its wrapper.
 function enclosingSelectors(query: ChildNode): string[] {
   const selectors: string[] = [];
   let current: Container | Document | undefined = query.parent;

@@ -7,38 +7,26 @@ import type { Extension, Range } from '@codemirror/state';
 import type { Completion, CompletionContext } from '@codemirror/autocomplete';
 import type { TemplateHole } from '../editor/bindings';
 import { assert } from '../../shared/core/assert';
+import { codeIndentExtensions, codeIndentSettings } from './codeEditorIndent';
+import { editCodeView, openCodeView, sourceCodeView, type CodeView } from './codeIndentView';
+import { codeLineClassifier } from './codeLineRoles';
 import { LIMITS } from '../../shared/core/limits';
-import { EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { Annotation, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { html } from '@codemirror/lang-html';
 import { javascript } from '@codemirror/lang-javascript';
 import { history, historyKeymap, defaultKeymap } from '@codemirror/commands';
 import { autocompletion, completionKeymap } from '@codemirror/autocomplete';
 import { appTheme, appHighlight } from './CodeEditor';
+import { snippetTarget, useFieldFormat } from './codeFormat/fieldFormat';
 
-// The data inside an expression, drawn as chips. They are marks, not widgets:
-// the text underneath stays text, so the value is always exactly what is typed
-// and everything around a chip — `.filter(…)`, `[1]`, a whole ternary — is
-// ordinary code in an ordinary field. Clicking one opens whatever picker the
-// caller gave it.
-//
-// Which text is a chip is the caller's to say: a loop's Data field marks the
-// name at the front (the list being looped over), a prop's code field marks
-// every `${…}` hole in it. So what arrives here is a function from the text to
-// the ranges, re-run on every edit rather than mapped through it — a chip whose
-// name is typed away stops being a chip, which is the honest answer.
 export type ChipsOf = (text: string) => readonly TemplateHole[] | undefined;
 const setChips = StateEffect.define<ChipsOf | undefined>();
 
+const syncedValue = Annotation.define<true>();
+const typedHere = (transaction: Transaction): boolean => transaction.docChanged && transaction.annotation(syncedValue) !== true;
+
 const chipMark = Decoration.mark({ class: 'cm-chip' });
 
-// A chip drawn INSTEAD of its text, for a range that is more than the name it
-// means: `${maxWidth}` is one value, and the `${`/`}` around it is the syntax
-// that puts it in a template, not part of what it names. It wears `expr-chip`,
-// the class every other chip in the app wears, so it is the same object rather
-// than something that resembles one.
-//
-// The text stays in the document underneath — the value written to the file is
-// still `${maxWidth}` — and the range is atomic, so the caret steps over the
-// chip as one thing instead of into the middle of a name.
 class ChipWidget extends WidgetType {
   constructor(private readonly label: string) {
     super();
@@ -52,15 +40,11 @@ class ChipWidget extends WidgetType {
     span.textContent = this.label;
     return span;
   }
-  // The press has to reach the editor's own handler, which is what opens the
-  // picker.
   override ignoreEvent() {
     return false;
   }
 }
 
-// The function itself, kept in state so the decorations can be rebuilt from any
-// transaction — including ones that only changed the document.
 const chipsOfField = StateField.define<ChipsOf | undefined>({
   create: () => undefined,
   update(value, tr) {
@@ -73,11 +57,6 @@ const chipsOfField = StateField.define<ChipsOf | undefined>({
   },
 });
 
-// Two kinds, decided by the range itself. A range whose text IS the path stays
-// a mark over live text: that is a loop's source, where what follows the name is
-// typed right next to it and the name has to stay typeable. A range carrying
-// syntax around the path is drawn as the path alone, the way a chip is drawn
-// everywhere else.
 function chipSets(state: EditorState): {
   readonly deco: DecorationSet;
   readonly atomic: DecorationSet;
@@ -93,8 +72,6 @@ function chipSets(state: EditorState): {
   assert(chips.length <= LIMITS.treeNodesMax, 'ExprInput: chip limit exceeded');
   for (const range of chips) {
     const { from, to, path } = range;
-    // A range that no longer fits the document is one the text moved out from
-    // under; dropping it is better than throwing.
     if (!(from >= 0 && to > from && to <= document.length)) {
       continue;
     }
@@ -120,11 +97,8 @@ const chipField = StateField.define({
   provide: (field) => EditorView.decorations.from(field, (sets) => sets.deco),
 });
 
-// The facet wants a function of the view, not a set — so it can't come from
-// `provide` above, which hands over the value itself.
 const chipsAreAtomic = EditorView.atomicRanges.of((view) => view.state.field(chipField).atomic);
 
-/** Ranges for a single piece of text — what a field with one chip in it wants. */
 const findOne =
   (text: string): ChipsOf =>
   (document) => {
@@ -132,13 +106,6 @@ const findOne =
     return at < 0 ? [] : [{ from: at, to: at + text.length, path: text }];
   };
 
-// A field that holds JavaScript — highlighted, but shaped like an input:
-// it grows with its content and Enter commits instead of adding a line.
-//
-// Uncontrolled after mount (like StyleEditor): the parent may reformat what
-// it stores, and feeding that back would fight every keystroke. External
-// changes are applied through `syncValue`, which only replaces the document
-// when the text genuinely differs from what's on screen.
 export interface ExprInputAPI {
   readonly replaceRange: (from: number, to: number, text: string) => string | undefined;
   readonly insert: (text: string) => string | undefined;
@@ -153,17 +120,23 @@ export interface ExprInputProps {
   readonly invalid?: boolean;
   readonly multiline?: boolean;
   readonly wrap?: boolean;
+  readonly singleLine?: boolean;
   readonly className?: string;
   readonly chip?: string;
   readonly chipsOf?: ChipsOf | undefined;
   readonly onChipClick?: (range: TemplateHole | undefined) => void;
   readonly apiRef?: MutableRefObject<ExprInputAPI | undefined>;
   readonly completions?: readonly Completion[];
+  readonly language?: 'html' | 'javascript' | 'typescript';
+  readonly syntax?: Extension | undefined;
+  readonly extensions?: Extension | undefined;
+  readonly ariaLabel?: string;
 }
 interface ExprRefs {
   readonly latest: MutableRefObject<ExprInputProps>;
   readonly view: MutableRefObject<EditorView | undefined>;
   readonly touched: MutableRefObject<boolean>;
+  readonly codeView: MutableRefObject<CodeView>;
 }
 
 export default function ExprInput(props: ExprInputProps) {
@@ -177,11 +150,15 @@ function EditableExprInput(props: ExprInputProps) {
   const latest = useRef(props);
   latest.current = props;
   const [initial] = useState(() => props);
+  const codeView = useRef(exprCodeView(initial, initial.value ?? ''));
+  const formatExtension = useFieldFormat(() =>
+    initial.multiline === true && initial.language !== 'html' && initial.syntax === undefined ? snippetTarget('expression', 'typescript') : undefined,
+  );
   useEffect(() => {
     const parent = hostRef.current;
     assert(parent !== null, 'ExprInput: mounted host exists');
     assert(view.current === undefined, 'ExprInput: only one editor owns the host');
-    const editor = exprCreate(parent, initial, { latest, view, touched });
+    const editor = exprCreate(parent, { ...initial, extensions: [initial.extensions ?? [], formatExtension] }, { latest, view, touched, codeView });
     view.current = editor;
     if (initial.autoFocus) {
       editor.focus();
@@ -190,9 +167,8 @@ function EditableExprInput(props: ExprInputProps) {
       editor.destroy();
       view.current = undefined;
     };
-  }, [initial]);
-  useExprAPI(props.apiRef, { latest, view, touched });
-  // External edits replace the document, so they also invalidate chip ranges.
+  }, [initial, formatExtension]);
+  useExprAPI(props.apiRef, { latest, view, touched, codeView });
   useEffect(() => {
     view.current?.dispatch({ effects: setChips.of(chipsOf || (chip ? findOne(chip) : undefined)) });
   }, [chip, chipsOf, syncValue]);
@@ -201,27 +177,36 @@ function EditableExprInput(props: ExprInputProps) {
     if (!editor || syncValue === undefined) {
       return;
     }
-    const current = editor.state.doc.toString();
-    if (syncValue !== current) {
-      // A value arriving from outside is not an edit made here: kept off the
-      // field's undo stack, so ⌘Z never undoes it back to a stale value.
-      editor.dispatch({ changes: { from: 0, to: current.length, insert: syncValue }, annotations: Transaction.addToHistory.of(false) });
+    if (syncValue !== codeView.current.source) {
+      codeView.current = exprCodeView(initial, syncValue);
+      editor.dispatch({
+        changes: { from: 0, to: editor.state.doc.length, insert: codeView.current.text },
+        annotations: [syncedValue.of(true), Transaction.addToHistory.of(false)],
+      });
     }
-  }, [syncValue]);
+  }, [initial, syncValue]);
   return <div ref={hostRef} className={`expr-input ${invalid ? 'invalid' : ''} ${className}`} />;
+}
+
+function exprCodeView(initial: ExprInputProps, value: string): CodeView {
+  const addressed = initial.chipsOf !== undefined || initial.apiRef !== undefined;
+  const plain = initial.chip !== undefined || ((!initial.multiline || addressed) && !value.includes('\n'));
+  const extent = value.includes('\n') ? 'block' : 'document';
+  return plain ? sourceCodeView(value) : openCodeView(value, { extent, classify: codeLineClassifier(initial.language) });
 }
 
 function exprCreate(parent: HTMLElement, initial: ExprInputProps, refs: ExprRefs): EditorView {
   return new EditorView({
     parent,
     state: EditorState.create({
-      doc: initial.value ?? '',
+      doc: refs.codeView.current.text,
       extensions: [
         history(),
         drawSelection(),
+        initial.multiline ? codeIndentExtensions() : codeIndentSettings(),
         keymap.of(exprKeys(initial, refs)),
-        javascript(),
-        // Scope is read at request time: frontmatter can change while this editor stays mounted.
+        initial.syntax ?? (initial.language === 'html' ? html() : javascript({ typescript: initial.language === 'typescript' })),
+        ...(initial.ariaLabel === undefined ? [] : [EditorView.contentAttributes.of({ 'aria-label': initial.ariaLabel })]),
         autocompletion({
           override: [(context) => exprCompletionSource(context, refs.latest.current)],
           icons: false,
@@ -231,20 +216,39 @@ function exprCreate(parent: HTMLElement, initial: ExprInputProps, refs: ExprRefs
         chipsOfField,
         chipField,
         chipsAreAtomic,
+        initial.extensions ?? [],
         appTheme,
         appHighlight,
         ...((initial.wrap ?? true) ? [EditorView.lineWrapping] : []),
         cmPlaceholder(initial.placeholder ?? ''),
         exprEvents(refs),
+        ...(initial.singleLine === true ? [singleLinePaste] : []),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            refs.latest.current.onChange?.(update.state.doc.toString());
+            if (!update.transactions.some(typedHere)) {
+              return;
+            }
+            const codeViewRef = refs.codeView;
+            codeViewRef.current = editCodeView(codeViewRef.current, update.state.doc.toString());
+            refs.latest.current.onChange?.(codeViewRef.current.source);
           }
         }),
       ],
     }),
   });
 }
+
+const singleLinePaste = EditorView.domEventHandlers({
+  paste: (event, view) => {
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    if (!/[\r\n]/.test(text)) {
+      return false;
+    }
+    event.preventDefault();
+    view.dispatch(view.state.replaceSelection(text.replace(/\s*[\r\n]+\s*/g, ' ')), { userEvent: 'input.paste', scrollIntoView: true });
+    return true;
+  },
+});
 
 function exprKeys(initial: ExprInputProps, refs: ExprRefs): readonly KeyBinding[] {
   if (initial.multiline) {
@@ -263,7 +267,6 @@ function exprKeys(initial: ExprInputProps, refs: ExprRefs): readonly KeyBinding[
   ];
 }
 
-// CodeMirror's side of the completions: it reads null, not undefined, as "none".
 function exprCompletionSource(context: CompletionContext, props: ExprInputProps) {
   // eslint-disable-next-line stacki/no-null -- CodeMirror reads null as "no completions".
   return exprCompletions(context, props) ?? null;
@@ -281,7 +284,6 @@ function exprCompletions(context: CompletionContext, props: ExprInputProps) {
   }
   const dot = before.text.lastIndexOf('.');
   const prefix = dot >= 0 ? before.text.slice(0, dot + 1) : '';
-  // After a dot, offer the property rather than repeating the complete path.
   const options = list
     .filter((entry) => entry.label.startsWith(prefix) && entry.label !== prefix)
     .map((entry) => ({
@@ -296,6 +298,15 @@ function exprCompletions(context: CompletionContext, props: ExprInputProps) {
   return { from: before.from + prefix.length, options, validFor: /^[\w$]*$/ };
 }
 
+function chipPosition(view: EditorView, chip: Element): number | undefined {
+  try {
+    return view.posAtDOM(chip);
+  } catch (error: unknown) {
+    void error;
+    return undefined;
+  }
+}
+
 function exprEvents(refs: ExprRefs): Extension {
   const touchedRef = refs.touched;
   return EditorView.domEventHandlers({
@@ -304,14 +315,15 @@ function exprEvents(refs: ExprRefs): Extension {
       if (!ElementType || !(event.target instanceof ElementType)) {
         return false;
       }
-      if (!event.target.closest('.cm-chip, .expr-chip')) {
+      const chip = event.target.closest('.cm-chip, .expr-chip');
+      if (!chip) {
         return false;
       }
       event.preventDefault();
-      const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+      const position = chipPosition(view, chip) ?? view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? undefined;
       const ranges = view.state.field(chipsOfField)?.(view.state.doc.toString()) || [];
       assert(ranges.length <= LIMITS.treeNodesMax, 'ExprInput: chip limit exceeded');
-      const hit = position === null ? undefined : ranges.find((range) => position >= range.from && position <= range.to);
+      const hit = position === undefined ? undefined : ranges.find((range) => position >= range.from && position <= range.to);
       refs.latest.current.onChipClick?.(hit || undefined);
       return true;
     },
@@ -320,7 +332,7 @@ function exprEvents(refs: ExprRefs): Extension {
       return false;
     },
     blur: () => {
-      refs.latest.current.onCommit?.(refs.view.current?.state.doc.toString() ?? '');
+      refs.latest.current.onCommit?.(refs.codeView.current.source);
       return false;
     },
   });
@@ -332,7 +344,7 @@ function useExprAPI(apiRef: ExprInputProps['apiRef'], refs: ExprRefs): void {
       return;
     }
     apiRef.current = {
-      replaceRange: (from, to, text) => exprReplace(refs.view.current, from, to, text),
+      replaceRange: (from, to, text) => (exprReplace(refs.view.current, from, to, text) === undefined ? undefined : refs.codeView.current.source),
       insert: (text) => {
         const view = refs.view.current;
         if (!view) {
@@ -340,9 +352,9 @@ function useExprAPI(apiRef: ExprInputProps['apiRef'], refs: ExprRefs): void {
         }
         const end = view.state.doc.length;
         const { from, to } = refs.touched.current ? view.state.selection.main : { from: end, to: end };
-        const value = exprReplace(view, from, to, text);
+        exprReplace(view, from, to, text);
         view.focus();
-        return value;
+        return refs.codeView.current.source;
       },
     };
     return () => {

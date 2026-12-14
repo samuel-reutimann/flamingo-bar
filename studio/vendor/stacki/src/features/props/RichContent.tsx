@@ -1,4 +1,13 @@
+import type { EntryRead } from '../../editor/entryQuery';
 import { assert } from '../../../shared/core/assert';
+import { pickerTree } from './pickerImports';
+import { LIMITS } from '../../../shared/core/limits';
+import { clipboardBlocks, clipboardContent, looksLikeMarkdown } from '../../../shared/page/paste/pasteSource';
+import { writePaste } from '../../../shared/page/paste/pasteWrite';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import type { Translator } from '../../lib/i18n/localeContext';
+import { pastedMarkdownHTML } from '../../../shared/page/paste/pasteMarkdown';
+import { reportPastedImagesFailed } from '../../ui/pastedImages';
 import Popup from '../../ui/Popup';
 import { dataPickerPosition } from './dataPickerPosition';
 import React, { useEffect, useRef, useState } from 'react';
@@ -7,12 +16,15 @@ import DataPicker from './DataPicker';
 import type { DataPickerProps } from './DataPicker';
 import type { DataOrigin } from './dataPickerModel';
 import type { NewPropHost } from './newPropModel';
-import { dataTree } from '../../editor/dataSuggest';
 import type { DataContext } from '../../editor/dataSuggest';
+import type { ImportNeed } from '../../editor/dataSample';
 import { resolvePick } from '../../editor/bindings';
 import { deleteChipAtCaret } from './chipKeys';
+import { richCopySelection, richPasteChips } from './richChipClipboard';
+import { markSelectedChips, richChipPress } from './richChipSelection';
+import './richChipSelection.css';
 import { insertAtRange } from './fieldFocus';
-import { LITERAL_ATTRIBUTE, nodesToHtml, isChippable } from './richContentModel';
+import { CARET_BREAK_ATTRIBUTE, LITERAL_ATTRIBUTE, isDOMElement, nodesToHtml, isChippable, withoutTrailingBreaks } from './richContentModel';
 import type { InlineNode } from './richContentModel';
 import { richApplyLink, richContentNodes, richExec, richReadStates, richWrapTag, type FormatState, type RichTarget } from './richFormat';
 import { RichFormatButtons, RichLinkField, richBubblePlace, type Bubble, type BubblePosition } from './RichFormatButtons';
@@ -22,12 +34,11 @@ export type { InlineNode } from './richContentModel';
 export interface RichContext extends DataContext {
   readonly entryNav?: DataPickerProps['entries'];
   readonly onStepItem?: DataPickerProps['onStepItem'];
-  /** Reads a collection's representative entry, or (with `index`) the entry at that position. */
   readonly onNeedSample?: (collection: string, index?: number) => void;
-  /** The file being bound, and the page it is shown on, for the picker's group headings. */
   readonly origin?: DataOrigin | undefined;
   readonly ensureQuery?: (collection: string) => string | undefined;
-  /** The open component, when the file being bound is one: its picker offers new props. */
+  readonly ensureImport?: (need: ImportNeed) => string | undefined;
+  readonly ensureEntry?: (entry: EntryRead) => string | undefined;
   readonly newProp?: NewPropHost | undefined;
 }
 export interface RichInsertAPI {
@@ -49,6 +60,8 @@ interface ChipMenu {
 export default function RichContent({ nodes, onChange, bindContext, insertRef }: RichContentProps) {
   const state = useRichState();
   const { hostRef } = state;
+  const translate = useTranslate();
+  const plainPaste = useRef(false);
   const emit = () => richEmit(state, onChange);
   const { onChipMouseDown, pickExpr } = richChipActions(state, emit);
   useRichSync(nodes, state);
@@ -62,30 +75,42 @@ export default function RichContent({ nodes, onChange, bindContext, insertRef }:
       <div
         ref={hostRef}
         className="rich-content"
+        data-app-undo=""
         contentEditable
         suppressContentEditableWarning
         spellCheck={false}
         onBlur={onBlur}
         onInput={emit}
-        // Plain text only: a paste from a page or a document would bring its
-        // fonts, sizes and markup into the content. Its line breaks stay as
-        // the <br> this field writes for Enter.
         onPaste={(event) => {
           event.preventDefault();
-          document.execCommand('insertHTML', false, plainPasteHTML(event.clipboardData.getData('text/plain')));
+          const plain = plainPaste.current;
+          plainPaste.current = false;
+          if (plain || !richPasteChips(event.clipboardData)) {
+            pasteInline(event.clipboardData, { plain, translate });
+          }
           emit();
+        }}
+        onCopy={(event) => {
+          if (hostRef.current !== null && richCopySelection(hostRef.current, event.clipboardData)) {
+            event.preventDefault();
+          }
+        }}
+        onCut={(event) => {
+          if (hostRef.current !== null && richCopySelection(hostRef.current, event.clipboardData)) {
+            event.preventDefault();
+            document.execCommand('delete');
+            emit();
+          }
         }}
         onMouseDown={onChipMouseDown}
         onKeyDown={(event) => {
-          // Keep formatting shortcuts local; Enter inserts <br> (inline field).
+          plainPaste.current = (event.metaKey || event.ctrlKey) && event.shiftKey && event.code === 'KeyV';
           if (event.key === 'Enter') {
             event.preventDefault();
-            document.execCommand('insertHTML', false, '<br>');
+            richLineBreak(hostRef.current ?? undefined);
             emit();
             return;
           }
-          // Backspace against a chip takes that chip, and only that chip —
-          // not the sentence it sits in.
           if (deleteChipAtCaret(hostRef.current ?? undefined, event)) {
             event.preventDefault();
             emit();
@@ -98,6 +123,48 @@ export default function RichContent({ nodes, onChange, bindContext, insertRef }:
   );
 }
 
+export function richLineBreak(host: HTMLElement | undefined): void {
+  const selection = window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+  if (host === undefined || range === undefined || !host.contains(range.endContainer)) {
+    document.execCommand('insertHTML', false, '<br>');
+    return;
+  }
+  const after = document.createRange();
+  after.setStart(range.endContainer, range.endOffset);
+  after.setEnd(host, host.childNodes.length);
+  const rest = Array.from(after.cloneContents().childNodes);
+  const shows = (node: Node): boolean =>
+    (node.textContent ?? '') !== '' ||
+    (isDOMElement(node) &&
+      (node.tagName === 'BR' ? !node.hasAttribute(CARET_BREAK_ATTRIBUTE) : node.querySelector(`br:not([${CARET_BREAK_ATTRIBUTE}]), img`) !== null));
+  const atEnd = rest.every((node) => !shows(node));
+  const held = rest.some((node) => isDOMElement(node) && node.hasAttribute(CARET_BREAK_ATTRIBUTE));
+  if (atEnd && !held) {
+    range.deleteContents();
+    let outer: Node | undefined;
+    for (let node: Node | undefined = range.endContainer; node !== undefined && node !== host; node = node.parentNode ?? undefined) {
+      outer = node.parentNode === host ? node : outer;
+    }
+    if (outer !== undefined && isDOMElement(outer) && outer.tagName !== 'BR') {
+      range.setStartAfter(outer);
+      range.collapse(true);
+    }
+    const line = document.createElement('br');
+    const caret = document.createElement('br');
+    caret.setAttribute(CARET_BREAK_ATTRIBUTE, '');
+    range.insertNode(caret);
+    range.insertNode(line);
+    const next = document.createRange();
+    next.setStartAfter(line);
+    next.collapse(true);
+    selection?.removeAllRanges();
+    selection?.addRange(next);
+    return;
+  }
+  document.execCommand('insertHTML', false, '<br>');
+}
+
 function useRichState() {
   const hostRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
@@ -105,9 +172,8 @@ function useRichState() {
   const savedRangeRef = useRef<Range | undefined>(undefined);
   const [bubble, setBubble] = useState<Bubble | undefined>(undefined);
   const [position, setPosition] = useState<BubblePosition | undefined>(undefined);
-  const [states, setStates] = useState<FormatState>({}); // {bold, italic, …} at the selection
+  const [states, setStates] = useState<FormatState>({});
   const [linkMode, setLinkMode] = useState(false);
-  // The chip menu: {chip, left, top, current}.
   const [chipMenu, setChipMenu] = useState<ChipMenu | undefined>(undefined);
   const [linkUrl, setLinkUrl] = useState('');
 
@@ -138,23 +204,80 @@ function useRichSync(nodes: readonly InlineNode[], state: RichState) {
   const { hostRef, lastEmittedRef } = state;
   const html = nodesToHtml(nodes, isChippable);
 
-  // Load / external updates. lastEmittedRef holds the canonical html of the
-  // nodes this editor last emitted, so an incoming value that matches it is
-  // just our own edit echoing back through the app — leave the DOM (and the
-  // caret) alone. Anything else is a real external change: an undo, a file
-  // reload, a chip switched from elsewhere. Keying this off document focus
-  // instead used to drop those updates whenever the field happened to hold
-  // focus, which is exactly when an undo arrives.
   useEffect(() => {
     const element = hostRef.current;
     if (!element) {
       return;
     }
-    if (html !== lastEmittedRef.current) {
-      element.innerHTML = html;
+    if (html === lastEmittedRef.current) {
+      return;
+    }
+    const focused = element.ownerDocument.activeElement === element;
+    if (focused && sameWords(html, lastEmittedRef.current ?? '')) {
       lastEmittedRef.current = html;
+      return;
+    }
+    const caret = focused ? caretOffset(element) : undefined;
+    const before = element.textContent ?? '';
+    element.innerHTML = html;
+    lastEmittedRef.current = html;
+    if (caret !== undefined) {
+      placeCaret(element, caretAfterChange(before, element.textContent ?? '', caret));
     }
   }, [html, hostRef, lastEmittedRef]);
+}
+
+export function sameWords(left: string, right: string): boolean {
+  const words = (html: string) =>
+    html
+      .replace(/<br data-rich-caret="">/g, '')
+      .replace(/&nbsp;|\u00A0/g, ' ')
+      .replace(/(?:<br>\s*)+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  return words(left) === words(right);
+}
+
+export function caretAfterChange(before: string, after: string, caret: number): number {
+  const shorter = Math.min(before.length, after.length);
+  let prefix = 0;
+  while (prefix < shorter && before[prefix] === after[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (suffix < shorter - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) {
+    suffix += 1;
+  }
+  if (caret < prefix || before === after) {
+    return caret;
+  }
+  const behind = before.length - caret;
+  return behind < suffix ? after.length - behind : after.length - suffix;
+}
+
+function caretOffset(element: HTMLElement): number | undefined {
+  const selection = element.ownerDocument.getSelection();
+  if (!selection?.rangeCount || !element.contains(selection.getRangeAt(0).endContainer)) {
+    return undefined;
+  }
+  const range = element.ownerDocument.createRange();
+  range.selectNodeContents(element);
+  range.setEnd(selection.getRangeAt(0).endContainer, selection.getRangeAt(0).endOffset);
+  return range.toString().length;
+}
+
+function placeCaret(element: HTMLElement, offset: number): void {
+  const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let left = offset;
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const length = node.textContent?.length ?? 0;
+    if (left <= length) {
+      element.ownerDocument.getSelection()?.collapse(node, left);
+      return;
+    }
+    left -= length;
+  }
+  element.ownerDocument.getSelection()?.collapse(element, element.childNodes.length);
 }
 function richEmit(state: RichState, onChange: RichContentProps['onChange']): void {
   const { hostRef, lastEmittedRef } = state;
@@ -162,24 +285,22 @@ function richEmit(state: RichState, onChange: RichContentProps['onChange']): voi
   if (!element) {
     return;
   }
-  const next = richContentNodes(element);
-  // Canonical, not el.innerHTML: the app hands the nodes back with ids
-  // added and the browser normalises markup as you type, so only the
-  // serialised form is comparable on the way back in.
+  const next = withoutTrailingBreaks(richContentNodes(element));
   lastEmittedRef.current = nodesToHtml(next, isChippable);
   onChange(next);
 }
 function useRichCaret(state: RichState): void {
   const { hostRef, caretRef } = state;
-  // Where the caret is, saved whenever it is inside the editor. The bubble
-  // below only tracks real selections; inserting data needs the collapsed
-  // caret too, and by the time the picker is open focus has left the editor.
 
   useEffect(() => {
     const onSelectionChange = () => {
       const element = hostRef.current;
       const selection = window.getSelection();
-      if (!element || !selection?.rangeCount) {
+      if (!element) {
+        return;
+      }
+      markSelectedChips(element);
+      if (!selection?.rangeCount) {
         return;
       }
       const range = selection.getRangeAt(0);
@@ -193,7 +314,6 @@ function useRichCaret(state: RichState): void {
 }
 function useRichInsertion(insertRef: RichContentProps['insertRef'], state: RichState, emit: () => void) {
   const { hostRef, caretRef } = state;
-  // Dropping data in from outside — the Content field's own insert button.
   useEffect(() => {
     if (!insertRef) {
       return undefined;
@@ -210,7 +330,6 @@ function useRichInsertion(insertRef: RichContentProps['insertRef'], state: RichS
         chip.setAttribute('contenteditable', 'false');
         chip.setAttribute('data-expr', `{${path}}`);
         chip.textContent = path;
-        // Over the selection the caret last had in the field, or at its end.
         insertAtRange(element, caretRef.current, chip);
         emit();
       },
@@ -222,12 +341,11 @@ function useRichInsertion(insertRef: RichContentProps['insertRef'], state: RichS
 }
 function useRichSelection(state: RichState): void {
   const { linkMode, hostRef, savedRangeRef, setBubble, setStates } = state;
-  // Selection bubble: track selections anchored inside the editor.
   useEffect(() => {
     const onSelectionChange = () => {
       if (linkMode) {
         return;
-      } // keep the bubble while typing a URL
+      }
       const element = hostRef.current;
       const selection = window.getSelection();
       if (
@@ -256,9 +374,6 @@ function useRichSelection(state: RichState): void {
 }
 function useRichPosition(state: RichState): void {
   const { bubbleRef, bubble, linkMode, setPos: setPosition } = state;
-  // Measure the rendered bubble and keep it inside the window: clamp
-  // horizontally, flip below the selection when it would hit the titlebar,
-  // and keep the arrow pointing at the selection midpoint.
   React.useLayoutEffect(() => {
     const element = bubbleRef.current;
     if (!bubble || !element) {
@@ -268,8 +383,6 @@ function useRichPosition(state: RichState): void {
     setPosition(richBubblePlace(bubble, element));
   }, [bubble, linkMode, bubbleRef, setPosition]);
 }
-// The panel's presses: the shared formatting (richFormat.ts) on this field's
-// own editable element, then the new content out and the buttons relit.
 const richTarget = (state: RichState): RichTarget => ({
   host: state.hostRef.current ?? undefined,
   savedRange: state.savedRangeRef,
@@ -288,20 +401,16 @@ function richApplyLinkField(state: RichState, emit: () => void): void {
 }
 function richChipActions(state: RichState, emit: () => void) {
   const { chipMenu, setChipMenu } = state;
-  // Clicking a chip offers the other values in scope. mousedown rather than
-  // click, and preventDefault, so the caret never lands inside the chip.
   const onChipMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
-    const ElementType = event.currentTarget.ownerDocument.defaultView?.Element;
-    const chip = ElementType && event.target instanceof ElementType ? event.target.closest('.expr-chip') : undefined;
-    if (!chip) {
-      return;
-    }
-    event.preventDefault();
-    const rect = chip.getBoundingClientRect();
-    setChipMenu({
-      chip,
-      ...dataPickerPosition(rect),
-      current: (chip.getAttribute('data-expr') || '').replace(/^\{|\}$/g, ''),
+    richChipPress(event.nativeEvent, event.currentTarget, {
+      onClick: (chip) => {
+        const rect = chip.getBoundingClientRect();
+        setChipMenu({
+          chip,
+          ...dataPickerPosition(rect),
+          current: (chip.getAttribute('data-expr') || '').replace(/^\{|\}$/g, ''),
+        });
+      },
     });
   };
 
@@ -340,29 +449,28 @@ function RichChipMenu({
       style={{ left: chipMenu.left, top: chipMenu.top, width: chipMenu.width }}
     >
       <DataPicker
-        tree={dataTree(bindContext || {})}
+        tree={pickerTree(bindContext || {})}
         current={chipMenu.current}
         entries={bindContext?.entryNav ?? undefined}
         {...(bindContext?.onStepItem ? { onStepItem: bindContext.onStepItem } : {})}
-        onPick={(path, query) => pickExpr(resolvePick(path, query ?? undefined, bindContext ?? undefined))}
+        onPick={(path, need) => pickExpr(resolvePick(path, need, bindContext ?? undefined))}
         onExpand={(node, index) => node.query && bindContext?.onNeedSample?.(node.query.collection, index)}
         origin={bindContext?.origin}
         footer={false}
+        propSettings={bindContext?.newProp?.propSettings}
       />
     </Popup>
   );
 }
-type BubbleStyle = React.CSSProperties & { readonly '--arrow-x': string };
 function RichBubble({ state, emit }: { readonly state: RichState; readonly emit: () => void }) {
   const { bubble, bubbleRef, pos: position, linkMode } = state;
   if (!bubble) {
     return undefined;
   }
-  const style: BubbleStyle = {
+  const style: React.CSSProperties = {
     left: position ? position.left : bubble.x,
     top: position ? position.top : bubble.top - 10,
     visibility: position ? 'visible' : 'hidden',
-    '--arrow-x': position ? `${position.arrowX}px` : '50%',
   };
   return (
     <div ref={bubbleRef} className={`rich-bubble ${position?.below ? 'below' : ''}`} style={style} onMouseDown={(event) => event.stopPropagation()}>
@@ -423,8 +531,39 @@ function useRichBlur(state: RichState): () => void {
   };
 }
 
-/** Pasted text as markup that holds only its characters and its line breaks. */
-// Inside a literal run: pasted text is text, braces and all (LITERAL_ATTRIBUTE).
+function pasteInline(data: DataTransfer, options: { readonly plain: boolean; readonly translate: Translator }): void {
+  const clipboard = clipboardContent(data);
+  if (options.plain || (clipboard.html === '' && !looksLikeMarkdown(clipboard.text))) {
+    document.execCommand('insertHTML', false, plainPasteHTML(clipboard.text));
+    return;
+  }
+  const blocks = clipboardBlocks(clipboard, { parser: new DOMParser(), markdownHTML: pastedMarkdownHTML });
+  const written = writePaste(blocks, { blocks: 'inline', tables: 'lines', markdown: false, image: () => ({ kind: 'drop' }) }, 'inline');
+  if (written.html !== '') {
+    document.execCommand('insertHTML', false, literalBraces(written.html));
+  }
+  reportPastedImagesFailed(written.dropped, options.translate);
+}
+
+function literalBraces(html: string): string {
+  const holder = document.createElement('template');
+  holder.innerHTML = html;
+  const walker = holder.content.ownerDocument.createTreeWalker(holder.content, NodeFilter.SHOW_TEXT);
+  const texts: Node[] = [];
+  for (let node = walker.nextNode(); node !== null && texts.length < LIMITS.treeNodesMax; node = walker.nextNode()) {
+    if (/[{}]/.test(node.textContent ?? '')) {
+      texts.push(node);
+    }
+  }
+  for (const text of texts) {
+    const literal = holder.content.ownerDocument.createElement('span');
+    literal.setAttribute(LITERAL_ATTRIBUTE, '');
+    text.parentNode?.replaceChild(literal, text);
+    literal.append(text);
+  }
+  return holder.innerHTML;
+}
+
 export function plainPasteHTML(text: string): string {
   const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const html = escaped.replace(/\r\n?/g, '\n').replace(/\n/g, '<br>');

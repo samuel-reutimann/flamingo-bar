@@ -1,6 +1,3 @@
-// The page tree's shapes: an attribute, each kind of node with the source
-// metadata it carries, an import, the page model and a parse result. The
-// parsers that admit them across a boundary are in pageNode.ts.
 
 import type { NodeId, Utf16Offset } from '../core/brand';
 import { type ImportSlot } from './frontmatter';
@@ -12,9 +9,6 @@ export type Attr =
   | { readonly type: 'bare' }
   | { readonly type: 'spread'; readonly value: string };
 
-/** Fields a component or element tag can carry. children is undefined exactly
- * when the tag is self-closing; layout fields preserve how the source was
- * written so serialization round-trips. */
 export interface PairedNode {
   readonly kind: 'component' | 'element';
   readonly id: NodeId;
@@ -24,6 +18,7 @@ export interface PairedNode {
   readonly attrOrder?: readonly string[];
   readonly attrSource?: string;
   readonly tightClose?: boolean;
+  readonly openVoid?: boolean;
   readonly shorthand?: boolean;
   readonly source?: string;
   readonly blankBefore?: number;
@@ -33,7 +28,6 @@ export interface PairedNode {
   readonly astroAsset?: boolean;
 }
 
-/** <style>/<script>: inner kept verbatim, never parsed. */
 export interface RawNode {
   readonly kind: 'raw';
   readonly id: NodeId;
@@ -54,11 +48,10 @@ export interface CommentNode {
   readonly kind: 'comment';
   readonly id: NodeId;
   readonly value: string;
-  /** Written inside JSX braces ({/* ... *\/}) rather than as HTML. */
   readonly jsx?: boolean;
+  readonly script?: 'block' | 'line';
 }
 
-/** A `.map(...)` loop: head is the normalized loop header, children the body. */
 export interface MapNode {
   readonly kind: 'map';
   readonly id: NodeId;
@@ -67,27 +60,35 @@ export interface MapNode {
   readonly headSource?: string;
   readonly bare?: boolean;
   readonly body?: readonly string[];
-  /** JavaScript between callback markup roots, including the closing call/braces. */
   readonly bodyParts?: readonly string[];
   readonly source?: string;
-  /**
-   * How the loop's body was wrapped when it is not a single element: `<>` or
-   * `<Fragment>`. The wrapper is unwrapped on reading, so the loop's own
-   * children are what the Navigator shows, and written back on saving.
-   */
   readonly fragment?: LoopFragment;
+  readonly tail?: string;
 }
 
-/** The two spellings of a loop body's wrapper (see MapNode.fragment; LOOP_FRAGMENTS in pageNode.ts). */
+export interface FunctionNode {
+  readonly kind: 'function';
+  readonly id: NodeId;
+  readonly parts: readonly string[];
+  readonly children: readonly PageNode[];
+  readonly source?: string;
+}
+
 export type LoopFragment = '<>' | 'Fragment';
 
-/** Conditional markup: one 'then' branch, and an 'else' branch for ternaries. */
 export interface CondNode {
   readonly kind: 'cond';
   readonly id: NodeId;
   readonly op: '?' | '&&';
   readonly test: string;
   readonly children: readonly BranchNode[];
+  readonly guard?: CondGuard;
+}
+
+export interface CondGuard {
+  readonly open: string;
+  readonly middle: string;
+  readonly gap: string;
 }
 
 export interface BranchNode {
@@ -97,7 +98,6 @@ export interface BranchNode {
   readonly children: readonly PageNode[];
 }
 
-/** A serialization chunk group — produced by resolveChunks, not parsePage. */
 export interface ChunkGroupNode {
   readonly kind: 'chunk-group';
   readonly id: NodeId;
@@ -124,16 +124,6 @@ export interface MarkdownNodeMetadata {
   readonly mdEsm?: boolean;
 }
 
-/** Where one attribute was written (plan §3.2), in the file's UTF-16 offsets.
- * `span` covers the whole attribute (`name="v"`, `{...rest}`, `hidden`); the
- * name span slices to the name and the value span to the value exactly as the
- * props record reports it — inside the quotes, or the trimmed expression inside
- * the braces. Each field exists only on the variants that have it.
- *
- * A `markdown` attribute (step 10) is one Markdown writes in its own syntax,
- * with no name in the source: an image's alt text between its brackets, its
- * source and title in its parentheses, a fence's language, an ordered list's
- * first number. The props record holds it as a string. */
 export type AttrSpan =
   | {
       readonly type: 'string' | 'expr';
@@ -161,23 +151,18 @@ export type AttrSpan =
       readonly valueSpan: Utf16Span;
     };
 
-/** Source offsets, present only on a parse that asked for them (`locs`): they
- * describe the file as read and go stale the moment the model is edited. */
 export interface SourceNodeMetadata {
   readonly start?: Utf16Offset;
   readonly end?: Utf16Offset;
-  /** Every attribute occurrence in source order — a duplicated name appears
-   * twice here and once in props, where the last occurrence wins. */
   readonly attrSpans?: readonly AttrSpan[];
 }
 
-export type PageNode = (PairedNode | RawNode | ValueNode | CommentNode | MapNode | CondNode | BranchNode | ChunkGroupNode) &
+export type PageNode = (PairedNode | RawNode | ValueNode | CommentNode | MapNode | FunctionNode | CondNode | BranchNode | ChunkGroupNode) &
   MarkdownNodeMetadata &
   SourceNodeMetadata;
 
 export type PageNodeList = readonly PageNode[] & { readonly mdTrailingBlanks?: number };
 
-/** One import declaration in a frontmatter block. */
 export interface ImportDecl {
   readonly name: string;
   readonly path: string;
@@ -185,11 +170,9 @@ export interface ImportDecl {
   readonly named?: boolean;
   readonly imported?: string;
   readonly typeOnly?: boolean;
-  /** Existing imports retain their source slot; new imports have no slot yet. */
   readonly at?: number;
 }
 
-/** The frontmatter model plus the parsed body tree, as parsePage returns it. */
 export interface PageModel {
   readonly imports: readonly ImportDecl[];
   readonly frontmatterLead: string;

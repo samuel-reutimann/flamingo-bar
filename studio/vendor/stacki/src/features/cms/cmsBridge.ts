@@ -36,7 +36,6 @@ async function cmsRequest<Value>(parse: Parser<Value>, invoke: () => Promise<unk
   } catch (error: unknown) {
     return { ok: false, error: cleanError(error) };
   }
-  // A broken contract is not a disk failure. Parse outside the operating-error catch.
   return { ok: true, value: parse(response) };
 }
 export function readCms(projectPath: string, rel: string) {

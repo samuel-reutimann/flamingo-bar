@@ -1,6 +1,3 @@
-// Writing a clip shape back to CSS: the presets, polygon, shape() and path
-// data from points and subpaths, SVG geometry mapped into the percent box,
-// and contained and offset coordinates (ClipPath.tsx).
 
 import {
   type Point,
@@ -238,8 +235,6 @@ export function containShapeSubpathsToCss(
   const names = resolveShapeScaleVarNames(options);
   const centerX = bounds.minX + bounds.width / 2;
   const centerY = bounds.minY + bounds.height / 2;
-  // A freshly fitted SVG is normalized to its own bounds: x spans ±0.5 (WU = 1), y spans the aspect
-  // ratio, centered (OL = OT = 0.5).
   const offsetBounds: ShapeOffsetBounds = {
     minAx: -0.5,
     minAy: -bounds.height / (2 * bounds.width),
@@ -267,11 +262,6 @@ export function formatClipPath(shape: ClipShape) {
     return 'none';
   }
   if (shape.kind === 'raw') {
-    // The authored text, byte for byte. A raw shape's value is what was read or
-    // typed, and every edit of its geometry rewrites it (withRawEditable), so it
-    // is always current. Re-serializing the parsed form instead spelled
-    // `inset(0.5rem round 2rem)` out to four sides, and that longer text was
-    // what the next write sent back to the user's rule.
     return shape.value;
   }
   if (shape.kind === 'polygon') {
@@ -306,10 +296,6 @@ export function previewAxisSize(axis: 'x' | 'y', size: CanvasSize) {
   return axis === 'x' ? size.width : size.height;
 }
 
-// Absolute lengths are drawn at their real size: a CSS pixel is a screen pixel
-// in the preview, a rem the 16px root font size. The preview used to stand for
-// a 1600px element and make a rem 1% of the box, so `round 2rem` drew 7px
-// corners and read as square: the shape has to look like what it will be.
 const PREVIEW_ROOT_FONT_PX = 16;
 
 export function previewUnitPx(unit: string, axis: 'x' | 'y', size: CanvasSize) {
@@ -327,7 +313,7 @@ export function previewUnitPx(unit: string, axis: 'x' | 'y', size: CanvasSize) {
     return PREVIEW_ROOT_FONT_PX;
   }
   if (normalized === 'lh' || normalized === 'rlh') {
-    return PREVIEW_ROOT_FONT_PX * 1.5; // A normal line height.
+    return PREVIEW_ROOT_FONT_PX * 1.5;
   }
   if (normalized === 'ch' || normalized === 'ex') {
     return PREVIEW_ROOT_FONT_PX / 2;

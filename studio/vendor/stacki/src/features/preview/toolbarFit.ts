@@ -6,7 +6,6 @@ export interface ToolbarMeasurement {
   readonly priority: number;
 }
 
-// Toolbar controls are a small, fixed set; reject accidental unbounded menus.
 const ACTIONS_MAX = 16;
 
 export function toolbarOverflow(items: readonly ToolbarMeasurement[], available: number, moreWidth: number, gap: number): readonly string[] {
@@ -26,7 +25,6 @@ export function toolbarOverflow(items: readonly ToolbarMeasurement[], available:
   if (total <= available) {
     return [];
   }
-  // Reserve the menu first. Skip a large secondary control if a smaller one still fits.
   let remaining = Math.max(0, available - moreWidth);
   const hidden = new Set<string>();
   for (const item of [...items].sort((left, right) => right.priority - left.priority)) {

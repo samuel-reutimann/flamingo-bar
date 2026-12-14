@@ -1,65 +1,46 @@
-// A byte diff between the bytes an intent was authored against and the bytes on
-// disk now (plan §4, §11 step 2). It is Myers' O(ND) algorithm, run once over the
-// bytes and once over the reversed bytes. The forward frontiers give, for any
-// point (x, y) of the edit graph, the edit distance between the first x source
-// bytes and the first y target bytes; the backward frontiers give the same for
-// the suffixes. A point lies on some minimum edit script exactly when the two
-// add up to the total distance — which is what lets the span mapper prove that
-// *every* minimum script maps a span the same way, instead of trusting the one
-// script a diff happens to print (mapSpan.ts).
-//
-// Why not the line diff in electron/git/conflicts.ts (plan §11 step 2): it fills an
-// n·m table and, past 250 000 cells, silently returns the whole region as one
-// change. Here the cost grows with the edit, not the file, and exhaustion is a
-// typed outcome, never a silent loss of fidelity (plan §14).
-//
-// Bounds (AGENTS.md §10): LIMITS.diffWorkMax counts byte comparisons and
-// frontier cells; LIMITS.diffDistanceMax caps the frontier memory. Both are
-// checked while the work is done, so a hopeless diff stops near its cause. No
-// recursion; every loop is bounded by the file length or the distance.
 import { assert } from '../core/assert';
 import { LIMITS } from '../core/limits';
 import { toByteSpan, type ByteSpan, type ByteString } from '../core/span';
+import { alignedBlocks, type EqualBlock } from './coarseDiff';
+
+export type { EqualBlock } from './coarseDiff';
 
 export interface DiffBudget {
   readonly workMax: number;
   readonly distanceMax: number;
 }
 
-/** The production budget. Tests pass smaller ones to reach exhaustion cheaply. */
+const LINEAR_PASSES = 4;
+
 export const DIFF_BUDGET: DiffBudget = {
   workMax: LIMITS.diffWorkMax,
   distanceMax: LIMITS.diffDistanceMax,
 };
 
-/** A computed diff. The frontiers stay inside the closures: callers read
- * distances, never the typed arrays that hold them. */
 export interface ByteDiff {
   readonly source: ByteString;
   readonly target: ByteString;
-  /** Bytes deleted plus bytes inserted by every minimum edit script. */
   readonly distance: number;
   readonly budget: DiffBudget;
-  /** Work units the diff spent; mappings through it may spend the rest. */
+  readonly workLimit: number;
   readonly workSpent: number;
-  /** Edit distance between `source[0, x)` and `target[0, y)`, or undefined
-   * when it exceeds `distance` — such a point lies on no minimum script. */
   readonly distanceBefore: (x: number, y: number) => number | undefined;
-  /** Edit distance between `source[x, end)` and `target[y, end)`, or undefined
-   * when it exceeds `distance`. */
   readonly distanceAfter: (x: number, y: number) => number | undefined;
 }
 
-export type DiffOutcome = { readonly tag: 'computed'; readonly diff: ByteDiff } | { readonly tag: 'too-costly' };
+export interface CoarseDiff {
+  readonly source: ByteString;
+  readonly target: ByteString;
+  readonly blocks: readonly EqualBlock[];
+}
 
-/** One region a minimum edit script replaces: `source` bytes out, `target` in. */
+export type DiffOutcome = { readonly tag: 'computed'; readonly diff: ByteDiff } | { readonly tag: 'coarse'; readonly diff: CoarseDiff };
+
 export interface Hunk {
   readonly source: ByteSpan;
   readonly target: ByteSpan;
 }
 
-/** `rows[d][k + d]`: the largest x on diagonal k = x − y reachable with edit
- * distance at most d, or −1 where the diagonal is unreachable or off the grid. */
 type Frontiers = readonly Int32Array[];
 
 interface FrontierRun {
@@ -74,17 +55,16 @@ export function diffBytes(source: ByteString, target: ByteString, budget: DiffBu
   assert(source.length <= LIMITS.sourceBytesMax, 'Diffed source bytes are inside the file bound');
   assert(target.length <= LIMITS.sourceBytesMax, 'Diffed target bytes are inside the file bound');
   if (Math.abs(source.length - target.length) > budget.distanceMax) {
-    // Every script deletes or inserts at least the size change: no search can
-    // come in under the bound, so none is started.
-    return { tag: 'too-costly' };
+    return coarse(source, target);
   }
-  const forward = runFrontiers(source, target, budget, 0);
+  const workLimit = budget.workMax + LINEAR_PASSES * (source.length + target.length);
+  const forward = runFrontiers(source, target, workLimit, budget.distanceMax, 0);
   if (forward === undefined) {
-    return { tag: 'too-costly' };
+    return coarse(source, target);
   }
-  const backward = runFrontiers(reversed(source), reversed(target), budget, forward.workSpent);
+  const backward = runFrontiers(reversed(source), reversed(target), workLimit, budget.distanceMax, forward.workSpent);
   if (backward === undefined) {
-    return { tag: 'too-costly' };
+    return coarse(source, target);
   }
   const distance = forward.distance;
   assert(backward.distance === distance, 'Both directions find the same minimum distance');
@@ -96,6 +76,7 @@ export function diffBytes(source: ByteString, target: ByteString, budget: DiffBu
     target,
     distance,
     budget,
+    workLimit,
     workSpent: backward.workSpent,
     distanceBefore: (x, y) => {
       checkPoint(source, target, x, y);
@@ -112,8 +93,23 @@ export function diffBytes(source: ByteString, target: ByteString, budget: DiffBu
   return { tag: 'computed', diff };
 }
 
-/** One minimum edit script as hunks, ascending — the forward traceback. Where
- * several scripts tie, this is one of them; the mapper never relies on which. */
+export function coarseHunks(diff: CoarseDiff): readonly Hunk[] {
+  const hunks: Hunk[] = [];
+  let sourceAt = 0;
+  let targetAt = 0;
+  for (const block of diff.blocks) {
+    if (block.sourceStart > sourceAt || block.targetStart > targetAt) {
+      hunks.push({ source: toByteSpan(sourceAt, block.sourceStart), target: toByteSpan(targetAt, block.targetStart) });
+    }
+    sourceAt = block.sourceStart + block.length;
+    targetAt = block.targetStart + block.length;
+  }
+  if (sourceAt < diff.source.length || targetAt < diff.target.length) {
+    hunks.push({ source: toByteSpan(sourceAt, diff.source.length), target: toByteSpan(targetAt, diff.target.length) });
+  }
+  return hunks;
+}
+
 export function diffHunks(diff: ByteDiff): readonly Hunk[] {
   const { source, target } = diff;
   const hunks: Hunk[] = [];
@@ -127,7 +123,6 @@ export function diffHunks(diff: ByteDiff): readonly Hunk[] {
       break;
     }
     if (matchesBehind(source, target, x, y)) {
-      // A match never costs anything, so stepping back along it stays optimal.
       if (hunkEnd !== undefined) {
         hunks.push({ source: toByteSpan(x, hunkEnd.x), target: toByteSpan(y, hunkEnd.y) });
         hunkEnd = undefined;
@@ -154,7 +149,10 @@ export function diffHunks(diff: ByteDiff): readonly Hunk[] {
   return hunks.reverse();
 }
 
-// --- Internal ----------------------------------------------------------------
+
+function coarse(source: ByteString, target: ByteString): DiffOutcome {
+  return { tag: 'coarse', diff: { source, target, blocks: alignedBlocks(source, target) } };
+}
 
 function matchesBehind(source: ByteString, target: ByteString, x: number, y: number): boolean {
   if (x > 0) {
@@ -181,16 +179,13 @@ function checkPoint(source: ByteString, target: ByteString, x: number, y: number
   assert(y <= target.length, 'A diff point lies inside the target');
 }
 
-// Myers' greedy loop, keeping every row for the distance lookups. Row d is
-// complete when the loop stops, so a lookup at the final distance is exact on
-// every diagonal, not only on the one that reached the end.
-function runFrontiers(source: Uint8Array, target: Uint8Array, budget: DiffBudget, workStart: number): FrontierRun | undefined {
+function runFrontiers(source: Uint8Array, target: Uint8Array, workLimit: number, distanceMax: number, workStart: number): FrontierRun | undefined {
   const rows: Int32Array[] = [];
   let work = workStart;
   const endDiagonal = source.length - target.length;
-  for (let distance = 0; distance <= budget.distanceMax; distance++) {
+  for (let distance = 0; distance <= distanceMax; distance++) {
     work += 2 * distance + 1;
-    if (work > budget.workMax) {
+    if (work > workLimit) {
       return undefined;
     }
     const row = new Int32Array(2 * distance + 1).fill(-1);
@@ -199,7 +194,7 @@ function runFrontiers(source: Uint8Array, target: Uint8Array, budget: DiffBudget
       if (start < 0) {
         continue;
       }
-      const end = snake(source, target, start, start - diagonal, budget.workMax - work);
+      const end = snake(source, target, start, start - diagonal, workLimit - work);
       if (end === undefined) {
         return undefined;
       }
@@ -216,32 +211,24 @@ function runFrontiers(source: Uint8Array, target: Uint8Array, budget: DiffBudget
   return undefined;
 }
 
-// The furthest x on diagonal k reachable with distance at most d, before the
-// snake: an insertion from diagonal k + 1, a deletion from diagonal k − 1, or
-// the same diagonal at d − 2. Every point on a diagonal at or before its
-// frontier costs at most that row's distance (the distance never decreases
-// along a diagonal), so a move may start from the last point that still has
-// room for it, not only from the frontier itself.
 function frontierStart(rows: Frontiers, distance: number, diagonal: number, sourceLength: number, targetLength: number): number {
   if (distance === 0) {
     return 0;
   }
   if (diagonal > sourceLength) {
-    return -1; // The diagonal starts right of the grid.
+    return -1;
   }
   if (diagonal < -targetLength) {
-    return -1; // The diagonal starts below the grid.
+    return -1;
   }
   let best = frontierAt(rows, distance - 2, diagonal);
   const above = frontierAt(rows, distance - 1, diagonal + 1);
   if (above >= 0) {
-    // Insert target[y]: the point needs y < targetLength before the move.
     const from = Math.min(above, targetLength + diagonal);
     best = from >= Math.max(0, diagonal + 1) ? Math.max(best, from) : best;
   }
   const left = frontierAt(rows, distance - 1, diagonal - 1);
   if (left >= 0) {
-    // Delete source[x]: the point needs x < sourceLength before the move.
     const from = Math.min(left, sourceLength - 1);
     best = from >= Math.max(0, diagonal - 1) ? Math.max(best, from + 1) : best;
   }
@@ -266,9 +253,6 @@ function frontierAt(rows: Frontiers, distance: number, diagonal: number): number
   return x;
 }
 
-/** Follow matching bytes from (x, y); undefined when the work budget ends first.
- * Each match costs one unit; the comparison that ends the snake is paid for by
- * the diagonal's frontier cell. */
 function snake(source: Uint8Array, target: Uint8Array, x: number, y: number, workLeft: number): number | undefined {
   const stepsMax = Math.min(source.length - x, target.length - y);
   assert(stepsMax >= 0, 'A snake starts inside the grid');
@@ -284,9 +268,6 @@ function snake(source: Uint8Array, target: Uint8Array, x: number, y: number, wor
   return x + stepsMax;
 }
 
-// The distance of (x, y) is the first row whose frontier on its diagonal reaches
-// x. Rows on one diagonal share its parity and their frontiers never move back,
-// so a binary search over them finds it in log(D) probes.
 function frontierDistance(rows: Frontiers, distance: number, x: number, y: number): number | undefined {
   const diagonal = x - y;
   const first = Math.abs(diagonal);
@@ -296,7 +277,7 @@ function frontierDistance(rows: Frontiers, distance: number, x: number, y: numbe
   const candidates = Math.floor((distance - first) / 2) + 1;
   let low = 0;
   let high = candidates;
-  const probesMax = 64; // log2 of any row count, with room to spare.
+  const probesMax = 64;
   for (let probe = 0; probe < probesMax; probe++) {
     if (low < high) {
       const middle = Math.floor((low + high) / 2);
@@ -312,7 +293,6 @@ function frontierDistance(rows: Frontiers, distance: number, x: number, y: numbe
   assert(low === high, 'The binary search converged inside its probe bound');
   if (low < candidates) {
     const found = first + 2 * low;
-    // The postcondition, both sides: this row reaches x and the one before does not.
     assert(frontierAt(rows, found, diagonal) >= x, 'The found row reaches the point');
     assert(frontierAt(rows, found - 2, diagonal) < x, 'No cheaper row reaches the point');
     return found;
@@ -320,8 +300,6 @@ function frontierDistance(rows: Frontiers, distance: number, x: number, y: numbe
   return undefined;
 }
 
-// `new Uint8Array` always copies; `slice` on a Node Buffer is a view, and
-// reversing that reverses the caller's snapshot in place (step-3 spike).
 function reversed(bytes: Uint8Array): Uint8Array {
   const copy = new Uint8Array(bytes).reverse();
   assert(copy.length === bytes.length, 'Reversing keeps the length');

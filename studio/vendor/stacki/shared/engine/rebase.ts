@@ -1,26 +1,3 @@
-// Rebasing an intent through the actor's own recent commits (plan §4, §7:
-// staleness the app caused itself). The renderer authors every edit against the
-// page it shows — the last bytes it read or was sent back — and keeps authoring
-// against them while earlier edits are still reaching the disk. Those earlier
-// edits are this actor's own commits, and the host logged exactly what each
-// one spliced, so a span of the authored bytes has an exact image in the bytes
-// on disk now: no diff runs and nothing is guessed. A move also records the
-// before/after spans of an unchanged subtree, so it and its descendants follow
-// that relocation. Other spans a commit cut through have no image and are refused.
-//
-// The images, through one commit's splices (ascending, disjoint):
-//   a splice wholly after the span, or a zero-width one at its end: unchanged;
-//   a splice wholly before it, or a zero-width one at its start: moved by the
-//     splice's size change (an insertion before a node pushes the node on);
-//   a splice inside it: the span grows or shrinks by the size change (a
-//     value edited inside an element leaves the same element);
-//   any other overlap: no image.
-//
-// Rebased, an intent names the current bytes: its anchor's path is found again
-// there by span and kind, and it plans on the fast path. The planner still
-// checks every witness against the current bytes, so a rebased set-attribute
-// replaces whatever the actor's own previous commit left there — the user's
-// latest word on that attribute.
 import { assert } from '../core/assert';
 import { toIntent, type Intent, type Operation, type RejectionReason } from './intent';
 import { LIMITS } from '../core/limits';
@@ -31,8 +8,6 @@ import type { Snapshot } from '../page/snapshot';
 import { toByteSpan, toByteString, type ByteSpan } from '../core/span';
 import { orderedSplices } from './splice';
 
-/** One commit an actor made: the bytes it started from, the bytes it left,
- * and the splices between them. */
 export interface CommitRecord {
   readonly from: Snapshot['checksum'];
   readonly to: Snapshot['checksum'];
@@ -40,13 +15,10 @@ export interface CommitRecord {
   readonly relocation?: ByteRelocation | undefined;
 }
 
-/** The commits leading from `authored` to `current`, oldest first, when the
- * log holds an unbroken chain; undefined otherwise. */
 export function commitChain(log: readonly CommitRecord[], authored: Snapshot['checksum'], current: Snapshot['checksum']): readonly CommitRecord[] | undefined {
   assert(log.length <= LIMITS.commitLogEntriesMax, 'The commit log is inside its bound');
   const chain: CommitRecord[] = [];
   let at = authored;
-  // Each pass follows one record, and a record is followed at most once.
   for (let pass = 0; pass <= log.length; pass++) {
     if (at === current) {
       return chain;
@@ -61,11 +33,6 @@ export function commitChain(log: readonly CommitRecord[], authored: Snapshot['ch
   return undefined;
 }
 
-/** The same edit as the fewest bytes: each splice without the prefix and
- * suffix its witness and replacement share, so a commit that rewrote a region
- * with much of it unchanged is the region it really changed, and an edit
- * authored before it still rebases through it. The result writes the same
- * bytes. */
 export function minimalSplices(splices: readonly Splice[]): readonly Splice[] {
   return orderedSplices(splices).map((splice) => {
     const expected = splice.expectedBytes;
@@ -88,12 +55,9 @@ export function minimalSplices(splices: readonly Splice[]): readonly Splice[] {
   });
 }
 
-/** The image of `span` after `splices`, or undefined when one cuts through it. */
 export function rebaseSpan(span: ByteSpan, splices: readonly Splice[]): ByteSpan | undefined {
   let start: number = span.start;
   let end: number = span.end;
-  // Splices ascend; every size change before a position moves it. Positions
-  // are read in the original coordinates and adjusted by what came before.
   let startShift = 0;
   let endShift = 0;
   for (const splice of orderedSplices(splices)) {
@@ -102,16 +66,16 @@ export function rebaseSpan(span: ByteSpan, splices: readonly Splice[]): ByteSpan
     const last = splice.range.end;
     if (last <= span.start) {
       if (first < span.start || first === last) {
-        startShift += delta; // Wholly before, or an insertion at the start.
+        startShift += delta;
         endShift += delta;
         continue;
       }
     }
     if (span.end <= first) {
-      continue; // Wholly after, or an insertion at the end.
+      continue;
     }
     if (span.start <= first && last <= span.end) {
-      endShift += delta; // Inside: the span holds the change.
+      endShift += delta;
       continue;
     }
     return undefined;
@@ -122,8 +86,6 @@ export function rebaseSpan(span: ByteSpan, splices: readonly Splice[]): ByteSpan
   return toByteSpan(start, end);
 }
 
-/** `intent`, authored against the first commit's `from`, restated against
- * `current`, the last commit's `to`. */
 export function rebaseIntent(intent: Intent, chain: readonly CommitRecord[], current: Snapshot): Result<Intent, RejectionReason> {
   assert(chain.length > 0, 'A rebase follows at least one commit');
   assert(chain[chain.length - 1]?.to === current.checksum, 'The chain ends at the current bytes');
@@ -152,8 +114,6 @@ export function rebaseIntent(intent: Intent, chain: readonly CommitRecord[], cur
 
 type Through = (span: ByteSpan) => ByteSpan | undefined;
 
-// A move records the exact subtree it relocated. Descendants share its byte
-// shift; ancestors and unrelated nodes still follow the ordinary splices.
 function rebaseCommittedSpan(
   span: ByteSpan,
   record: CommitRecord,
@@ -164,7 +124,6 @@ function rebaseCommittedSpan(
     const { source, target } = relocation;
     assert(source.start < source.end, 'A relocation has a non-empty source');
     assert(source.end - source.start === target.end - target.start, 'A relocation preserves its bytes and length');
-    // An empty hunk at an edge could belong outside the relocated subtree.
     if (span.start === span.end) {
       if (span.start === source.start) {
         return undefined;
@@ -183,18 +142,11 @@ function rebaseCommittedSpan(
   return map(span, record.splices);
 }
 
-/** Images through the chain: `through` lets a span hold a change made inside
- * it (a value edited inside an element leaves the same element); `untouched`
- * gives an image only to a span no commit changed or touched. */
 interface Images {
   readonly through: Through;
   readonly untouched: Through;
 }
 
-/** The image of `span` after `splices` that changed none of its bytes and
- * none at its edges; undefined when one did. A code patch's hunk replaces the
- * bytes it was authored against: a commit inside it changed those bytes, and
- * one at its edge cannot be ordered against it (shared/engine/codePatch.ts). */
 export function shiftUntouched(span: ByteSpan, splices: readonly Splice[]): ByteSpan | undefined {
   for (const splice of splices) {
     if (splice.range.start <= span.end) {
@@ -238,9 +190,6 @@ function rebaseAnchor(anchor: AnchorRef, through: Through, current: Snapshot): R
     return err('anchor-moved');
   }
   assert(isNodeKind(anchor.expectedKind), 'The remaining anchors name nodes');
-  // Found again by its image and its kind: a span and a kind name one node,
-  // except a node and a same-kind first descendant covering the same bytes,
-  // which is refused rather than chosen.
   const found = projection.nodes.filter((node) => node.kind === anchor.expectedKind && node.span.start === span.start && node.span.end === span.end);
   const [node] = found;
   if (node === undefined) {
@@ -266,7 +215,6 @@ function rebaseOperation(operation: Operation, images: Images, current: Snapshot
     case 'insert-frontmatter':
       return ok(operation);
     case 'rewrite-text':
-      // A program's rewrite names the exact bytes it read: never rebased.
       return err('region-externally-modified');
     case 'move-node': {
       const destination = rebaseAnchor(operation.destination, through, current);
@@ -287,11 +235,6 @@ function rebaseOperation(operation: Operation, images: Images, current: Snapshot
     case 'apply-code-patch':
     case 'revert-splices':
     case 'rewrite-node': {
-      // A code patch replaces only the bytes it was written against: a commit
-      // inside a hunk or at its edge is a merge conflict, never overwritten
-      // (step 8). A node rewrite states the node's whole new text, so any
-      // commit that touched its hunks is the node changed under it (step 9).
-      // Reverts keep step 6's images.
       const spans = rebaseSpans(
         operation.hunks.map((hunk) => hunk.span),
         operation.tag === 'revert-splices' ? through : images.untouched,

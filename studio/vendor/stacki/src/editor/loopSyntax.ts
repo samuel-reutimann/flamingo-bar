@@ -1,10 +1,3 @@
-// JavaScript as the loop reader sees it: a small expression tree built from a
-// real parse, so `posts.filter(p => p.data.on)` and the same thing written with
-// a block body, a destructured parameter, extra parentheses or a TypeScript
-// `as` read the same. Lezer parses (it is already in the bundle for the code
-// editors, it parses TypeScript, and it never throws); this module keeps only
-// the shapes a query can be made of and calls everything else `other`, with
-// its source text, so nothing it does not understand is lost.
 
 import { parser } from '@lezer/javascript';
 import type { SyntaxNode } from '@lezer/common';
@@ -12,16 +5,6 @@ import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
 
 const typescript = parser.configure({ dialect: 'ts' });
-
-// Frontmatter is a page's setup code: far smaller than this in practice, and
-// past it the reader reports the loop as custom rather than parsing for long.
-export const LOOP_SYNTAX_LIMITS = {
-  sourceCharsMax: 200_000,
-  argumentsMax: 16,
-  parametersMax: 8,
-  declarationsMax: 2_000,
-  entriesMax: 500,
-} as const;
 
 interface Span {
   readonly from: number;
@@ -50,11 +33,6 @@ export type Js = Span &
         readonly kind: 'function';
         readonly parameters: readonly JsParameter[];
         readonly body: Js | undefined;
-        /**
-         * Whether the body was read through local constants (`const v = …;
-         * return v === e`): its clauses then name things only that block
-         * declares, so none can be kept as code on its own.
-         */
         readonly substituted: boolean;
       }
     | { readonly kind: 'object'; readonly entries: readonly JsEntry[] }
@@ -62,42 +40,31 @@ export type Js = Span &
     | { readonly kind: 'other' }
   );
 
-/** One `key: value` of an object literal; a computed key or a spread is `other`. */
 export interface JsEntry {
   readonly key: string | undefined;
   readonly value: Js;
 }
 
-/** A parsed piece of code: its tree, and the text its spans index. */
 export interface ParsedExpression {
   readonly source: string;
   readonly expression: Js;
 }
 
-/** A top-level `const`/`let`/`var` binding one name. */
 export interface Declaration {
   readonly name: string;
   readonly init: Js | undefined;
-  /** The whole statement, with a comment on its last line and its line break. */
   readonly statement: Span;
-  /** Whether the statement binds only this name (so it can be replaced whole). */
   readonly alone: boolean;
 }
 
 export interface ParsedFrontmatter {
   readonly source: string;
   readonly declarations: ReadonlyMap<string, Declaration>;
-  /** Every name the code reads, with how many times, by position. */
   readonly uses: readonly { readonly name: string; readonly from: number }[];
-  /** Names bound by anything: declarations, destructuring, functions, classes. */
   readonly bound: ReadonlySet<string>;
 }
 
-/** One expression, or undefined when the text is not exactly one. */
 export function parseExpression(text: string): ParsedExpression | undefined {
-  if (text.length > LOOP_SYNTAX_LIMITS.sourceCharsMax) {
-    return undefined;
-  }
   const source = `(${text}\n);`;
   const tree = typescript.parse(source);
   const statement = tree.topNode.firstChild;
@@ -116,14 +83,13 @@ export function parseExpression(text: string): ParsedExpression | undefined {
   return { source, expression };
 }
 
-/** The frontmatter's top-level declarations and the names it reads. */
 export function parseFrontmatter(text: string): ParsedFrontmatter {
-  const source = text.length > LOOP_SYNTAX_LIMITS.sourceCharsMax ? '' : text;
+  const source = text;
   const tree = typescript.parse(source);
   const declarations = new Map<string, Declaration>();
   const bound = new Set<string>();
   let statement = tree.topNode.firstChild;
-  for (let count = 0; statement && count < LOOP_SYNTAX_LIMITS.declarationsMax; count++) {
+  for (let count = 0; statement && count <= source.length; count++) {
     const declaration = statement.name === 'ExportDeclaration' ? statement.getChild('VariableDeclaration') : statement;
     if (declaration?.name === 'VariableDeclaration') {
       readDeclaration(declaration, statement, source, declarations, bound);
@@ -140,7 +106,7 @@ export function parseFrontmatter(text: string): ParsedFrontmatter {
     }
     return uses.length < LIMITS.treeNodesMax;
   });
-  assert(declarations.size <= LOOP_SYNTAX_LIMITS.declarationsMax, 'Declarations are bounded');
+  assert(declarations.size <= source.length, 'Every declaration is a statement of the source');
   return { source, declarations, uses, bound };
 }
 
@@ -162,7 +128,6 @@ function readDeclaration(node: SyntaxNode, statement: SyntaxNode, source: string
     }
     const name = source.slice(child.from, child.to);
     bound.add(name);
-    // `const x: T = value`: the value follows the `=`, after any annotation.
     let at = index + 1;
     while (children[at] && children[at]?.name !== 'Equals' && children[at]?.name !== ',') {
       at++;
@@ -172,8 +137,6 @@ function readDeclaration(node: SyntaxNode, statement: SyntaxNode, source: string
   }
 }
 
-// The statement, its comment on the same line, and the line break after it —
-// what removing it should take so no blank line is left behind.
 function statementSpan(statement: SyntaxNode, source: string): Span {
   const rest = /^[ \t]*(?:\/\/[^\n]*)?\r?\n?/.exec(source.slice(statement.to));
   const to = statement.to + (rest?.[0].length ?? 0);
@@ -211,7 +174,6 @@ function other(node: SyntaxNode): Js {
   return { kind: 'other', from: node.from, to: node.to };
 }
 
-/** The Lezer node as a Js tree, unwrapping parentheses, `as`, `satisfies` and `!`. */
 function toJs(node: SyntaxNode, source: string, depth: number): Js {
   if (depth > LIMITS.treeDepthMax) {
     return other(node);
@@ -247,7 +209,6 @@ function toJs(node: SyntaxNode, source: string, depth: number): Js {
     case 'UnaryExpression':
       return unaryJs(node, parts, source, depth, span);
     case 'PostfixExpression':
-      // `value!` asserts to the compiler only; at runtime it is the value.
       return parts.length === 2 && parts[1] && source.slice(parts[1].from, parts[1].to) === '!' ? below(parts[0]) : other(node);
     case 'BinaryExpression':
       return binaryJs(node, parts, source, depth, span);
@@ -267,7 +228,6 @@ function toJs(node: SyntaxNode, source: string, depth: number): Js {
   }
 }
 
-// `"a": 1`, `a: 1` or `a` alone; `[k]: 1` and `...r` have no key.
 function entryOf(node: SyntaxNode, source: string, depth: number): JsEntry {
   const parts = significant(node).filter((part) => part.name !== ':');
   const [key, value] = parts;
@@ -277,7 +237,6 @@ function entryOf(node: SyntaxNode, source: string, depth: number): JsEntry {
   const name =
     key.name === 'PropertyDefinition' ? source.slice(key.from, key.to) : key.name === 'String' ? decodeString(source.slice(key.from, key.to)) : undefined;
   if (value === undefined) {
-    // Shorthand `{ a }`: the value is the variable of that name.
     return name === undefined ? { key: undefined, value: other(node) } : { key: name, value: { from: key.from, to: key.to, kind: 'name', name } };
   }
   return { key: name, value: toJs(value, source, depth + 1) };
@@ -291,22 +250,18 @@ function unaryJs(node: SyntaxNode, parts: readonly SyntaxNode[], source: string,
   }
   const operator = source.slice(symbol.from, symbol.to);
   const value = toJs(operand, source, depth + 1);
-  // `-2.5` is a number, as the writer writes one; not an operation on one.
   return operator === '-' && value.kind === 'number' ? { ...span, kind: 'number', value: -value.value } : { ...span, kind: 'unary', operator, value };
 }
 
-// An object or array literal, bounded; `[...list]` copies a list, so it reads
-// as the list itself.
 function literalJs(node: SyntaxNode, parts: readonly SyntaxNode[], source: string, depth: number, span: Span): Js {
-  const kept = parts.slice(0, LOOP_SYNTAX_LIMITS.entriesMax);
   if (node.name === 'ObjectExpression') {
-    return { ...span, kind: 'object', entries: kept.map((part) => entryOf(part, source, depth)) };
+    return { ...span, kind: 'object', entries: parts.map((part) => entryOf(part, source, depth)) };
   }
   const copied = parts[1];
   if (parts.length === 2 && parts[0]?.name === 'Spread' && copied) {
     return toJs(copied, source, depth + 1);
   }
-  return parts.some((part) => part.name === 'Spread') ? other(node) : { ...span, kind: 'array', items: kept.map((part) => toJs(part, source, depth + 1)) };
+  return parts.some((part) => part.name === 'Spread') ? other(node) : { ...span, kind: 'array', items: parts.map((part) => toJs(part, source, depth + 1)) };
 }
 
 function memberJs(node: SyntaxNode, parts: readonly SyntaxNode[], source: string, depth: number, span: Span): Js {
@@ -321,7 +276,6 @@ function memberJs(node: SyntaxNode, parts: readonly SyntaxNode[], source: string
     return { ...span, kind: 'member', object: base, property: source.slice(property.from, property.to), optional };
   }
   const index = toJs(property, source, depth + 1);
-  // `data["campus-name"]` is the field `campus-name`, the way `.` names one.
   if (index.kind === 'string') {
     return { ...span, kind: 'member', object: base, property: index.value, optional };
   }
@@ -336,7 +290,7 @@ function callJs(node: SyntaxNode, parts: readonly SyntaxNode[], source: string, 
     return other(node);
   }
   const args = argumentList ? significant(argumentList) : [];
-  if (args.length > LOOP_SYNTAX_LIMITS.argumentsMax || args.some((argument) => argument.name === 'Spread')) {
+  if (args.some((argument) => argument.name === 'Spread')) {
     return other(node);
   }
   const converted = args.map((argument) => toJs(argument, source, depth + 1));
@@ -364,14 +318,10 @@ function functionJs(node: SyntaxNode, source: string, depth: number, span: Span)
       parameters.push(parameterOf(parameter, source));
     }
   } else {
-    // `entry => …`: one bare parameter, which Lezer gives as a definition.
     const bare = node.getChild('VariableDefinition');
     if (bare) {
       parameters.push({ kind: 'name', name: source.slice(bare.from, bare.to) });
     }
-  }
-  if (parameters.length > LOOP_SYNTAX_LIMITS.parametersMax) {
-    return other(node);
   }
   const body = functionBody(node, source, depth);
   return { ...span, kind: 'function', parameters, body: body?.value, substituted: body?.substituted ?? false };
@@ -384,7 +334,6 @@ function parameterOf(node: SyntaxNode, source: string): JsParameter {
   if (node.name === 'ObjectPattern') {
     const names: string[] = [];
     for (const property of significant(node)) {
-      // `{ data }` only: a renamed or defaulted property is not a plain field read.
       const inner = significant(property);
       if (property.name !== 'PatternProperty' || inner.length !== 1 || inner[0]?.name !== 'PropertyName') {
         return { kind: 'other' };
@@ -396,11 +345,6 @@ function parameterOf(node: SyntaxNode, source: string): JsParameter {
   return { kind: 'other' };
 }
 
-// An arrow's expression body, or a block's `return` with the block's own
-// constants put in place of their names. Generated code writes a condition as
-// `const value0 = entry.fields?.["category"]; let expected0 = "Care";
-// if (…) expected0 = …; return (value0 === expected0);` — the `if`s only
-// coerce a value's type, so the return, substituted, says what is compared.
 function functionBody(node: SyntaxNode, source: string, depth: number): { readonly value: Js; readonly substituted: boolean } | undefined {
   const block = node.getChild('Block');
   if (!block) {
@@ -436,7 +380,6 @@ function functionBody(node: SyntaxNode, source: string, depth: number): { readon
   return locals.size === 0 ? { value: returned, substituted: false } : { value: substitutedJs(returned, locals, 0), substituted: true };
 }
 
-// The tree with each local name replaced by what it was declared as.
 function substitutedJs(node: Js, locals: ReadonlyMap<string, Js>, depth: number): Js {
   if (depth > LIMITS.treeDepthMax) {
     return node;
@@ -482,7 +425,6 @@ function stringValue(text: string, span: Span): Js | undefined {
   return value === undefined ? undefined : { ...span, kind: 'string', value };
 }
 
-/** The value a JavaScript string or plain template literal holds. */
 export function decodeString(literal: string): string | undefined {
   const quote = literal.charAt(0);
   if (literal.length < 2 || literal.charAt(literal.length - 1) !== quote) {
@@ -532,18 +474,16 @@ function decodeEscape(body: string, at: number): { readonly text: string; readon
     return /^[0-9a-fA-F]{4}$/.test(hex) ? { text: String.fromCharCode(parseInt(hex, 16)), end: at + 5 } : undefined;
   }
   if (character === '\n') {
-    return { text: '', end: at + 1 }; // A line continuation.
+    return { text: '', end: at + 1 };
   }
   return character === '' ? undefined : { text: character, end: at + 1 };
 }
 
-/** The source text a node spans. */
 export function textOf(parsed: { readonly source: string }, node: Span): string {
   assert(node.to <= parsed.source.length, 'A span ends inside its source');
   return parsed.source.slice(node.from, node.to);
 }
 
-/** `a.b.c` as its names, or undefined when it is anything else. */
 export function namePath(node: Js): readonly string[] | undefined {
   const path: string[] = [];
   let current: Js = node;
@@ -561,23 +501,16 @@ export function namePath(node: Js): readonly string[] | undefined {
   return undefined;
 }
 
-// ---------------------------------------------------------------------------
-// A whole module: what a loop's list passes through in another file.
-// ---------------------------------------------------------------------------
 
 export interface ModuleImport {
-  /** The name this module uses. */
   readonly name: string;
-  /** The name the other module exports (`default` for a default import). */
   readonly imported: string;
   readonly path: string;
 }
 
 export interface ModuleFunction {
   readonly name: string;
-  /** Every call in its body, in source order: where its data comes from. */
   readonly calls: readonly Js[];
-  /** Where it starts, for the line a link opens at. */
   readonly from: number;
 }
 
@@ -588,20 +521,15 @@ export interface ParsedModule {
   readonly functions: ReadonlyMap<string, ModuleFunction>;
 }
 
-// A module's functions call a handful of things each; past this the rest is
-// not where its data comes from.
-const MODULE_CALLS_MAX = 200;
-
-/** A module's imports, top-level constants and functions (declared, or arrows held by a const). */
 export function parseModule(text: string): ParsedModule {
-  const source = text.length > LOOP_SYNTAX_LIMITS.sourceCharsMax ? '' : text;
+  const source = text;
   const tree = typescript.parse(source);
   const declarations = new Map<string, Declaration>();
   const functions = new Map<string, ModuleFunction>();
   const imports: ModuleImport[] = [];
   const bound = new Set<string>();
   let statement = tree.topNode.firstChild;
-  for (let count = 0; statement && count < LOOP_SYNTAX_LIMITS.declarationsMax; count++) {
+  for (let count = 0; statement && count <= source.length; count++) {
     const inner = statement.name === 'ExportDeclaration' ? (statement.getChild('FunctionDeclaration') ?? statement.getChild('VariableDeclaration')) : statement;
     if (inner?.name === 'ImportDeclaration') {
       imports.push(...importsOf(inner, source));
@@ -620,7 +548,7 @@ export function parseModule(text: string): ParsedModule {
     }
     statement = statement.nextSibling;
   }
-  assert(functions.size <= LOOP_SYNTAX_LIMITS.declarationsMax, 'Module functions are bounded');
+  assert(functions.size <= source.length, 'Every function is a statement of the source');
   return { source, declarations, imports, functions };
 }
 
@@ -633,7 +561,6 @@ function importsOf(node: SyntaxNode, source: string): ModuleImport[] {
   const out: ModuleImport[] = [];
   const named = node.getChild('ImportGroup');
   for (const child of significant(node)) {
-    // `import x from …`: the default export under a local name.
     if (child.name === 'VariableDefinition' && node.getChild('Star') === null) {
       out.push({ name: source.slice(child.from, child.to), imported: 'default', path });
     }
@@ -643,7 +570,7 @@ function importsOf(node: SyntaxNode, source: string): ModuleImport[] {
     for (const child of significant(named)) {
       const text = source.slice(child.from, child.to);
       if (child.name === 'VariableName') {
-        exported = text; // `a as b`: the exported name comes first.
+        exported = text;
       } else if (child.name === 'VariableDefinition') {
         out.push({ name: text, imported: exported ?? text, path });
         exported = undefined;
@@ -656,9 +583,6 @@ function importsOf(node: SyntaxNode, source: string): ModuleImport[] {
 function callsIn(node: SyntaxNode, source: string): readonly Js[] {
   const calls: Js[] = [];
   node.cursor().iterate((inner) => {
-    if (calls.length >= MODULE_CALLS_MAX) {
-      return false;
-    }
     if (inner.name === 'CallExpression') {
       calls.push(toJs(inner.node, source, 0));
     }
@@ -667,12 +591,8 @@ function callsIn(node: SyntaxNode, source: string): readonly Js[] {
   return calls;
 }
 
-/**
- * The default a destructuring gives `local`: `{ filters: propFilters = {…} }`
- * from `Astro.props`, as a tree whose spans index the frontmatter.
- */
 export function destructuredDefault(frontmatter: string, local: string): Js | undefined {
-  const source = frontmatter.length > LOOP_SYNTAX_LIMITS.sourceCharsMax ? '' : frontmatter;
+  const source = frontmatter;
   const tree = typescript.parse(source);
   let found: Js | undefined;
   tree.topNode.cursor().iterate((node) => {

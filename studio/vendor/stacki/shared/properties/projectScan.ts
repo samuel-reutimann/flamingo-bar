@@ -1,20 +1,19 @@
-// The project scan: what 'project:scan' returns. pages/layouts/components are
-// separate arrays in the payload; the contract keeps them separate so the
-// renderer can never confuse a page route with a component folder.
 
 import { LIMITS } from '../core/limits';
 import { parseComponentOrigin, type ComponentOrigin } from './componentSources';
 import { parseField, type PropField } from './propSchema';
+import { parseLengthUnit, type LengthUnit } from './lengthUnit';
+import { PACKAGE_MANAGERS, type PackageManager } from './packageManager';
+import { parsePageRendering, parseProjectRendering, type PageRendering, type ProjectRendering } from './pageRendering';
 
 export interface ScanPage {
   readonly path: string;
-  /** POSIX path relative to src/pages — the route's file identity. */
   readonly name: string;
   readonly route: string;
-  /** Literal layout title for display; name remains the route file identity. */
   readonly title?: string | undefined;
-  /** Wrapper's literal title, used when a live page removes its own override. */
   readonly inheritedTitle?: string | undefined;
+  readonly rendering?: PageRendering | undefined;
+  readonly staticPaths?: boolean | undefined;
 }
 
 export interface RenderTag {
@@ -22,20 +21,49 @@ export interface RenderTag {
   readonly prop?: string;
 }
 
+export const SCAN_WARNING_CODES = [
+  'dependencies-missing',
+  'folder-unreadable',
+  'link-broken',
+  'link-cycle',
+  'config-unreadable',
+  'config-computed',
+  'config-folder-custom',
+  'scan-step-failed',
+] as const;
+export type ScanWarningCode = (typeof SCAN_WARNING_CODES)[number];
+
+export interface ScanWarning {
+  readonly code: ScanWarningCode;
+  readonly message: string;
+  readonly file?: string | undefined;
+  readonly detail?: string | undefined;
+}
+
 export interface ScanComponent {
   readonly origin?: ComponentOrigin;
   readonly path: string;
+  readonly file?: string;
   readonly name: string;
   readonly folder: string;
   readonly isLayout?: boolean;
   readonly instances?: number;
-  // safeSchema output — absent when the component's source could not be read.
+  readonly uses?: readonly ScanComponentUse[];
   readonly schema?: readonly PropField[];
   readonly extendsTag?: string | undefined;
   readonly slots?: readonly string[];
   readonly slotText?: boolean;
   readonly renderTag?: RenderTag | undefined;
+  readonly rootComponent?: string | undefined;
   readonly hasRest?: boolean;
+  readonly setHtml?: boolean;
+  readonly htmlProps?: readonly string[];
+  readonly inlineHtmlProps?: readonly string[];
+}
+
+export interface ScanComponentUse {
+  readonly file: string;
+  readonly count: number;
 }
 
 export interface ScanResult {
@@ -44,15 +72,18 @@ export interface ScanResult {
   readonly layouts: readonly ScanComponent[];
   readonly components: readonly ScanComponent[];
   readonly trailingSlash?: string;
+  readonly lengthUnit?: LengthUnit;
+  readonly pagesFolder?: string;
+  readonly astroConfig?: string;
+  readonly packageManager?: PackageManager;
+  readonly warnings?: readonly ScanWarning[];
+  readonly rendering?: ProjectRendering;
 }
 
 function fail(where: string, what: string): never {
   throw new Error(`ScanResult.${where}: ${what}`);
 }
 
-/** The scan payload carries each component's schema as an ARRAY of fields —
- * the shape the project:scan handler assembles and the props panel reads. Validate every field
- * with the same parser the Map shape uses, so both stay in agreement. */
 function parseSchemaArray(input: unknown, where: string): readonly PropField[] {
   if (!Array.isArray(input)) {
     fail(where, 'expected array of fields');
@@ -69,6 +100,13 @@ function asString(value: unknown, where: string): string {
   }
   if (value.length > LIMITS.ipcFieldCharsMax) {
     fail(where, `exceeds ${LIMITS.ipcFieldCharsMax} chars`);
+  }
+  return value;
+}
+
+function asBoolean(value: unknown, where: string): boolean {
+  if (typeof value !== 'boolean') {
+    fail(where, 'expected boolean');
   }
   return value;
 }
@@ -92,13 +130,41 @@ function asRecord(input: unknown, where: string): Record<string, unknown> {
 
 function parsePage(input: unknown, where: string): ScanPage {
   const record = asRecord(input, where);
+  if (record['staticPaths'] !== undefined && !String(record['name']).includes('[')) {
+    fail(`${where}.staticPaths`, 'written only for a page with [name] in its address');
+  }
   return {
     path: asString(record['path'], `${where}.path`),
     name: asString(record['name'], `${where}.name`),
     route: asString(record['route'], `${where}.route`),
     ...(record['title'] === undefined ? {} : { title: asString(record['title'], `${where}.title`) }),
     ...(record['inheritedTitle'] === undefined ? {} : { inheritedTitle: asString(record['inheritedTitle'], `${where}.inheritedTitle`) }),
+    ...(record['rendering'] === undefined ? {} : { rendering: parsePageRendering(record['rendering']) }),
+    ...(record['staticPaths'] === undefined ? {} : { staticPaths: asBoolean(record['staticPaths'], `${where}.staticPaths`) }),
   };
+}
+
+function parseComponentUses(input: unknown, where: string): readonly ScanComponentUse[] {
+  const files = new Set<string>();
+  return asArray(input, where, LIMITS.scanEntriesMax).map((entry, index) => {
+    const record = asRecord(entry, `${where}[${index}]`);
+    const file = asString(record['file'], `${where}[${index}].file`);
+    if (file.length === 0 || file.startsWith('/') || file.includes('\\') || file.split('/').includes('..')) {
+      fail(`${where}[${index}]`, 'file: expected a project-relative, /-separated path');
+    }
+    if (files.has(file)) {
+      fail(`${where}[${index}]`, 'file: listed twice');
+    }
+    files.add(file);
+    const count = record['count'];
+    if (typeof count !== 'number' || !Number.isSafeInteger(count)) {
+      fail(`${where}[${index}]`, 'count: expected an integer');
+    }
+    if (count < 1) {
+      fail(`${where}[${index}]`, 'count: a file that uses the component none is left out');
+    }
+    return { file, count };
+  });
 }
 
 function parseComponent(input: unknown, where: string): ScanComponent {
@@ -109,6 +175,13 @@ function parseComponent(input: unknown, where: string): ScanComponent {
     name: asString(record['name'], `${where}.name`),
     folder: asString(record['folder'], `${where}.folder`),
   };
+  if (record['file'] !== undefined) {
+    const file = asString(record['file'], `${where}.file`);
+    if (file.length === 0 || file.startsWith('/') || file.split('/').includes('..')) {
+      fail(where, 'file: expected a project-relative path');
+    }
+    out['file'] = file;
+  }
   if (record['isLayout'] !== undefined) {
     if (record['isLayout'] !== true) {
       fail(where, 'isLayout: only true is ever written');
@@ -120,6 +193,16 @@ function parseComponent(input: unknown, where: string): ScanComponent {
       fail(where, 'instances: expected nonnegative integer');
     }
     out['instances'] = record['instances'];
+  }
+  if (record['uses'] !== undefined) {
+    if (out['instances'] === undefined) {
+      fail(where, 'uses: written only beside instances');
+    }
+    const uses = parseComponentUses(record['uses'], `${where}.uses`);
+    if (uses.reduce((total, use) => total + use.count, 0) !== out['instances']) {
+      fail(where, 'uses: counts do not sum to instances');
+    }
+    out['uses'] = uses;
   }
   if (record['schema'] !== undefined) {
     out['schema'] = parseSchemaArray(record['schema'], `${where}.schema`);
@@ -139,6 +222,16 @@ function parseComponent(input: unknown, where: string): ScanComponent {
     }
     out['renderTag'] = { tag, prop };
   }
+  if (record['rootComponent'] !== undefined) {
+    const rootComponent = asString(record['rootComponent'], `${where}.rootComponent`);
+    if (rootComponent.length === 0) {
+      fail(where, 'rootComponent: expected non-empty string');
+    }
+    if (rootComponent.length > LIMITS.tagNameCharsMax) {
+      fail(where, `rootComponent: exceeds ${LIMITS.tagNameCharsMax} chars`);
+    }
+    out['rootComponent'] = rootComponent;
+  }
   if (record['slots'] !== undefined) {
     const slots = asArray(record['slots'], `${where}.slots`, LIMITS.propOptionsMax);
     if (!slots.every((slot) => typeof slot === 'string')) {
@@ -151,6 +244,26 @@ function parseComponent(input: unknown, where: string): ScanComponent {
       fail(where, 'slotText: expected boolean');
     }
     out['slotText'] = record['slotText'];
+  }
+  if (record['htmlProps'] !== undefined) {
+    const props = record['htmlProps'];
+    if (!Array.isArray(props) || !props.every((name) => typeof name === 'string' && /^[A-Za-z_$][\w$]*$/.test(name))) {
+      fail(where, 'htmlProps: expected prop names');
+    }
+    out['htmlProps'] = props;
+  }
+  if (record['inlineHtmlProps'] !== undefined) {
+    const props = record['inlineHtmlProps'];
+    if (!Array.isArray(props) || !props.every((name) => typeof name === 'string' && /^[A-Za-z_$][\w$]*$/.test(name))) {
+      fail(where, 'inlineHtmlProps: expected prop names');
+    }
+    out['inlineHtmlProps'] = props;
+  }
+  if (record['setHtml'] !== undefined) {
+    if (typeof record['setHtml'] !== 'boolean') {
+      fail(where, 'setHtml: expected boolean');
+    }
+    out['setHtml'] = record['setHtml'];
   }
   if (record['hasRest'] !== undefined) {
     if (typeof record['hasRest'] !== 'boolean') {
@@ -172,7 +285,54 @@ export function parseScanResult(input: unknown): ScanResult {
   if (record['trailingSlash'] !== undefined) {
     result['trailingSlash'] = asString(record['trailingSlash'], 'trailingSlash');
   }
+  if (record['lengthUnit'] !== undefined) {
+    result['lengthUnit'] = parseLengthUnit(record['lengthUnit']);
+  }
+  for (const key of ['pagesFolder', 'astroConfig'] as const) {
+    if (record[key] !== undefined) {
+      const value = asString(record[key], key);
+      if (value.length === 0 || value.startsWith('/') || value.split('/').includes('..')) {
+        fail(key, 'expected a project-relative path');
+      }
+      result[key] = value;
+    }
+  }
+  if (record['packageManager'] !== undefined) {
+    const manager = PACKAGE_MANAGERS.find((candidate) => candidate === record['packageManager']);
+    if (manager === undefined) {
+      fail('packageManager', `expected ${PACKAGE_MANAGERS.join(', ')}`);
+    }
+    result['packageManager'] = manager;
+  }
+  if (record['warnings'] !== undefined) {
+    result['warnings'] = parseScanWarnings(record['warnings']);
+  }
+  if (record['rendering'] !== undefined) {
+    result['rendering'] = parseProjectRendering(record['rendering']);
+  }
   return result as unknown as ScanResult;
+}
+
+export function parseScanWarnings(input: unknown): readonly ScanWarning[] {
+  return asArray(input, 'warnings', LIMITS.scanEntriesMax).map((entry, index) => parseScanWarning(entry, `warnings[${index}]`));
+}
+
+function parseScanWarning(input: unknown, where: string): ScanWarning {
+  const record = asRecord(input, where);
+  const code = SCAN_WARNING_CODES.find((candidate) => candidate === record['code']);
+  if (code === undefined) {
+    fail(`${where}.code`, `expected one of ${SCAN_WARNING_CODES.join(', ')}`);
+  }
+  const message = asString(record['message'], `${where}.message`);
+  if (message.length === 0) {
+    fail(`${where}.message`, 'expected a sentence naming the problem');
+  }
+  const file = record['file'] === undefined ? undefined : asString(record['file'], `${where}.file`);
+  if (file !== undefined && (file.length === 0 || file.startsWith('/') || file.split('/').includes('..'))) {
+    fail(`${where}.file`, 'expected a project-relative path');
+  }
+  const detail = record['detail'] === undefined ? undefined : asString(record['detail'], `${where}.detail`);
+  return { code, message, ...(file === undefined ? {} : { file }), ...(detail === undefined ? {} : { detail }) };
 }
 
 export function parseScanPages(input: unknown): readonly ScanPage[] {

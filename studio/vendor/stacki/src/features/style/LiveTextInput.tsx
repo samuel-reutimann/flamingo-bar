@@ -1,19 +1,15 @@
-// The live text input the style panel's fields type into: it writes while
-// typing (debounced), commits on Enter or blur, and steps a number with the
-// arrow keys (TypographyKit.tsx).
 
 import { useEffect, useRef, useState } from 'react';
 import useScrub from './components/useScrub';
 import { handleArrowStep } from './model/numberStep';
+import { followWhileRendering } from './model/fieldHooks';
 import VariableConnect from './VariableConnect';
-import { commitInPlace } from './model/commitInPlace';
+import { commitInPlace } from './model/commitStyleInPlace';
 import { parseImportant } from './model/styleDisplay';
 import { useStyleHint } from './model/computedStyle';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 
-// ─────────────────────────── Live text input ───────────────────────────
 
-// Shared draft/live/commit input. Live-updates the canvas ~100ms after a keystroke
-// (when onLiveCommit is given) and runs the authoritative commit on blur/Enter.
 export function LiveInput({
   value,
   busy,
@@ -28,15 +24,17 @@ export function LiveInput({
   onLiveCommit,
   onClear,
 }: LiveInputProps) {
+  const translate = useTranslate();
   const field = useLiveInputEditing({ value, busy, onCommit, onLiveCommit, onClear });
-  // A computed value is a hint, never a draft that blur could write into CSS.
+  const canvasProperty = prop ?? dataProp;
   const computed = useStyleHint(value.trim() ? '' : (prop ?? ''));
   return (
     <VariableConnect
       code
-      ariaLabel={`Connect ${ariaLabel || 'value'} to a variable`}
+      ariaLabel={translate('style.liveTextInput.connect', { name: ariaLabel || translate('style.liveTextInput.value') })}
       disabled={busy}
       {...(prop === undefined ? {} : { prop })}
+      {...(canvasProperty === undefined ? {} : { canvasProperty })}
       onPick={(binding) => onCommit(binding, false)}
     >
       <input
@@ -66,8 +64,6 @@ export type LiveInputProps = {
   ariaLabel: string;
   className: string;
   dataProp?: string;
-  /** The CSS property being edited — filters the variable picker to types that fit
-   *  it (color props → Color only; font-family → FontFamily; else no color/font). */
   prop?: string;
   inputRef?: React.RefObject<HTMLInputElement>;
   autoFocus?: boolean;
@@ -76,8 +72,6 @@ export type LiveInputProps = {
   onClear: () => void;
 };
 
-// The input's editing state: a draft that follows `value` while nobody is
-// typing, live writes while someone is, and the commit (or clear) on blur.
 export function useLiveInputEditing({
   value,
   busy,
@@ -89,12 +83,21 @@ export function useLiveInputEditing({
 }) {
   const [draft, setDraft] = useState(value);
   const focused = useRef(false);
-  useEffect(() => {
+  followWhileRendering(useState(value), value, () => {
     if (!focused.current) {
       setDraft(value);
     }
-  }, [value]);
-  const { cancelLive, liveNow, scheduleLive } = useDebouncedLive(onLiveCommit);
+  });
+  const wrote = useRef(false);
+  const edited = useRef(false);
+  const trackedLive =
+    onLiveCommit === undefined
+      ? undefined
+      : (...written: Parameters<NonNullable<LiveInputProps['onLiveCommit']>>): void => {
+          wrote.current = true;
+          onLiveCommit(...written);
+        };
+  const { cancelLive, liveNow, scheduleLive } = useDebouncedLive(trackedLive);
   const commit = (text = draft) => {
     const trimmed = text.trim();
     if (!trimmed) {
@@ -104,6 +107,10 @@ export function useLiveInputEditing({
     const parsed = parseImportant(trimmed);
     onCommit(parsed.value, parsed.important);
   };
+  const settle = (): void => {
+    wrote.current = false;
+    edited.current = false;
+  };
   const scrub = useScrub({
     value: draft,
     disabled: busy,
@@ -111,6 +118,7 @@ export function useLiveInputEditing({
     onInput: liveNow,
     onCommit: (text) => {
       setDraft(text);
+      settle();
       commit(text);
     },
   });
@@ -119,6 +127,7 @@ export function useLiveInputEditing({
     scrub,
     change: (text: string) => {
       setDraft(text);
+      edited.current = true;
       scheduleLive(text);
     },
     focus: () => {
@@ -127,11 +136,16 @@ export function useLiveInputEditing({
     blur: () => {
       focused.current = false;
       cancelLive();
+      if (!edited.current && !wrote.current) {
+        return;
+      }
+      settle();
       commit();
     },
     keyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
       const stepped = stepLiveKey(event);
       if (stepped !== undefined) {
+        edited.current = true;
         setDraft(stepped);
         scheduleLive(stepped);
       }
@@ -139,9 +153,6 @@ export function useLiveInputEditing({
   };
 }
 
-// Live writes of typed text, split into value and `!important` — none at all
-// without a writer. `scheduleLive` debounces typing; `liveNow` is the undelayed
-// write for the scrub, which throttles its own — see useScrub.
 export function useDebouncedLive(write: ((value: string, important: boolean) => void) | undefined) {
   const liveTimer = useRef<number | undefined>(undefined);
   const cancelLive = () => {
@@ -175,8 +186,6 @@ export function useDebouncedLive(write: ((value: string, important: boolean) => 
   return { cancelLive, liveNow, scheduleLive };
 }
 
-// Enter commits in place; an arrow key steps the number under the caret and
-// writes it straight into the input. Returns the stepped text, if any.
 export function stepLiveKey(event: React.KeyboardEvent<HTMLInputElement>): string | undefined {
   if (event.key === 'Enter') {
     commitInPlace(event.currentTarget);

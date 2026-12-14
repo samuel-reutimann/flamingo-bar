@@ -4,6 +4,8 @@ import { writeCms } from './cmsBridge';
 import { assert } from '../../../shared/core/assert';
 import { BOUNDARY_LIMITS } from '../../../shared/core/boundary';
 import { createCoalescedRun } from '../../lib/coalescedRun';
+import { ENGLISH_TRANSLATE } from '../../../shared/properties/i18n/englishTranslator';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
 
 export interface CmsUndo {
   readonly label: string;
@@ -18,6 +20,7 @@ interface WriterOptions {
   readonly refresh: () => Promise<void>;
   readonly saved: () => void;
   readonly record: (command: CmsUndo) => void;
+  readonly translate?: Translator | undefined;
 }
 type Snapshot =
   | { readonly kind: 'empty' }
@@ -26,8 +29,6 @@ type Snapshot =
       readonly collection: Collection;
       readonly data: unknown;
     };
-/** What the next write puts on disk: the panel's items, reassembled into the
- * file's shape, or a whole value an undo restores. */
 type QueuedWrite =
   { readonly kind: 'items'; readonly items: readonly unknown[] } | { readonly kind: 'data'; readonly data: unknown; readonly expected: unknown };
 type WriteState =
@@ -38,11 +39,6 @@ export function createCmsWriter(options: WriterOptions) {
   return new CmsWriter(options);
 }
 
-// One writer belongs to one file. Mutation stays private here. A burst replaces
-// one queued write; writes run one at a time (src/lib/coalescedRun.ts), so a write
-// can never overwrite a newer edit on disk, and a flush is answered by a write
-// that began after it was asked — every edit queued before it is on disk, or a
-// write failed and kept it queued.
 class CmsWriter {
   private snapshot: Snapshot = { kind: 'empty' };
   private state: WriteState = { kind: 'idle' };
@@ -78,7 +74,6 @@ class CmsWriter {
     }
     return this.writes.request();
   }
-  // The newest write replaces whatever waits: each is the file's whole content.
   private enqueue(write: QueuedWrite): void {
     if (this.state.kind === 'writing') {
       this.state.pending = write;
@@ -86,8 +81,6 @@ class CmsWriter {
       this.state = { kind: 'queued', write };
     }
   }
-  // One tick of the write slot: what is queued now, once. Edits made during it
-  // wait as `pending` for the next tick, which their own flush requests.
   private async writeQueued(): Promise<boolean> {
     if (this.state.kind === 'idle') {
       return true;
@@ -116,15 +109,12 @@ class CmsWriter {
   }
   private record(before: unknown, after: unknown): void {
     this.options.record({
-      label: 'content edit',
+      label: (this.options.translate ?? ENGLISH_TRANSLATE)('cms.undo.edit'),
       coalesceKey: `cms:${this.options.rel}`,
       undo: () => this.restore(before, after),
       redo: () => this.restore(after, before),
     });
   }
-  // Undo shares the write slot with edits. The edits made before it reach disk
-  // first; the restored value then replaces anything queued since, which it
-  // would have overwritten on disk anyway.
   private async restore(value: unknown, expected: unknown): Promise<void> {
     if (!(await this.flush())) {
       return;
@@ -137,7 +127,6 @@ class CmsWriter {
     this.options.saved();
   }
   private report(error: string): void {
-    // A collection deliberately deleted during a pending edit needs no toast.
     if (!/no longer exists/.test(error)) {
       this.options.report(error);
     }

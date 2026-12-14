@@ -1,19 +1,19 @@
-// Who an element is and where it is read: its serialized id, its class tokens
-// as CSS, the host bridge's api, the snapshot a selection is read from, and
-// the breakpoint the canvas shows (webflow.ts).
 
-import { findNode, getHost, onHostChange, propText, type HostNode } from './host';
+import { isClassName } from '../../../lib/fuzzyRank';
+import { assert } from '../../../../shared/core/assert';
+import { findNode, getHost, onHostChange, propText, walkNodes, type HostNode } from './host';
+import { componentMarkupOf, instanceMarkupOf, type ComponentMarkup } from './componentMarkup';
+import { instanceClassesOf } from './instanceClasses';
+import { templateRootNode } from './templateRoot';
 import type { BreakpointId, ElementSnapshot } from './styleTypes';
 
 export type AnyElement = unknown;
 
-// ───────────────────────────── Identity helpers ─────────────────────────────
 
 export function serializeElementId(id: unknown): string {
   if (id === undefined) {
     return '';
   }
-  // An element id handed through the Designer-shaped API may spell "none" as null.
   if (id === null) {
     return '';
   }
@@ -30,8 +30,16 @@ export function serializeElementId(id: unknown): string {
   }
 }
 
-// Kept from the Webflow build so a name typed in the class field compiles the
-// same way it would there — lowercased, spaces to hyphens, digits prefixed.
+export function elementSelectionKey(element: unknown): string {
+  const id = serializeElementId(element);
+  if (id === '') {
+    return '';
+  }
+  const key = `${getHost().openFilePath ?? ''}\u0000${id}`;
+  assert(key.endsWith(id), 'elementSelectionKey: the key ends with the node id');
+  return key;
+}
+
 export function webflowClassToCss(name: string): string {
   const compiled = name
     .trim()
@@ -41,10 +49,6 @@ export function webflowClassToCss(name: string): string {
   return /^[0-9]/.test(compiled) ? `_${compiled}` : compiled;
 }
 
-// The panel drives itself off two Designer events: which element is selected
-// and which breakpoint is active. Both come from the app, so this exposes just
-// those — enough for the panel to run, and nothing that implies a Designer is
-// present (native styling still reports unavailable further down).
 export type Unsub = () => void;
 
 export function webflowApi() {
@@ -52,14 +56,15 @@ export function webflowApi() {
     getSelectedElement: async (): Promise<AnyElement> => nodeById(getHost().selectedId),
     subscribe: (event: string, callback: (value: unknown) => void): Unsub => {
       if (event === 'selectedelement') {
-        let last = getHost().selectedId;
+        const selectionOf = () => `${getHost().openFilePath ?? ''}\u0000${getHost().selectedId ?? ''}`;
+        let last = selectionOf();
         return onHostChange(() => {
-          const now = getHost().selectedId;
+          const now = selectionOf();
           if (now === last) {
             return;
           }
           last = now;
-          callback(nodeById(now));
+          callback(nodeById(getHost().selectedId));
         });
       }
       if (event === 'mediaquery') {
@@ -80,19 +85,6 @@ export function webflowApi() {
 
 export const nodeById = (id: string | undefined): HostNode | undefined => (id ? findNode(getHost().nodes, id) : undefined);
 
-// A node's classes. `class="a b"` is readable straight from the source, but
-// `class:list={[…]}` / `class={expr}` are expressions with no class text at
-// all — for those the only truth is what the page rendered. The preview reports
-// that for the selected element, so merge it in: a static class inside a
-// class:list shows up, and a computed one (`gap-${gap}`) shows the value THIS
-// instance resolved to. Source order first, then anything only the DOM knows.
-// The string literals in an expression-valued class attribute. `class:list={[
-// "container", gap !== "8" && `gap-${gap}`, ...rest ]}` yields `container` — a
-// literal is a class this element always has, so it can be shown straight away
-// instead of waiting on the canvas. Template literals with a `${}` hole are
-// skipped: only the rendered element knows what they became. Values that aren't
-// class-shaped (selectors, URLs, sentences) are dropped.
-export const CLASS_RE = /^[A-Za-z_-][A-Za-z0-9_-]*$/;
 export const literalClasses = (node: HostNode | undefined, name: string): string[] => {
   const prop = node?.props?.[name];
   if (!prop || prop.type !== 'expr') {
@@ -105,7 +97,7 @@ export const literalClasses = (node: HostNode | undefined, name: string): string
       continue;
     }
     for (const tok of literalBody.split(/\s+/)) {
-      if (CLASS_RE.test(tok)) {
+      if (isClassName(tok)) {
         out.push(tok);
       }
     }
@@ -113,20 +105,17 @@ export const literalClasses = (node: HostNode | undefined, name: string): string
   return out;
 };
 
+export const authoredClassTokens = (node: HostNode | undefined): string[] => [
+  ...new Set([
+    ...propText(node, 'class').split(/\s+/).filter(Boolean),
+    ...literalClasses(node, 'class:list'),
+    ...literalClasses(node, 'class'),
+  ]),
+];
+
 export const classTokens = (node: HostNode | undefined): string[] => {
-  // A class can be named in more than one place (`class` plus `class:list`, or
-  // twice within one list) — the element still carries it once.
-  const authored = [
-    ...new Set([
-      ...propText(node, 'class').split(/\s+/).filter(Boolean),
-      // `class:list={[…]}`, and `class={…}` when it's an expression.
-      ...literalClasses(node, 'class:list'),
-      ...literalClasses(node, 'class'),
-    ]),
-  ];
+  const authored = authoredClassTokens(node);
   const host = getHost();
-  // Rendered classes describe the selected element only — attributing them to
-  // any other node (an ancestor being matched, say) would be wrong.
   if (!node || node.id !== host.selectedId) {
     return authored;
   }
@@ -139,8 +128,153 @@ export const classTokens = (node: HostNode | undefined): string[] => {
   return out;
 };
 
-// Elements reach the panel through the Designer-shaped API as `unknown`; one is
-// read as a node only when it carries a node's identity.
+export function selectedInstanceClasses(classList: readonly string[]): string[] {
+  const host = getHost();
+  if (host.openFileKind !== 'component') {
+    return [];
+  }
+  if (host.contextPagePath === undefined || host.contextPagePath === host.openFilePath) {
+    return [];
+  }
+  return instanceClassesOf({ authored: authoredClassTokens(nodeById(host.selectedId)), rendered: classList });
+}
+
+export function selectedComponentMarkup(): ComponentMarkup | undefined {
+  const host = getHost();
+  if (host.openFileKind !== 'component') {
+    return undefined;
+  }
+  const node = nodeById(host.selectedId);
+  if (node === undefined) {
+    return undefined;
+  }
+  const path = pathTo(host.nodes, node.id);
+  assert(path === undefined || path[path.length - 1] === node, 'selectedComponentMarkup: the path ends at the selection');
+  return markupInTree(path ?? [node], host.nodes);
+}
+
+const rendersElement = (node: HostNode): boolean => node.kind === 'element' || node.kind === 'component';
+
+function pathTo(nodes: readonly HostNode[], id: string): HostNode[] | undefined {
+  const parents = new Map<HostNode, HostNode | undefined>();
+  let target: HostNode | undefined;
+  walkNodes(nodes, (node, parent) => {
+    parents.set(node, parent);
+    if (node.id === id) {
+      target = node;
+    }
+  });
+  if (target === undefined) {
+    return undefined;
+  }
+  const path: HostNode[] = [];
+  for (let at: HostNode | undefined = target; at !== undefined && path.length <= parents.size; at = parents.get(at)) {
+    path.unshift(at);
+  }
+  assert(path.length <= parents.size, 'pathTo: a path is never longer than the tree');
+  return path;
+}
+
+function markupInTree(path: readonly HostNode[], top: readonly HostNode[]): ComponentMarkup {
+  let parent: ComponentMarkup | undefined;
+  let siblings: readonly HostNode[] = top;
+  let markup: ComponentMarkup | undefined;
+  const selected = path[path.length - 1];
+  for (const node of path) {
+    if (rendersElement(node) || node === selected) {
+      let previous: ComponentMarkup | undefined;
+      for (const sibling of siblings) {
+        if (sibling === node) {
+          break;
+        }
+        if (rendersElement(sibling)) {
+          previous = componentMarkupOf({ classes: authoredClassTokens(sibling), props: sibling.props, parent, previous });
+        }
+      }
+      markup = componentMarkupOf({ classes: authoredClassTokens(node), props: node.props, parent, previous });
+      parent = markup;
+    }
+    siblings = node.children ?? [];
+  }
+  assert(markup !== undefined, 'markupInTree: the selection is read');
+  assert(markup.parent === undefined || path.length > 1, 'markupInTree: only a nested node has a parent');
+  return markup;
+}
+
+export type ComponentSourceText = {
+  readonly source: { readonly origin: { readonly kind: string; readonly path?: string } };
+  readonly code: string;
+};
+
+export function selectedInstanceMarkup(
+  documents: Iterable<ComponentSourceText>,
+  readSource: (path: string) => string | undefined,
+): ComponentMarkup | undefined {
+  const host = getHost();
+  if (host.openFileKind === 'component') {
+    return undefined;
+  }
+  const node = nodeById(host.selectedId);
+  if (node === undefined || node.kind !== 'component' || node.name === undefined || node.name.length === 0) {
+    return undefined;
+  }
+  const loaded = [...documents].filter((document) => document.source.origin.kind === 'astro' && document.source.origin.path !== undefined);
+  const code = host.selectedComponentPath === undefined ? namedSource(loaded, node.name) : importedSource(loaded, host.selectedComponentPath, readSource);
+  const root = code === undefined ? undefined : templateRootNode(code);
+  return instanceMarkupOf({
+    props: node.props,
+    passed: authoredClassTokens(node),
+    rendered: host.renderedClasses,
+    root: root === undefined ? undefined : { classes: authoredClassTokens(root), props: root.props },
+  });
+}
+
+export function selectedInstanceScope(): string | undefined {
+  const host = getHost();
+  if (host.openFileKind === 'component') {
+    return undefined;
+  }
+  const node = nodeById(host.selectedId);
+  if (node === undefined || node.kind !== 'component') {
+    return undefined;
+  }
+  const scope = host.selectedComponentPath ?? node.name;
+  return scope === undefined || scope.length === 0 ? undefined : scope.replaceAll('\\', '/');
+}
+
+export function selectedInstanceMarkupPending(documents: Iterable<ComponentSourceText>, pending: (path: string) => boolean): boolean {
+  const host = getHost();
+  if (host.openFileKind === 'component') {
+    return false;
+  }
+  const node = nodeById(host.selectedId);
+  if (node === undefined || node.kind !== 'component') {
+    return false;
+  }
+  if (!host.renderedClassesKnown) {
+    return true;
+  }
+  const path = host.selectedComponentPath;
+  if (path === undefined) {
+    return false;
+  }
+  const wanted = path.replaceAll('\\', '/');
+  const held = [...documents].some((document) => document.source.origin.kind === 'astro' && document.source.origin.path?.replaceAll('\\', '/') === wanted);
+  return held ? false : pending(path);
+}
+
+function importedSource(loaded: readonly ComponentSourceText[], path: string, readSource: (path: string) => string | undefined): string | undefined {
+  const wanted = path.replaceAll('\\', '/');
+  const held = loaded.find((document) => document.source.origin.path?.replaceAll('\\', '/') === wanted);
+  return held === undefined ? readSource(path) : held.code;
+}
+
+function namedSource(loaded: readonly ComponentSourceText[], name: string): string | undefined {
+  const fileName = `${name}.astro`;
+  const matches = loaded.filter((document) => document.source.origin.path?.split(/[\\/]/).pop() === fileName);
+  return matches.length === 1 ? matches[0]?.code : undefined;
+}
+
 export function isHostNode(value: unknown): value is HostNode {
   if (typeof value === 'object' && value !== null) {
     if ('id' in value && 'kind' in value) {
@@ -169,8 +303,6 @@ export async function buildSnapshot(element: AnyElement): Promise<ElementSnapsho
     attributes['class'] = classes.join(' ');
   }
   return {
-    // A component instance renders markup we can't see from here, so it has
-    // no tag of its own — selectors match it by class only.
     tag: node?.kind === 'element' ? String(node.name || '').toLowerCase() : undefined,
     webflowType: node?.kind === 'component' ? 'Component' : node?.kind || 'Element',
     id: id || undefined,
@@ -184,10 +316,7 @@ export async function resolveIdentityElement(selected: AnyElement): Promise<AnyE
   return selected;
 }
 
-// ───────────────────────────── Breakpoints ─────────────────────────────
 
-// The canvas has three widths; they map onto the scale the panel already
-// speaks so its breakpoint controls need no changes.
 export async function getCurrentBreakpoint(): Promise<BreakpointId> {
   const device = getHost().device;
   if (device === 'tablet') {

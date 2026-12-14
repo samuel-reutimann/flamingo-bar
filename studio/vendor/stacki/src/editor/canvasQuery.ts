@@ -1,6 +1,7 @@
 import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
 import { parseCanvasReply, type CanvasAnswer } from './canvasReply';
+import { VARIANT_MESSAGE_TYPES } from '../../shared/page/variantOverride';
 export const CANVAS_LIMITS = { pendingMax: 1024 } as const;
 interface QueryMessage {
   readonly type: 'avb:query';
@@ -12,6 +13,8 @@ interface QueryMessage {
   readonly textParentPath?: string;
   readonly pageMetadata?: boolean;
   readonly pageText?: boolean;
+  readonly winning?: readonly string[];
+  readonly scoped?: boolean;
 }
 interface PendingQuery {
   readonly resolve: (answer: CanvasAnswer | undefined) => void;
@@ -20,25 +23,11 @@ interface PendingQuery {
   held: boolean;
 }
 
-// Asking the rendered page what it actually is.
-//
-// The style panel's own matcher walks the app's source tree, which cannot see
-// past a component's edge — `.section > *` misses an element whose `.section`
-// parent is what a component renders, and a class added by a script or by
-// `class:list` at runtime doesn't exist there at all. The canvas iframe has
-// the real DOM, with `data-avb-p` mapping each rendered element back to its
-// node, so the answers can come from Chromium's own selector engine instead.
-//
-// PreviewPane registers its frame here; the style panel's host adapter asks
-// through `queryCanvas`. Everything degrades to the source matcher when the
-// preview isn't up (no dev server, an errored page, a frame still loading).
 
-let frame: Pick<Window, 'postMessage'> | undefined = undefined; // the canvas's contentWindow
+let frame: Pick<Window, 'postMessage'> | undefined = undefined;
 let nextId = 1;
-const pending = new Map<number, PendingQuery>(); // id -> {resolve, timer, message, held}
+const pending = new Map<number, PendingQuery>();
 
-// How long to wait for the frame. Long enough for a busy page, short enough
-// that a dead frame doesn't stall the panel behind it.
 const TIMEOUT_MS = 1500;
 
 const send = (entry: PendingQuery): boolean => {
@@ -55,7 +44,8 @@ export function setCanvasFrame(target: Pick<Window, 'postMessage'> | undefined):
     return;
   }
   frame = target || undefined;
-  // A new document can't answer questions the old one was asked.
+  channel?.close();
+  channel = undefined;
   for (const [, entry] of pending) {
     clearTimeout(entry.timer);
     entry.resolve(undefined);
@@ -67,15 +57,51 @@ export function hasCanvas(): boolean {
   return !!frame;
 }
 
-/** Ask the canvas to send its page reports again (rendered nodes, states,
- *  classes), after the app dropped the ones it held. */
 export function requestCanvasReports(): boolean {
   return tellCanvas({ type: 'avb:resend-reports' });
 }
 
-/** Say something to the canvas that needs no answer. */
+let channel: MessagePort | undefined = undefined;
+
+export const CANVAS_FAST_TYPES: ReadonlySet<string> = new Set([
+  'avb:hide-pending',
+  'avb:optimistic-edit',
+  'avb:optimistic-insert',
+  'avb:optimistic-move',
+  'avb:class-patch',
+  'avb:insert-revert',
+  'avb:move-revert',
+  VARIANT_MESSAGE_TYPES.prefetch,
+  VARIANT_MESSAGE_TYPES.show,
+  VARIANT_MESSAGE_TYPES.cancel,
+  VARIANT_MESSAGE_TYPES.commit,
+  'avb:patch-now',
+]);
+
+export function openCanvasChannel(): void {
+  channel?.close();
+  channel = undefined;
+  if (frame === undefined) {
+    return;
+  }
+  const pair = new MessageChannel();
+  try {
+    frame.postMessage({ type: 'avb:canvas-channel' }, '*', [pair.port2]);
+    channel = pair.port1;
+  } catch {
+    pair.port1.close();
+  }
+}
+
+const fastType = (message: unknown): boolean =>
+  typeof message === 'object' && message !== null && 'type' in message && typeof message.type === 'string' && CANVAS_FAST_TYPES.has(message.type);
+
 export function tellCanvas(message: unknown): boolean {
   try {
+    if (channel !== undefined && fastType(message)) {
+      channel.postMessage(message);
+      return true;
+    }
     frame?.postMessage(message, '*');
     return !!frame;
   } catch {
@@ -83,10 +109,6 @@ export function tellCanvas(message: unknown): boolean {
   }
 }
 
-// Ask the page about one node: what it renders as, which of `selectors` target
-// it, what `compute` values resolve to on it, and its computed style for `props`.
-// Resolves undefined when the canvas can't answer — the caller then falls back rather
-// than treating silence as "no".
 export function queryCanvas(
   path: string,
   selectors: readonly string[] = [],
@@ -96,6 +118,8 @@ export function queryCanvas(
     readonly textParentPath?: string;
     readonly pageMetadata?: boolean;
     readonly pageText?: boolean;
+    readonly winning?: readonly string[];
+    readonly scoped?: boolean;
   } = {},
 ): Promise<CanvasAnswer | undefined> {
   if (!frame || typeof path !== 'string') {
@@ -107,7 +131,7 @@ export function queryCanvas(
   assert(Number.isSafeInteger(nextId), 'Canvas query ID must remain a safe integer');
   assert(path.length <= LIMITS.attrCharsMax, 'Canvas query path exceeds limit');
   assert((context.textParentPath?.length ?? 0) <= LIMITS.attrCharsMax, 'Canvas text parent path exceeds limit');
-  for (const values of [selectors, compute, props]) {
+  for (const values of [selectors, compute, props, context.winning ?? []]) {
     assert(values.length <= LIMITS.scanEntriesMax, 'Canvas query list exceeds limit');
     for (const value of values) {
       assert(value.length <= LIMITS.attrCharsMax, 'Canvas query value exceeds limit');
@@ -134,15 +158,6 @@ export function queryCanvas(
   });
 }
 
-// The page finished mapping its markers — it can answer properly now. Re-send
-// everything still outstanding: the questions held below because the page
-// wasn't ready, and any that were in flight when a reload swallowed them. A
-// re-send carries the original id, so a duplicate answer to one already
-// resolved finds no pending entry and is ignored.
-//
-// A ready page is a new page: whatever was cached about the last one is stale.
-// Caches register here (onCanvasReady) rather than being cleared by the
-// preview, which then needs to know no reader of the canvas.
 export function noteCanvasReady(): void {
   for (const entry of pending.values()) {
     send(entry);
@@ -161,8 +176,21 @@ export function onCanvasReady(listener: () => void): () => void {
   };
 }
 
-// PreviewPane hands replies over; it already owns the message listener and
-// knows which frame they came from.
+const renderedListeners = new Set<() => void>();
+
+export function onCanvasRendered(listener: () => void): () => void {
+  renderedListeners.add(listener);
+  return () => {
+    renderedListeners.delete(listener);
+  };
+}
+
+export function noteCanvasRendered(): void {
+  for (const listener of renderedListeners) {
+    listener();
+  }
+}
+
 export function receiveCanvasReply(input: unknown): void {
   const parsed = parseCanvasReply(input);
   if (!parsed.ok) {
@@ -173,11 +201,6 @@ export function receiveCanvasReply(input: unknown): void {
   if (!entry) {
     return;
   }
-  // "I don't have that element" from a page that hasn't walked its markers yet
-  // means "not yet", and taking it at face value hands the panel an absence it then
-  // only corrects on its next 1.5s poll. Hold the question instead — the page
-  // announces when it's ready and noteCanvasReady re-sends it. Held once, so a
-  // page that never gets there falls back on the timeout as before.
   if (!data.found && data.ready === false && !entry.held) {
     entry.held = true;
     return;
@@ -193,6 +216,9 @@ export function receiveCanvasReply(input: unknown): void {
           computedProps: data.computedProps || {},
           authoredProps: data.authoredProps || {},
           inheritedSources: data.inheritedSources || {},
+          authoredOrigins: data.authoredOrigins || {},
+          winning: data.winning || {},
+          scoped: data.scoped || {},
           ...(data.pageImage === undefined ? {} : { pageImage: data.pageImage }),
           ...(data.pageType === undefined ? {} : { pageType: data.pageType }),
           ...(data.pageText === undefined ? {} : { pageText: data.pageText }),

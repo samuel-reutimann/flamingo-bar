@@ -8,7 +8,6 @@ import { parsePublishedSiteURL } from '../../shared/properties/publishSite';
 import { discoveryIdentifier, discoveryList, type DiscoveryProvider, type PublishProject } from '../../shared/properties/publishDiscovery';
 import { cloudflareProjects, cloudflareAccounts, cloudflareWorkers } from './publishDiscoveryCloudflare';
 
-// Read existing links only: discovery never creates or relinks a remote project.
 export async function linkedPublishProject(root: string, provider: DiscoveryProvider): Promise<readonly PublishProject[]> {
   if (provider === 'vercel') {
     const source = await linkedSource(root, '.vercel/project.json');
@@ -28,6 +27,9 @@ export async function linkedPublishProject(root: string, provider: DiscoveryProv
       },
     ];
   }
+  if (provider === 'netlify') {
+    return linkedNetlify(root);
+  }
   if (provider === 'cloudflare' || provider === 'cloudflare-workers' || provider === 'linked') {
     const value = await linkedWranglerConfig(root);
     if (value !== undefined) {
@@ -38,8 +40,19 @@ export async function linkedPublishProject(root: string, provider: DiscoveryProv
   return [];
 }
 
-// Explicit custom domains are usable without provider API credentials. Match the complete
-// destination so a saved hosting change cannot open an unrelated Wrangler project's site.
+async function linkedNetlify(root: string): Promise<readonly PublishProject[]> {
+  const source = await linkedSource(root, '.netlify/state.json');
+  if (source === undefined) {
+    return [];
+  }
+  const input: unknown = JSON.parse(source);
+  const siteId = record(input)['siteId'];
+  if (siteId === undefined) {
+    return [];
+  }
+  return [{ name: 'Linked Netlify site', hosting: { provider: 'netlify', siteId: discoveryIdentifier(siteId) } }];
+}
+
 export async function configuredWorkerSiteURL(
   root: string,
   hosting: Extract<Hosting, { readonly provider: 'cloudflare-workers' }>,
@@ -66,7 +79,6 @@ export async function configuredWorkerSiteURL(
     if (typeof entry['pattern'] !== 'string') {
       return [];
     }
-    // Route patterns and paths are not origins; only literal custom domains qualify.
     try {
       return [parsePublishedSiteURL(`https://${entry['pattern'].toLowerCase()}`)];
     } catch {
@@ -80,7 +92,6 @@ async function linkedWranglerConfig(root: string): Promise<Record<string, unknow
   for (const filename of ['wrangler.json', 'wrangler.jsonc', 'wrangler.toml']) {
     const source = await linkedSource(root, filename);
     if (source !== undefined) {
-      // Parse data only: discovering a link must never execute project code.
       const parsed = filename.endsWith('.toml') ? { config: parseTOML(source), error: undefined } : parseConfigFileTextToJson(filename, source);
       if (parsed.error) {
         throw new Error('Cannot read existing Wrangler configuration.');
@@ -146,7 +157,6 @@ async function linkedSource(root: string, filename: string): Promise<string | un
 
 async function singleCloudflareAccount(root: string): Promise<string | undefined> {
   const accounts = await cloudflareAccounts(root);
-  // Never guess between accounts: require an explicit account_id when more than one is available.
   return accounts.length === 1 ? accounts[0]?.id : undefined;
 }
 function discoveryDirectory(input: unknown): string {

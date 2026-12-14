@@ -1,39 +1,21 @@
-// Edit requests (plan §2 layer 3, the compat adapter; §11 step 6): a gesture
-// as the renderer can state it — in terms of the page it shows. The renderer
-// holds a parse of the bytes it last read or was sent back, with UTF-16 source
-// ranges on every node, and the checksum of those bytes; it does not hold the
-// bytes, the byte offsets, or the printer that writes a new node. Main does:
-// it turns a request into an Intent against the snapshot of the named
-// checksum (electron/documents/editRequests.ts), and the actor plans it like any other.
-//
-// A node is referred to by the facts of that parse — its path, its kind and
-// its source range — and main checks them against its own projection of the
-// same bytes before it trusts them. The request never carries an identity of
-// its own (plan §4): a session id means nothing to main.
-//
-// The adapter half in main dies at step 9, when the renderer holds
-// projections and authors intents directly.
 import { assert } from '../core/assert';
 import type { Digest } from '../core/brand';
 import { digest, pathText } from '../core/boundary';
 import type { CodeHunk } from './codePatch';
-import type { AttributeValue, Placement, SourceEdit, StyleDeclaration } from './intent';
-import { PLACEMENTS, TAG_NAME_RE } from './intent';
+import type { AttributePlacement, AttributeValue, Placement, SourceEdit, StyleDeclaration } from './intent';
+import { PLACEMENTS, TAG_NAME_RE, parseBeside } from './intent';
 import { LIMITS } from '../core/limits';
 import { parsePageModel, parsePageNode, type PageModel, type PageNode } from '../page/pageNode';
 import { toArray, toRecord } from '../core/record';
 import { NODE_KINDS, STRUCTURAL_PATH_STEPS_MAX, type NodeKind } from '../page/ref';
 import { parseByteSpan, parseUtf16Span, spansAscending, type Utf16Span } from '../core/span';
 
-/** A node of the parse the request was authored against. */
 export interface NodeRef {
   readonly path: readonly number[];
   readonly kind: NodeKind;
   readonly span: Utf16Span;
 }
 
-/** What goes in: new nodes main prints, or a copy of a node's own bytes (a
- * duplicate is its source, never a reprint). */
 export type InsertContent = { readonly tag: 'nodes'; readonly nodes: readonly PageNode[] } | { readonly tag: 'copy'; readonly source: NodeRef };
 
 export type Edit =
@@ -42,6 +24,7 @@ export type Edit =
       readonly target: NodeRef;
       readonly name: string;
       readonly value: AttributeValue;
+      readonly beside?: AttributePlacement;
     }
   | { readonly tag: 'remove-attribute'; readonly target: NodeRef; readonly name: string }
   | {
@@ -69,71 +52,42 @@ export type Edit =
       readonly from: string;
       readonly to: string;
     }
-  /** Step 9: a tag's name, in its opening and closing tags. */
   | { readonly tag: 'rename-tag'; readonly target: NodeRef; readonly to: string }
-  /** Step 9: one attribute's name, in place. */
   | {
       readonly tag: 'rename-attribute';
       readonly target: NodeRef;
       readonly from: string;
       readonly to: string;
     }
-  /** Step 9: the node as it should now read. Main prints the old and the new
-   * node, and writes only what the printer says changed, placed on the node's
-   * own bytes (a `rewrite-node` intent) — never a reprint of the node. */
   | { readonly tag: 'replace-node'; readonly target: NodeRef; readonly node: PageNode }
-  /** Step 9: the siblings from `target` through `last` put inside a new
-   * `<name>` tag (a layout picked for a page without one). */
   | {
       readonly tag: 'wrap-nodes';
       readonly target: NodeRef;
       readonly last: NodeRef;
       readonly name: string;
     }
-  /** Step 9: a tag taken away, its children left where they are (a layout
-   * removed from a page). */
+  | { readonly tag: 'wrap-text'; readonly target: NodeRef; readonly name: string }
   | { readonly tag: 'unwrap-node'; readonly target: NodeRef }
-  /** Step 9: the first nodes of a page whose body is empty — nothing to stand
-   * beside. Main prints them at the end of the file. */
   | { readonly tag: 'append-body'; readonly nodes: readonly PageNode[] }
-  /** The frontmatter the page model now describes; main prints it and writes
-   * only the slot that differs (an edit-frontmatter-slot intent). */
   | { readonly tag: 'set-frontmatter'; readonly model: PageModel }
-  /** A visual gesture whose specialized syntax is unavailable. Main compares
-   * the old and new printed models, maps only their semantic hunks onto the
-   * authored bytes, and never replaces formatting-only regions. */
   | { readonly tag: 'replace-page'; readonly model: PageModel }
-  /** Undo and redo: byte hunks a previous reply handed back, against the
-   * checksum that reply named. */
   | { readonly tag: 'revert'; readonly hunks: readonly SourceEdit[] }
-  /** The code editor (step 8): the byte diff from the text of the named
-   * checksum to the editor's text (shared/engine/codePatch.ts). Each hunk names the
-   * bytes it replaces, and main checks them against that checksum's bytes.
-   * The result may not parse (plan §3.6). */
   | { readonly tag: 'code-patch'; readonly hunks: readonly CodeHunk[] };
 
 export type EditTag = Edit['tag'];
 
 export interface EditRequest {
   readonly pagePath: string;
-  /** The checksum of the bytes the renderer's parse was read from. */
   readonly authoredChecksum: Digest;
   readonly edit: Edit;
 }
 
-/** Several edits of one gesture, written as one (page:editBatch). Sent one at
- * a time they were separate writes, and the dev server could render the page
- * between them: a loop reading a query its declaration had not reached yet. */
 export interface EditBatchRequest {
   readonly pagePath: string;
-  /** The checksum of the bytes every edit's references were read from. */
   readonly authoredChecksum: Digest;
   readonly edits: readonly Edit[];
 }
 
-/** A gesture composes a handful of edits (a loop, its query, its imports);
- * sixteen leaves room for every composition the editor makes, and a batch is
- * planned in memory edit by edit, so its length bounds that work. */
 export const EDIT_BATCH_EDITS_MAX = 16;
 
 const ATTRIBUTE_NAME_RE = /^[\w@:.-]+$/;
@@ -161,7 +115,6 @@ export function parseEditBatchRequest(input: unknown): EditBatchRequest {
   if (edits === undefined) {
     throw new Error('EditBatch.edits: expected array');
   }
-  // One edit is page:edit's; a batch exists to write several at once.
   if (edits.length < 2) {
     throw new Error('EditBatch.edits: expected at least two edits');
   }
@@ -169,7 +122,6 @@ export function parseEditBatchRequest(input: unknown): EditBatchRequest {
     throw new Error('EditBatch.edits: exceeds limit');
   }
   const parsed = edits.map(parseEdit);
-  // Paired with the bound above: what crosses the wire is what was counted.
   assert(parsed.length === edits.length, 'Every batched edit is parsed');
   assert(parsed.length <= EDIT_BATCH_EDITS_MAX, 'A parsed batch stays inside its bound');
   return {
@@ -191,6 +143,7 @@ export function parseEdit(input: unknown): Edit {
     case 'remove-node':
     case 'move-node':
     case 'wrap-nodes':
+    case 'wrap-text':
     case 'unwrap-node':
     case 'replace-node':
       return parseStructureEdit(record, tag);
@@ -221,9 +174,7 @@ export function parseEdit(input: unknown): Edit {
   }
 }
 
-// The edits that change one attribute or declaration of the target tag.
 function parseAttributeEdit(record: Record<string, unknown>, tag: 'set-attribute' | 'remove-attribute' | 'set-inline-style'): Edit {
-  // Paired with parseEdit's dispatch: the record is the edit it was routed as.
   assert(record['tag'] === tag, 'parseAttributeEdit: record tag matches its dispatch');
   const target = parseNodeRef(record['target'], 'Edit.target');
   switch (tag) {
@@ -233,6 +184,7 @@ function parseAttributeEdit(record: Record<string, unknown>, tag: 'set-attribute
         target,
         name: attributeName(record['name'], 'Edit.name'),
         value: parseAttributeValue(record['value']),
+        ...parseBeside(record['beside'], 'Edit.beside'),
       };
     case 'remove-attribute':
       return { tag, target, name: attributeName(record['name'], 'Edit.name') };
@@ -250,12 +202,10 @@ function parseAttributeEdit(record: Record<string, unknown>, tag: 'set-attribute
   }
 }
 
-// The edits that add, remove, move or replace whole nodes around the target.
 function parseStructureEdit(
   record: Record<string, unknown>,
-  tag: 'insert-node' | 'remove-node' | 'move-node' | 'wrap-nodes' | 'unwrap-node' | 'replace-node',
+  tag: 'insert-node' | 'remove-node' | 'move-node' | 'wrap-nodes' | 'wrap-text' | 'unwrap-node' | 'replace-node',
 ): Edit {
-  // Paired with parseEdit's dispatch: the record is the edit it was routed as.
   assert(record['tag'] === tag, 'parseStructureEdit: record tag matches its dispatch');
   const target = parseNodeRef(record['target'], 'Edit.target');
   switch (tag) {
@@ -283,8 +233,9 @@ function parseStructureEdit(
         last: parseNodeRef(record['last'], 'Edit.last'),
         name: tagName(record['name'], 'Edit.name'),
       };
+    case 'wrap-text':
+      return { tag, target, name: tagName(record['name'], 'Edit.name') };
     case 'replace-node':
-      // One counter bounds the node like one page tree.
       return { tag, target, node: parsePageNode(record['node'], 'Edit.node', 0, { nodes: 0 }) };
     default: {
       const exhaustive: never = tag;
@@ -344,7 +295,6 @@ function parseContent(input: unknown): InsertContent {
     if (nodes.length === 0) {
       throw new Error('Edit.content.nodes: expected at least one node');
     }
-    // One shared counter bounds the whole insertion like one page tree.
     const context = { nodes: 0 };
     return {
       tag,
@@ -378,22 +328,15 @@ function parseHunks(input: unknown): readonly SourceEdit[] {
   if (hunks === undefined) {
     throw new Error('Edit.hunks: expected array');
   }
-  if (hunks.length > LIMITS.splicesPerIntentMax) {
-    throw new Error(`Edit.hunks: exceeds ${LIMITS.splicesPerIntentMax} items`);
-  }
   return hunks.map((hunk, index) => {
     const record = requireRecord(hunk, `Edit.hunks[${index}]`);
     return {
       span: parseByteSpan(record['span'], `Edit.hunks[${index}].span`),
-      text: boundedText(record['text'], `Edit.hunks[${index}].text`, LIMITS.intentPayloadBytesMax),
+      text: requireString(record['text'], `Edit.hunks[${index}].text`),
     };
   });
 }
 
-// The shape only: at least one hunk, ascending and disjoint, each text inside
-// the payload bound. Whether the witnesses hold, whether the hunks sit on code
-// points, and whether the summed payload fits are main's to check against the
-// bytes (electron/documents/editRequests.ts, the host) — a typed refusal, not a throw.
 function parseCodeHunks(input: unknown): readonly CodeHunk[] {
   const hunks = toArray(input);
   if (hunks === undefined) {
@@ -402,16 +345,13 @@ function parseCodeHunks(input: unknown): readonly CodeHunk[] {
   if (hunks.length === 0) {
     throw new Error('Edit.hunks: a code patch has at least one hunk');
   }
-  if (hunks.length > LIMITS.splicesPerIntentMax) {
-    throw new Error(`Edit.hunks: exceeds ${LIMITS.splicesPerIntentMax} items`);
-  }
   const parsed = hunks.map((hunk, index) => {
     const where = `Edit.hunks[${index}]`;
     const record = requireRecord(hunk, where);
     return {
       span: parseByteSpan(record['span'], `${where}.span`),
-      expected: boundedText(record['expected'], `${where}.expected`, LIMITS.intentPayloadBytesMax),
-      text: boundedText(record['text'], `${where}.text`, LIMITS.intentPayloadBytesMax),
+      expected: requireString(record['expected'], `${where}.expected`),
+      text: requireString(record['text'], `${where}.text`),
     };
   });
   if (!spansAscending(parsed.map((hunk) => hunk.span))) {
@@ -486,6 +426,13 @@ function identifier(input: unknown, where: string): string {
     throw new Error(`${where}: expected an identifier`);
   }
   return name;
+}
+
+function requireString(input: unknown, where: string): string {
+  if (typeof input !== 'string') {
+    throw new Error(`${where}: expected string`);
+  }
+  return input;
 }
 
 function boundedText(input: unknown, where: string, charsMax: number): string {

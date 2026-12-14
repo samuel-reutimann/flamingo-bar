@@ -1,56 +1,36 @@
-// The unused-selector report: every class or id selector in the project's
-// stylesheets with a verdict on whether anything can still match it, and the
-// cleanup requests that remove the proven-unused ones. Desktop's style
-// selectors panel, the delete prompt and `check-project` all read this shape.
-//
-// The verdicts are asymmetric on purpose. `unused` is a proof: no project file,
-// installed package or allowed source of markup mentions a name the selector
-// requires. Anything that weakens the proof makes the selector `unknown`, which
-// is shown and never removed. A wrong `unknown` costs a leftover rule; a wrong
-// `unused` breaks a live page.
 import { assert } from '../core/assert';
 import { count, digest, list, object, pathText, record, text } from '../core/boundary';
 import type { Digest } from '../core/brand';
+import { PLATFORM_LIMITS } from '../core/limits';
+import { parseOptionalMessageRef, type MessageRef } from '../core/i18n/messageReference';
 import { err, ok, type Result } from '../core/result';
+import { parseRefusal, type PropertyError } from './propertyErrors';
 
 export const SELECTOR_USAGE_LIMITS = {
-  /** Selector entries in one report. A large site holds a few thousand. */
-  entriesMax: 50_000,
-  /** Characters of one selector as reported; longer selectors are cut for display only. */
-  selectorCharsMax: 2_048,
-  /** Required names one entry lists. */
-  namesPerEntryMax: 64,
-  /** Characters of one class or id name. */
-  nameCharsMax: 256,
-  /** Project notes in one report: files that could not be read, and why. */
-  notesMax: 500,
-  /** Stylesheet files one report or cleanup covers. */
-  filesMax: 5_000,
-  /** Selectors one cleanup may remove. */
-  removalsMax: 10_000,
+  entriesMax: PLATFORM_LIMITS.arrayLengthMax,
+  selectorCharsMax: PLATFORM_LIMITS.stringUnitsMax,
+  namesPerEntryMax: PLATFORM_LIMITS.arrayLengthMax,
+  nameCharsMax: PLATFORM_LIMITS.stringUnitsMax,
+  notesMax: PLATFORM_LIMITS.arrayLengthMax,
+  filesMax: PLATFORM_LIMITS.arrayLengthMax,
+  removalsMax: PLATFORM_LIMITS.arrayLengthMax,
 } as const satisfies Record<string, number>;
 
 export type SelectorScope = 'global' | 'scoped';
 
 export type SelectorVerdict =
   | { readonly kind: 'used' }
-  /** No class or id to check: element, attribute and universal selectors. */
   | { readonly kind: 'untracked' }
-  /** Proven unused: nothing can produce `names`, which the selector requires. */
   | { readonly kind: 'unused'; readonly names: readonly string[] }
-  /** Would be unused, but the keep list protects `names`. */
-  | { readonly kind: 'kept'; readonly names: readonly string[] }
-  | { readonly kind: 'unknown'; readonly names: readonly string[]; readonly reason: string }
-  /** Not found in the project; installed packages are still being searched for `names`. */
+  | { readonly kind: 'kept'; readonly names: readonly string[]; readonly inUse?: true }
+  | { readonly kind: 'unknown'; readonly names: readonly string[]; readonly reason: string; readonly reasonRef?: MessageRef | undefined }
   | { readonly kind: 'checking'; readonly names: readonly string[] };
 
 export type SelectorVerdictKind = SelectorVerdict['kind'];
 
 export interface SelectorEntry {
-  /** Stable while the file's bytes are: file, block, rule offset, list index. */
   readonly id: string;
   readonly rel: string;
-  /** 1-based line of the rule in its file. */
   readonly line: number;
   readonly selector: string;
   readonly scope: SelectorScope;
@@ -60,6 +40,7 @@ export interface SelectorEntry {
 export interface SelectorNote {
   readonly rel: string;
   readonly message: string;
+  readonly messageRef?: MessageRef | undefined;
 }
 
 export interface SelectorFileDigest {
@@ -69,13 +50,10 @@ export interface SelectorFileDigest {
 
 export interface SelectorReport {
   readonly entries: readonly SelectorEntry[];
-  /** Files or project facts the verdicts depend on, worded for the user. */
   readonly notes: readonly SelectorNote[];
-  /** The stylesheet bytes the verdicts were computed against. */
   readonly files: readonly SelectorFileDigest[];
 }
 
-/** One file a cleanup or its undo rewrote: `before` restores it, `after` redoes it. */
 export interface SelectorFileChange {
   readonly rel: string;
   readonly before: string;
@@ -93,7 +71,7 @@ export function parseSelectorReport(input: unknown): SelectorReport {
   if (entries.length > SELECTOR_USAGE_LIMITS.entriesMax) {
     throw new Error('Selector report exceeds its entry limit');
   }
-  const notes = list(object({ rel: pathText, message: text }))(value['notes']);
+  const notes = list(parseNote)(value['notes']);
   if (notes.length > SELECTOR_USAGE_LIMITS.notesMax) {
     throw new Error('Selector report exceeds its note limit');
   }
@@ -108,7 +86,7 @@ export function parseSelectorReportResult(input: unknown): Result<SelectorReport
   return parseResult(input, parseSelectorReport);
 }
 
-export function parseSelectorRemovalResult(input: unknown): Result<SelectorRemoval> {
+export function parseSelectorRemovalResult(input: unknown): Result<SelectorRemoval, PropertyError> {
   return parseResult(input, parseSelectorRemoval);
 }
 
@@ -125,7 +103,6 @@ export function parseSelectorFileChange(input: unknown): SelectorFileChange {
   return object({ rel: pathText, before: text, after: text })(input);
 }
 
-/** A cleanup request: which entries, against which stylesheet bytes. */
 export function parseSelectorIds(input: unknown): readonly string[] {
   const ids = list(selectorId)(input);
   if (ids.length === 0) {
@@ -156,7 +133,6 @@ export function parseSelectorFileChanges(input: unknown): readonly SelectorFileC
   return changes;
 }
 
-/** The verdict's names, the ones a user can add to the keep list. */
 export function verdictNames(verdict: SelectorVerdict): readonly string[] {
   switch (verdict.kind) {
     case 'used':
@@ -174,7 +150,6 @@ export function verdictNames(verdict: SelectorVerdict): readonly string[] {
   }
 }
 
-/** Entry ids encode where the rule is, so a stale id can never name another rule. */
 export function selectorEntryId(input: { readonly rel: string; readonly block: number; readonly offset: number; readonly index: number }): string {
   assert(Number.isSafeInteger(input.block), 'selectorEntryId: block is an index');
   assert(input.block >= 0, 'selectorEntryId: block is nonnegative');
@@ -211,17 +186,28 @@ function parseVerdict(input: unknown): SelectorVerdict {
     case 'untracked':
       return { kind };
     case 'unused':
-    case 'kept':
     case 'checking':
       return { kind, names: parseNames(value['names']) };
+    case 'kept': {
+      const names = parseNames(value['names']);
+      return value['inUse'] === true ? { kind, names, inUse: true } : { kind, names };
+    }
     case 'unknown': {
       const names = parseNames(value['names']);
       const reason = text(value['reason']);
-      return { kind, names, reason };
+      const reasonRef = parseOptionalMessageRef(value['reasonRef']);
+      return reasonRef === undefined ? { kind, names, reason } : { kind, names, reason, reasonRef };
     }
     default:
       throw new Error('Unknown selector verdict');
   }
+}
+
+function parseNote(input: unknown): SelectorNote {
+  const value = record(input);
+  const note = { rel: pathText(value['rel']), message: text(value['message']) };
+  const messageRef = parseOptionalMessageRef(value['messageRef']);
+  return messageRef === undefined ? note : { ...note, messageRef };
 }
 
 function parseNames(input: unknown): readonly string[] {
@@ -245,13 +231,13 @@ function selectorId(input: unknown): string {
   return value;
 }
 
-function parseResult<T>(input: unknown, parse: (value: unknown) => T): Result<T> {
+function parseResult<T>(input: unknown, parse: (value: unknown) => T): Result<T, PropertyError> {
   const value = record(input);
   if (value['ok'] === true) {
     return ok(parse(value['value']));
   }
   if (value['ok'] === false) {
-    return err(object({ code: text, message: text })(value['error']));
+    return err(parseRefusal(value['error']));
   }
   throw new Error('Expected a result');
 }

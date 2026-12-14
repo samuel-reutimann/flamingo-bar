@@ -1,11 +1,13 @@
-// Rename only parsed component attributes and Astro.props accesses. Text, CSS,
-// unrelated components, and lexical aliases retain their original spelling.
-import { parse } from '@astrojs/compiler/sync';
-import type { Node, AttributeNode } from '@astrojs/compiler/types';
 import ts from 'typescript';
+import { parseCountedTemplate, queueTemplateChildren, type TemplateAttribute, type TemplateNode, type TemplateTree } from './templateWalk';
 import { readPropertyContracts } from './propertyContracts';
+import { parsePage } from '../parse/astroParser';
 import { assert } from '../../shared/core/assert';
+import { planVariableRename, type RenameProblem } from '../../shared/engine/variableRename';
+import { parsePageResult } from '../../shared/page/pageNode';
 import { PROPERTY_LIMITS } from '../../shared/properties/propertyEditing';
+import { messageRef, type TypedMessageRef } from '../../shared/properties/i18n/messageRef';
+import { refusal } from '../../shared/properties/propertyErrors';
 import type { PropertyOptionRename } from '../../shared/properties/propertyEditing';
 import { err, ok, type Result } from '../../shared/core/result';
 import { applySourceEdits, isAstroProps, propertyKey, readPropertySyntax, syntaxNodes } from './propertySyntax';
@@ -46,9 +48,59 @@ export function renameComponentReferences(
   names: ReadonlySet<string>,
   rename: PropertyRename,
   owner: 'definition' | 'consumer',
+  forwarded: ReadonlySet<string> = new Set(),
 ): Result<string> {
   const typeNames = owner === 'definition' ? readPropertyContracts(readPropertySyntax(source)).names : new Set<string>();
-  return editComponentReferences(source, names, { kind: 'rename', ...rename, typeNames: new Set(['Props', ...typeNames]) }, owner);
+  return editComponentReferences(source, names, { kind: 'rename', ...rename, typeNames: new Set(['Props', ...typeNames]) }, owner, forwarded);
+}
+
+export function renamePropertyLocal(source: string, rename: PropertyRename): Result<string> {
+  assert(rename.from !== rename.to, 'A local rename changes the name');
+  const parsed = parsePageResult(parsePage(source, { locs: true }));
+  if (!parsed.editable) {
+    return err(refusal('name', 'props.rename.unreadable', { name: rename.from, detail: parsed.reason }));
+  }
+  const plan = planVariableRename({ source, model: parsed.model }, rename);
+  if (!plan.ok) {
+    return err({ code: 'name', message: plan.message, messageRef: renameProblemRef(plan.problem) });
+  }
+  assert(plan.text !== source, 'A planned rename changes the file');
+  return ok(plan.text);
+}
+
+function renameProblemRef(problem: RenameProblem): TypedMessageRef {
+  switch (problem.code) {
+    case 'invalid-name':
+      return messageRef('editor.rename.invalidName', { name: problem.name });
+    case 'reserved-word':
+      return messageRef('editor.rename.reservedWord', { name: problem.name });
+    case 'not-declared':
+      return messageRef('editor.rename.notDeclared', { name: problem.name });
+    case 'exists':
+      return messageRef(problem.choose === 'source-menu' ? 'editor.rename.existsSourceMenu' : 'editor.rename.exists', { name: problem.name });
+    case 'frontmatter-invalid':
+      return messageRef('editor.rename.frontmatterInvalid');
+    case 'partial':
+      return messageRef('editor.rename.partial');
+    case 'exported':
+      return messageRef('editor.rename.exported', { name: problem.name });
+    case 'used-as-tag':
+      return messageRef('editor.rename.usedAsTag', { name: problem.name });
+    case 'unreadable-code':
+      return messageRef('editor.rename.unreadableCode', { excerpt: problem.excerpt });
+    case 'captured':
+      return messageRef('editor.rename.captured', { from: problem.from, to: problem.to });
+    case 'undeclared-in-head':
+      return messageRef('editor.rename.undeclaredInHead', { name: problem.name });
+    case 'head-unparsed':
+      return messageRef('editor.rename.headUnparsed');
+    case 'too-large':
+      return messageRef('editor.rename.tooLarge');
+    default: {
+      const exhaustive: never = problem;
+      return exhaustive;
+    }
+  }
 }
 
 export function renameComponentOptionValues(
@@ -61,16 +113,15 @@ export function renameComponentOptionValues(
   if (!parsed.ok) {
     return parsed;
   }
-  const root = parseAstroRenameSource(source);
-  if (!root.ok) {
-    return root;
+  const template = parseCountedTemplate(source);
+  if (!template.ok) {
+    return template;
   }
   const edits: SourceEdit[] = [];
-  const pending: Node[] = [root.value];
+  const pending: TemplateNode[] = [template.value.root];
   for (let index = 0; index < pending.length; index += 1) {
-    assert(pending.length <= PROPERTY_LIMITS.nodesMax, 'Astro option rename node budget');
     const node = pending[index];
-    assert(node !== undefined, 'Queued Astro option node exists');
+    assert(node !== undefined, 'Queued template option node exists');
     const result = renameNodeOptions(source, node, names, propertyName, parsed.value);
     if (!result.ok) {
       return result;
@@ -80,20 +131,10 @@ export function renameComponentOptionValues(
       if (node.type === 'element' && ['script', 'style'].includes(node.name)) {
         continue;
       }
-      pending.push(...node.children);
+      queueTemplateChildren(pending, node.children, template.value.nodeCount, (child) => child);
     }
   }
   return ok(applySourceEdits(source, edits));
-}
-
-function parseAstroRenameSource(source: string): Result<Node> {
-  try {
-    const result = parse(source, { position: true });
-    const diagnostic = result.diagnostics.find((entry) => entry.severity === 1);
-    return diagnostic ? err({ code: 'syntax', message: diagnostic.text }) : ok(result.ast);
-  } catch (error: unknown) {
-    return err({ code: 'syntax', message: String(error) });
-  }
 }
 
 function parseOptionRenames(renames: readonly PropertyOptionRename[]): Result<readonly ParsedOptionRename[]> {
@@ -104,17 +145,11 @@ function parseOptionRenames(renames: readonly PropertyOptionRename[]): Result<re
     const from = optionScalar(rename.from);
     const to = optionScalar(rename.to);
     if (!from || !to) {
-      return err({
-        code: 'option',
-        message: 'Option renames require literal values.',
-      });
+      return err(refusal('option', 'props.rename.optionLiterals'));
     }
     const key = optionScalarKey(from);
     if (sources.has(key)) {
-      return err({
-        code: 'option',
-        message: 'An option value is renamed more than once.',
-      });
+      return err(refusal('option', 'props.rename.optionDuplicate'));
     }
     sources.add(key);
     parsed.push({ from, to, replacement: rename.to });
@@ -124,7 +159,7 @@ function parseOptionRenames(renames: readonly PropertyOptionRename[]): Result<re
 
 function renameNodeOptions(
   source: string,
-  node: Node,
+  node: TemplateNode,
   names: ReadonlySet<string>,
   propertyName: string,
   renames: readonly ParsedOptionRename[],
@@ -145,7 +180,7 @@ function renameNodeOptions(
 
 function renameOptionAttribute(
   source: string,
-  attribute: AttributeNode,
+  attribute: TemplateAttribute,
   propertyName: string,
   renames: readonly ParsedOptionRename[],
 ): Result<readonly SourceEdit[]> {
@@ -169,7 +204,12 @@ function renameOptionAttribute(
   return ok(renameOptionExpression(attribute.value, position, renames));
 }
 
-function renameQuotedOption(source: string, attribute: AttributeNode, renames: readonly ParsedOptionRename[], start: number): Result<readonly SourceEdit[]> {
+function renameQuotedOption(
+  source: string,
+  attribute: TemplateAttribute,
+  renames: readonly ParsedOptionRename[],
+  start: number,
+): Result<readonly SourceEdit[]> {
   const rename = renames.find((entry) => entry.from.kind === 'string' && entry.from.value === attribute.value);
   if (!rename) {
     return ok([]);
@@ -188,7 +228,7 @@ function renameQuotedOption(source: string, attribute: AttributeNode, renames: r
 
 function renameOptionSpread(
   source: string,
-  attribute: AttributeNode,
+  attribute: TemplateAttribute,
   propertyName: string,
   renames: readonly ParsedOptionRename[],
   position: number,
@@ -197,10 +237,7 @@ function renameOptionSpread(
   const syntax = ts.createSourceFile('spread.ts', prefix + attribute.name + ');', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const object = syntaxNodes(syntax).find(ts.isObjectLiteralExpression);
   if (!object || optionSpreadIsDynamic(object)) {
-    return err({
-      code: 'spread',
-      message: 'An instance uses a dynamic prop spread. ' + 'Make its props explicit before renaming this option.',
-    });
+    return err(refusal('spread', 'props.rename.dynamicSpreadOption'));
   }
   const start = source.indexOf(attribute.name, Math.max(0, position - attribute.name.length - 4));
   if (start < 0 || start > position + attribute.name.length + 4) {
@@ -307,17 +344,16 @@ export function bindComponentDefault(source: string, name: string, binding: stri
   );
 }
 
-function editComponentReferences(source: string, names: ReadonlySet<string>, rename: PropertyReferenceEdit, owner: 'definition' | 'consumer'): Result<string> {
-  let root: Node;
-  try {
-    const result = parse(source, { position: true });
-    const diagnostic = result.diagnostics.find((entry) => entry.severity === 1);
-    if (diagnostic) {
-      return err({ code: 'syntax', message: diagnostic.text });
-    }
-    root = result.ast;
-  } catch (error: unknown) {
-    return err({ code: 'syntax', message: String(error) });
+function editComponentReferences(
+  source: string,
+  names: ReadonlySet<string>,
+  rename: PropertyReferenceEdit,
+  owner: 'definition' | 'consumer',
+  forwarded: ReadonlySet<string> = new Set(),
+): Result<string> {
+  const template = parseCountedTemplate(source);
+  if (!template.ok) {
+    return template;
   }
   const edits: SourceEdit[] = [];
   if (owner === 'definition') {
@@ -328,19 +364,15 @@ function editComponentReferences(source: string, names: ReadonlySet<string>, ren
     }
     edits.push(...result.value);
   }
-  const nodes = editAstroNodes(source, root, names, rename, owner);
+  const nodes = editAstroNodes(source, template.value, names, rename, { owner, forwarded });
   if (!nodes.ok) {
     return nodes;
   }
   edits.push(...nodes.value);
   if (rename.kind === 'default' && edits.length > 0) {
     if (edits.some((edit) => edit.start < rename.declarationEnd)) {
-      return err({
-        code: 'default-order',
-        message: 'A prop read precedes its default. ' + 'Move the Astro.props binding before that read in source.',
-      });
+      return err(refusal('default-order', 'props.rename.defaultOrder'));
     }
-    // A unique alias prevents a template loop variable from shadowing the defaulted prop.
     edits.push({
       start: rename.declarationEnd,
       end: rename.declarationEnd,
@@ -352,19 +384,19 @@ function editComponentReferences(source: string, names: ReadonlySet<string>, ren
 
 function editAstroNodes(
   source: string,
-  root: Node,
+  template: TemplateTree,
   names: ReadonlySet<string>,
   rename: PropertyReferenceEdit,
-  owner: 'definition' | 'consumer',
+  { owner, forwarded }: { readonly owner: 'definition' | 'consumer'; readonly forwarded: ReadonlySet<string> },
 ): Result<readonly SourceEdit[]> {
   const edits: SourceEdit[] = [];
-  const pending: { readonly node: Node; readonly expression: boolean }[] = [{ node: root, expression: false }];
+  const pending: { readonly node: TemplateNode; readonly expression: boolean }[] = [{ node: template.root, expression: false }];
   for (let index = 0; index < pending.length; index += 1) {
-    assert(pending.length <= PROPERTY_LIMITS.nodesMax, 'Astro rename node budget');
     const entry = pending[index];
-    assert(entry !== undefined, 'Queued Astro node exists');
+    assert(entry !== undefined, 'Queued template node exists');
     const result = renameNode(source, entry.node, names, rename, {
       owner,
+      forwarded,
       expression: entry.expression,
     });
     if (!result.ok) {
@@ -375,12 +407,8 @@ function editAstroNodes(
       if (entry.node.type === 'element' && ['script', 'style'].includes(entry.node.name)) {
         continue;
       }
-      for (const child of entry.node.children) {
-        pending.push({
-          node: child,
-          expression: entry.node.type === 'expression',
-        });
-      }
+      const expression = entry.node.type === 'expression';
+      queueTemplateChildren(pending, entry.node.children, template.nodeCount, (child) => ({ node: child, expression }));
     }
   }
   return ok(edits);
@@ -388,23 +416,20 @@ function editAstroNodes(
 
 function renameNode(
   source: string,
-  node: Node,
+  node: TemplateNode,
   names: ReadonlySet<string>,
   rename: PropertyReferenceEdit,
-  { owner, expression }: { readonly owner: 'definition' | 'consumer'; readonly expression: boolean },
+  { owner, forwarded, expression }: { readonly owner: 'definition' | 'consumer'; readonly forwarded: ReadonlySet<string>; readonly expression: boolean },
 ): Result<readonly SourceEdit[]> {
   const edits: SourceEdit[] = [];
   if ('attributes' in node) {
     const target = rename.kind === 'rename' && node.type === 'component' && names.has(node.name);
     if (target && rename.kind === 'rename' && node.attributes.some((attribute) => attribute.name === rename.to)) {
-      return err({
-        code: 'collision',
-        message: `An instance already passes ${rename.to}.`,
-      });
+      return err(refusal('collision', 'props.rename.instanceCollision', { name: rename.to }));
     }
     for (const attribute of node.attributes) {
       if (target && rename.kind === 'rename') {
-        const result = renameAttribute(source, attribute, rename);
+        const result = attribute.kind === 'spread' && forwarded.has(attribute.name.trim()) ? ok([]) : renameAttribute(source, attribute, rename);
         if (!result.ok) {
           return result;
         }
@@ -435,21 +460,16 @@ function renameNode(
   return ok(edits);
 }
 
-function offset(source: string, node: { readonly position?: Node['position'] }): number {
-  const position = node.position?.start.offset;
-  assert(position !== undefined, 'Astro parser supplies requested source positions');
-  // Astro uses UTF-8 byte offsets; TypeScript and String.slice use UTF-16 offsets.
-  assert(position <= Buffer.byteLength(source), 'Astro source position is in bounds');
-  return Buffer.from(source).subarray(0, position).toString('utf8').length;
+function offset(source: string, node: { readonly start: number }): number {
+  assert(node.start >= 0, 'A template position is not negative');
+  assert(node.start <= source.length, 'A template position is inside the source');
+  return node.start;
 }
 function positionError(): Result<never> {
-  return err({
-    code: 'position',
-    message: 'Could not locate a source range safely; no files changed.',
-  });
+  return err(refusal('position', 'props.rename.position'));
 }
 
-function renameAttribute(source: string, attribute: AttributeNode, rename: PropertyRename): Result<readonly SourceEdit[]> {
+function renameAttribute(source: string, attribute: TemplateAttribute, rename: PropertyRename): Result<readonly SourceEdit[]> {
   const start = offset(source, attribute);
   if (attribute.kind === 'spread') {
     return renameSpread(source, attribute, rename, start);
@@ -475,24 +495,18 @@ function renameAttribute(source: string, attribute: AttributeNode, rename: Prope
   return ok([{ start, end: start + attribute.name.length, text: rename.to }]);
 }
 
-function renameSpread(source: string, attribute: AttributeNode, rename: PropertyRename, position: number): Result<readonly SourceEdit[]> {
+function renameSpread(source: string, attribute: TemplateAttribute, rename: PropertyRename, position: number): Result<readonly SourceEdit[]> {
   const prefix = 'const spread = (';
   const object = literalSpreadObject(attribute.name, prefix);
   if (!object) {
-    return err({
-      code: 'spread',
-      message: 'An instance uses a dynamic prop spread. ' + 'Make its props explicit before editing this property.',
-    });
+    return err(refusal('spread', 'props.rename.dynamicSpreadEdit'));
   }
   const start = source.indexOf(attribute.name, Math.max(0, position - attribute.name.length - 4));
   if (start < 0 || start > position + attribute.name.length + 4) {
     return positionError();
   }
   if (object.properties.some((property) => propertyKey(property.name) === rename.to)) {
-    return err({
-      code: 'collision',
-      message: `A spread already contains ${rename.to}.`,
-    });
+    return err(refusal('collision', 'props.rename.spreadCollision', { name: rename.to }));
   }
   const edits: SourceEdit[] = [];
   for (const property of object.properties) {
@@ -513,7 +527,7 @@ function renameSpread(source: string, attribute: AttributeNode, rename: Property
   return ok(edits);
 }
 
-function literalSpreadObject(expression: string, prefix: string): ts.ObjectLiteralExpression | undefined {
+export function literalSpreadObject(expression: string, prefix: string): ts.ObjectLiteralExpression | undefined {
   const syntax = ts.createSourceFile('spread.ts', prefix + expression + ');', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const nodes = syntaxNodes(syntax);
   const object = nodes.find(ts.isObjectLiteralExpression);
@@ -540,7 +554,6 @@ function renameAstroAccess(source: string, start: number, rename: PropertyRefere
     if (!isAstroProps(node)) {
       continue;
     }
-    // Wrappers are visited separately; only the outermost expression owns its consumer.
     if (ts.isAsExpression(node.parent) || ts.isParenthesizedExpression(node.parent)) {
       continue;
     }
@@ -551,22 +564,15 @@ function renameAstroAccess(source: string, start: number, rename: PropertyRefere
       }
     } else if (ts.isElementAccessExpression(parent)) {
       if (!ts.isStringLiteral(parent.argumentExpression)) {
-        return err({
-          code: 'computed',
-          message: 'Astro.props has a computed key. ' + 'Make that access explicit before editing this property.',
-        });
+        return err(refusal('computed', 'props.rename.computed'));
       }
       if (parent.argumentExpression.text === rename.from) {
         edits.push(astroReferenceEdit(parent, parent.argumentExpression, start, rename));
       }
     } else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
-      // The declaration editor already renamed keys and retained local aliases.
       continue;
     } else {
-      return err({
-        code: 'alias',
-        message: 'Astro.props is forwarded or aliased. ' + 'Update that code explicitly before editing this property.',
-      });
+      return err(refusal('alias', 'props.rename.aliased'));
     }
   }
   return ok(edits);
@@ -588,13 +594,13 @@ function astroReferenceEdit(access: ts.Node, key: ts.Node, start: number, change
 }
 
 function defaultBindingName(source: string): string {
-  for (let index = 0; index <= PROPERTY_LIMITS.fieldsMax; index += 1) {
+  for (let index = 0; index <= source.length; index += 1) {
     const name = `_stackiDefault${index}`;
     if (!source.includes(name)) {
       return name;
     }
   }
-  assert(false, 'Default alias generation is bounded');
+  assert(false, 'defaultBindingName: a source cannot hold more aliases than it has characters');
 }
 
 function renameIndexedPropType(node: ts.Node, start: number, rename: PropertyRename, typeNames: ReadonlySet<string>): SourceEdit | undefined {

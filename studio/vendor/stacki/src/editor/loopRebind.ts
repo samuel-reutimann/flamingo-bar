@@ -1,12 +1,3 @@
-// Pointing what is inside a loop at the item's new shape when its collection
-// changes. An Astro entry keeps its fields under `data` (`item.data.title`); a
-// Sanity document has them on itself (`item.title`). Every binding to the item
-// is re-pointed at the field of the same name in the new collection, and a
-// binding to a field the new collection does not have is unbound the way a
-// collection list in a visual builder unbinds it: text becomes placeholder
-// text, an attribute is dropped, a condition becomes false and a nested loop
-// over it becomes empty. None of these can throw while the page renders, which
-// `item.data.title` would once `item.data` no longer exists.
 
 import { assert } from '../../shared/core/assert';
 import { LIMITS } from '../../shared/core/limits';
@@ -15,28 +6,23 @@ import type { LoopSourceKind } from './loopQuery';
 import type { EditorNode } from './pageView';
 import { splitMapHead } from './loopBindings';
 
-/** What an item of a collection holds: where its fields are, and which exist. */
 export interface ItemShape {
   readonly kind: LoopSourceKind;
   readonly fields: ReadonlySet<string>;
 }
 
-/** The nodes with every binding to `item` re-pointed or unbound, and how many were unbound. */
 export interface Rebound {
   readonly nodes: readonly EditorNode[];
   readonly unbound: number;
-  /** The fields those bindings named, for the warning that says what was unlinked. */
   readonly lost: readonly string[];
 }
 
-// An Astro entry's own properties, beside its `data`.
 const ASTRO_ENTRY_KEYS = new Set(['id', 'collection', 'body', 'slug', 'rendered', 'filePath', 'data']);
 const UNBOUND_TEXT = 'content';
 
 export function reboundItem(nodes: readonly EditorNode[], item: string, target: ItemShape): Rebound {
   assert(/^[A-Za-z_$][\w$]*$/.test(item), 'A loop item is named by an identifier');
   assert(target.fields.size <= LIMITS.treeNodesMax, 'A collection has a bounded number of fields');
-  // The count is the one piece of state, owned here; the walk reports to it.
   let unbound = 0;
   const lost = new Set<string>();
   const lose = (): void => {
@@ -52,7 +38,6 @@ export function reboundItem(nodes: readonly EditorNode[], item: string, target: 
   return { nodes: out, unbound, lost: [...lost] };
 }
 
-/** The code with each `item.…` path re-pointed, or undefined when one has no field to point at. */
 export function reboundCode(code: string, item: string, target: ItemShape, onLost?: (field: string) => void): string | undefined {
   const pattern = new RegExp(`(?<![.\\w$])${item}((?:\\??\\.[A-Za-z_$][\\w$]*)*)`, 'g');
   let lost = false;
@@ -69,18 +54,15 @@ export function reboundCode(code: string, item: string, target: ItemShape, onLos
   return lost ? undefined : next;
 }
 
-// The path into an item of the new shape, for a path written against either.
 function pointedPath(segments: readonly string[], target: ItemShape): readonly string[] | undefined {
   const first = segments[0];
   if (first === undefined) {
-    return segments; // The item itself.
+    return segments;
   }
-  // `data` (an Astro entry) and `fields` (an exported builder item) both hold the fields.
   const nested = first === 'data' || first === 'fields';
   const field = nested ? segments[1] : first;
   const rest = nested ? segments.slice(2) : segments.slice(1);
   if (nested && field === undefined) {
-    // `item.data`: the fields themselves.
     return target.kind === 'astro' ? ['data'] : [];
   }
   if (field === undefined) {
@@ -93,7 +75,7 @@ function pointedPath(segments: readonly string[], target: ItemShape): readonly s
     return target.fields.has(field) ? ['data', field, ...rest] : undefined;
   }
   if (!nested && first.startsWith('_')) {
-    return segments; // `_id`, `_type`: every document has them.
+    return segments;
   }
   return target.fields.has(field) ? [field, ...rest] : undefined;
 }
@@ -141,9 +123,6 @@ function reboundProps(node: EditorNode, rewrite: Rewrite, lose: () => void): Edi
   if (!changed) {
     return node;
   }
-  // The source spans describe the attributes as they were; a node whose
-  // attributes changed is written from its props, so the spans go, and the
-  // order keeps only the names still there (pageEdits.ts does the same).
   const names = new Set(kept.map(([key]) => key));
   const { attrSpans: staleSpans, ...rest } = node;
   void staleSpans;
@@ -184,6 +163,14 @@ function reboundOwn(node: EditorNode, item: string, rewrite: Rewrite, lose: () =
     }
     case 'map':
       return reboundLoop(node, item, rewrite, lose);
+    case 'function': {
+      const parts = node.parts.map(rewrite);
+      if (parts.some((part) => part === undefined)) {
+        lose();
+        return { node: { id: node.id, kind: 'text', value: UNBOUND_TEXT }, shadowed: false };
+      }
+      return { node: { ...node, parts: parts.filter((part): part is string => part !== undefined) }, shadowed: false };
+    }
     case 'raw-line':
     case 'element':
     case 'component':
@@ -207,7 +194,6 @@ function reboundLoop(
 ): { readonly node: EditorNode; readonly shadowed: boolean } {
   const head = splitMapHead(node.head);
   if (head === undefined) {
-    // A hand-written head is code the editor does not split; it is left whole.
     return { node, shadowed: false };
   }
   const data = rewrite(head.data);
@@ -216,6 +202,5 @@ function reboundLoop(
   }
   const parameters = head.item + (head.index ? `, ${head.index}` : '');
   const rewritten = { ...node, head: `${data ?? '[]'}.map((${parameters}) => (` };
-  // A nested loop naming its own item the same shadows ours below it.
   return { node: rewritten, shadowed: head.item === item || head.index === item };
 }

@@ -1,17 +1,7 @@
-// Which attribute names an HTML tag takes, for the advisory note under an
-// attribute's Name field. A static table rather than a read of Astro's type
-// declarations: the editor never parses `.d.ts` files at run time, and the
-// HTML attribute set changes slowly. The note is advice and never blocks a
-// save, because custom elements and frameworks use attributes no table lists;
-// Stacki has never refused an attribute name, and still does not.
-//
-// Always valid on any tag: the global attributes, `data-*`, `aria-*`, `on*`
-// event handlers and `role`. A tag the table does not know (a custom element)
-// takes any name. Reserved names are the ones Astro gives a meaning of its own
-// (directives) and the component's declared props, which an instance's
-// attribute would collide with.
 
 import { assert } from '../../shared/core/assert';
+import { ENGLISH_TRANSLATE } from '../../shared/properties/i18n/englishTranslator';
+import type { Translator } from '../../shared/properties/i18n/messageRef';
 import { LIMITS } from '../../shared/core/limits';
 
 const GLOBAL = [
@@ -48,7 +38,6 @@ const GLOBAL = [
 
 const FORM_CONTROL = ['disabled', 'form', 'name'] as const;
 
-// Each tag's own attributes, beyond the global ones. Bounded by being written out.
 const TAG_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
   a: ['download', 'href', 'hreflang', 'ping', 'referrerpolicy', 'rel', 'target', 'type'],
   area: ['alt', 'coords', 'download', 'href', 'ping', 'referrerpolicy', 'rel', 'shape', 'target'],
@@ -127,7 +116,6 @@ const TAG_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
   video: ['autoplay', 'controls', 'crossorigin', 'height', 'loop', 'muted', 'playsinline', 'poster', 'preload', 'src', 'width'],
 };
 
-// Plain containers whose attributes are the global ones alone.
 const GLOBAL_ONLY = new Set([
   'abbr',
   'address',
@@ -197,12 +185,28 @@ const GLOBAL_ONLY = new Set([
   'wbr',
 ]);
 
-// Names Astro reads itself: an instance attribute by one of these is a directive, not an attribute.
+const ASTRO_TYPED_TAGS: ReadonlySet<string> = new Set(
+  (
+    'a abbr address area article aside audio b base bdi bdo big blockquote body br button canvas caption cite code col colgroup data datalist dd del ' +
+    'details dfn dialog div dl dt em embed fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins ' +
+    'kbd keygen label legend li link main map mark menu menuitem meta meter nav noindex noscript object ol optgroup option output p param picture pre ' +
+    'progress q rp rt ruby s samp slot script section select small source span strong style sub summary sup table tbody td textarea tfoot th thead ' +
+    'time title tr track u ul var video wbr svg animate circle defs desc ellipse filter g image line marker mask metadata path pattern polygon ' +
+    'polyline rect stop switch symbol text tspan use view'
+  ).split(' '),
+);
+
+export function astroTypesTag(tag: string): boolean {
+  assert(tag.length <= LIMITS.attrCharsMax, 'astroTypesTag: a tag is bounded');
+  const typed = ASTRO_TYPED_TAGS.has(tag);
+  assert(!typed || !tag.includes('-'), 'astroTypesTag: a custom element is never an Astro typed tag');
+  return typed;
+}
+
 const RESERVED = /^(class:list|set:html|set:text|slot|define:vars)$|^(is|client|server|transition):/;
 
 const GLOBAL_SET: ReadonlySet<string> = new Set(GLOBAL);
 
-/** Whether `tag` takes an attribute called `name`: always for a tag the table does not know. */
 export function attributeValidOn(name: string, tag: string): boolean {
   const lower = name.toLowerCase();
   assert(lower.length <= LIMITS.attrCharsMax, 'attributeValidOn: attribute name is bounded');
@@ -216,23 +220,33 @@ export function attributeValidOn(name: string, tag: string): boolean {
   return !GLOBAL_ONLY.has(tag);
 }
 
-/**
- * The advisory note under an attribute's Name field, or undefined when the
- * name is fine. `reserved` is the component's declared props, for an
- * instance's attribute list; without a tag (an instance) only reserved names
- * are noted.
- */
-export function attributeNameNote(name: string, tag: string | undefined, reserved: readonly string[]): string | undefined {
+export interface AttributeNameContext {
+  readonly tag: string | undefined;
+  readonly passedTo?: string | undefined;
+  readonly reserved: readonly string[];
+  readonly own: string | undefined;
+  readonly taken: readonly string[];
+}
+
+export function attributeNameNote(name: string, context: AttributeNameContext, translate: Translator = ENGLISH_TRANSLATE): string | undefined {
   const clean = name.trim();
-  if (clean === '') {
+  if (clean === '' || clean === context.own) {
     return undefined;
   }
-  assert(reserved.length <= LIMITS.propSchemaFieldsMax, 'attributeNameNote: reserved names are bounded');
-  if (RESERVED.test(clean) || reserved.includes(clean)) {
-    return 'This is a reserved name.';
+  assert(context.reserved.length <= LIMITS.propSchemaFieldsMax, 'attributeNameNote: reserved names are bounded');
+  assert(context.taken.length <= LIMITS.attrsPerNodeMax, 'attributeNameNote: taken names are bounded');
+  if (context.tag !== undefined && (clean === 'class' || clean === 'class:list')) {
+    return translate('editor.htmlAttributes.useStylePanel');
   }
+  if (context.taken.includes(clean)) {
+    return translate('editor.htmlAttributes.taken', { name: clean });
+  }
+  if (RESERVED.test(clean) || context.reserved.includes(clean)) {
+    return translate('editor.htmlAttributes.reserved');
+  }
+  const tag = context.tag ?? context.passedTo;
   if (tag === undefined || clean.startsWith('{')) {
     return undefined;
   }
-  return attributeValidOn(clean, tag) ? undefined : `${clean} isn’t an attribute of <${tag}>.`;
+  return attributeValidOn(clean, tag) ? undefined : translate('editor.htmlAttributes.notOnTag', { name: clean, tag });
 }

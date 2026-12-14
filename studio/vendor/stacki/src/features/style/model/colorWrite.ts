@@ -1,15 +1,6 @@
-// Colour normalization for writes. Webflow's native Style API accepts hex and
-// rgb()/rgba() but not hsl()/hsla() — it silently drops an hsl* value. So on every
-// write we rewrite any hsl()/hsla() in the value to rgb()/rgba() (works natively AND
-// in embed CSS, and matches how Webflow stores colours). Only hsl* substrings are
-// touched; everything else — including a gradient's angle, positions, and other
-// colours — passes through untouched.
 
-// Matches one hsl()/hsla() function. `[^)]*` can't span a nested paren, so an
-// hsl(var(--x) …) with an inner function is left alone (returned unchanged below).
 const HSL_FUNCTION_RE = /hsla?\(\s*[^)]*\)/gi;
 
-/** Rewrite every hsl()/hsla() colour in a CSS value to rgb()/rgba(). */
 export function hslaToRgba(value: string): string {
   if (!value || !/hsl/i.test(value)) {
     return value;
@@ -23,7 +14,6 @@ export function hslaToRgba(value: string): string {
 function convertHsl(inner: string): string | undefined {
   let alpha: string | undefined;
   let body = inner.trim();
-  // Modern slash-alpha syntax: `h s l / a`.
   const slash = body.indexOf('/');
   if (slash !== -1) {
     alpha = body.slice(slash + 1).trim();
@@ -36,7 +26,7 @@ function convertHsl(inner: string): string | undefined {
   }
   if (alpha === undefined && parts.length >= 4) {
     alpha = parts[3];
-  } // legacy `h, s, l, a`
+  }
 
   const hue = parseHue(parts[0] ?? '');
   const saturation = parsePercent(parts[1] ?? '');
@@ -58,7 +48,6 @@ function convertHsl(inner: string): string | undefined {
   return `rgb(${red}, ${green}, ${blue})`;
 }
 
-/** Hue with an optional angle unit → degrees in [0, 360). */
 function parseHue(token: string): number | undefined {
   const match = token.match(/^(-?[\d.]+)(deg|grad|rad|turn)?$/i);
   if (!match) {
@@ -79,7 +68,6 @@ function parseHue(token: string): number | undefined {
   return ((degrees % 360) + 360) % 360;
 }
 
-/** Saturation/lightness → 0–1 (a bare 0–100 number is treated as a percentage). */
 function parsePercent(token: string): number | undefined {
   const match = token.match(/^(-?[\d.]+)%?$/);
   if (!match) {
@@ -92,7 +80,6 @@ function parsePercent(token: string): number | undefined {
   return Math.max(0, Math.min(1, fraction));
 }
 
-/** Alpha as a 0–1 number or a percentage. */
 function parseAlpha(token: string): number | undefined {
   const match = token.match(/^(-?[\d.]+)%?$/);
   if (!match) {
@@ -105,7 +92,6 @@ function parseAlpha(token: string): number | undefined {
   return Math.max(0, Math.min(1, fraction));
 }
 
-/** HSL (h 0–360, s/l 0–1) → 8-bit RGB. */
 function hslToRgb(hue: number, saturation: number, lightness: number): [number, number, number] {
   const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
   const hp = hue / 60;

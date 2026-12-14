@@ -1,64 +1,26 @@
-import { useState } from 'react';
+import { centralIcon } from '../../ui/central/CentralIcon';
+import { drag as centralDrag, eye as centralEye, eyeOff as centralEyeOff, trashCanSimple as centralTrashCanSimple } from '../../ui/central/centralGeometry';
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import type { DropEdge } from '../../ui/DropLine';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 
-// A reusable layer stack (background image/gradient layers, text-shadow layers):
-// drag-to-reorder, click a row to open its editor, and a hover-revealed Remove (trash)
-// action. The grip/trash only show on row hover. Rendering of a row's preview + label
-// is delegated via `renderRow`; the owner keeps the data model.
 
-const GripIcon = () => (
-  <svg viewBox="0 0 16 16" aria-hidden="true" className="embed-editor_bg-glyph">
-    <circle cx="6" cy="4" r="1" />
-    <circle cx="10" cy="4" r="1" />
-    <circle cx="6" cy="8" r="1" />
-    <circle cx="10" cy="8" r="1" />
-    <circle cx="6" cy="12" r="1" />
-    <circle cx="10" cy="12" r="1" />
-  </svg>
-);
-const EyeIcon = () => (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="embed-editor_bg-glyph">
-    <path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-    <circle cx="8" cy="8" r="2" stroke="currentColor" strokeWidth="1.2" />
-  </svg>
-);
-const EyeOffIcon = () => (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="embed-editor_bg-glyph">
-    <path
-      d="M1.5 8S4 3.5 8 3.5c1.2 0 2.3.4 3.2 1M14.5 8s-2.5 4.5-6.5 4.5c-1.2 0-2.3-.4-3.2-1"
-      stroke="currentColor"
-      strokeWidth="1.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <path d="M6.6 6.6a2 2 0 0 0 2.8 2.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-    <path d="m2.5 2.5 11 11" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-  </svg>
-);
-const TrashIcon = () => (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="embed-editor_bg-glyph">
-    <path
-      d="M3 4h10M6.5 4V3h3v1M5 4l.5 8.5a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1L11 4"
-      stroke="currentColor"
-      strokeWidth="1.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-);
+const GripIcon = centralIcon(centralDrag);
+const EyeIcon = centralIcon(centralEye);
+const EyeOffIcon = centralIcon(centralEyeOff);
+const TrashIcon = centralIcon(centralTrashCanSimple);
+
+export const LayerListOpensSingleRow = createContext(false);
 
 export type LayerListProps = {
-  /** Number of rows (top layer first). */
   count: number;
   busy: boolean;
   ariaLabel: string;
-  /** The preview swatch/thumbnail + label for a row. */
   renderRow: (index: number) => { preview: ReactNode; label: ReactNode };
-  /** Open the editor for a row; `element` is the row element to anchor the editor below. */
   onOpen: (index: number, element: HTMLElement) => void;
   onReorder: (from: number, to: number) => void;
   onRemove: (index: number) => void;
-  /** Whether a row is turned off — see lib/hideable.ts. Omit for no eye at all. */
   isHidden?: (index: number) => boolean;
   onToggleHidden?: (index: number) => void;
 };
@@ -66,6 +28,7 @@ export type LayerListProps = {
 export default function LayerList({ count, busy, ariaLabel, renderRow, onOpen, onReorder, onRemove, isHidden, onToggleHidden }: LayerListProps) {
   const [dragFrom, setDragFrom] = useState<number | undefined>(undefined);
   const [dragOver, setDragOver] = useState<number | undefined>(undefined);
+  const listRef = useSingleRowOpen(count, onOpen);
   if (!count) {
     return undefined;
   }
@@ -74,7 +37,7 @@ export default function LayerList({ count, busy, ariaLabel, renderRow, onOpen, o
     setDragOver(undefined);
   };
   return (
-    <ul className="embed-editor_bg-layers" aria-label={ariaLabel}>
+    <ul ref={listRef} className="embed-editor_bg-layers" aria-label={ariaLabel}>
       {Array.from({ length: count }, (_, index) => {
         const { preview, label } = renderRow(index);
         const hidden = isHidden?.(index) ?? false;
@@ -86,7 +49,7 @@ export default function LayerList({ count, busy, ariaLabel, renderRow, onOpen, o
             hidden={hidden}
             preview={preview}
             label={label}
-            dropTarget={dragOver === index}
+            dropEdge={layerDropEdge(dragFrom, dragOver, index)}
             dragging={dragFrom === index}
             onDragOverRow={() => setDragOver(index)}
             onDropRow={() => {
@@ -107,13 +70,31 @@ export default function LayerList({ count, busy, ariaLabel, renderRow, onOpen, o
   );
 }
 
+function useSingleRowOpen(count: number, onOpen: LayerListProps['onOpen']) {
+  const opensSingleRow = useContext(LayerListOpensSingleRow);
+  const listRef = useRef<HTMLUListElement>(null);
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    if (!opensSingleRow || opened.current || count !== 1) {
+      return;
+    }
+    const row = listRef.current?.querySelector<HTMLElement>(':scope > li');
+    if (row === null || row === undefined) {
+      return;
+    }
+    opened.current = true;
+    onOpen(0, row);
+  }, [opensSingleRow, count, onOpen]);
+  return listRef;
+}
+
 type LayerRowProps = {
   readonly index: number;
   readonly busy: boolean;
   readonly hidden: boolean;
   readonly preview: ReactNode;
   readonly label: ReactNode;
-  readonly dropTarget: boolean;
+  readonly dropEdge: DropEdge | undefined;
   readonly dragging: boolean;
   readonly onDragOverRow: () => void;
   readonly onDropRow: () => void;
@@ -124,15 +105,13 @@ type LayerRowProps = {
   readonly onToggleHidden: ((index: number) => void) | undefined;
 };
 
-// One row of the stack: the drop target, its grip, the open button, and the
-// hover-revealed eye and trash actions. The list owns the drag state.
 function LayerRow({
   index,
   busy,
   hidden,
   preview,
   label,
-  dropTarget,
+  dropEdge,
   dragging,
   onDragOverRow,
   onDropRow,
@@ -142,9 +121,10 @@ function LayerRow({
   onRemove,
   onToggleHidden,
 }: LayerRowProps) {
+  const translate = useTranslate();
   return (
     <li
-      className={`embed-editor_bg-layer ${dropTarget ? 'is-drop-target' : ''} ` + `${dragging ? 'is-dragging' : ''} ${hidden ? 'is-hidden' : ''}`}
+      className={`embed-editor_bg-layer ${dropEdge === undefined ? '' : `drop-${dropEdge}`} ` + `${dragging ? 'is-dragging' : ''} ${hidden ? 'is-hidden' : ''}`}
       onDragOver={(event) => {
         event.preventDefault();
         onDragOverRow();
@@ -165,8 +145,8 @@ function LayerRow({
             transfer.setData('text/plain', String(index));
           }}
           onDragEnd={onDragEndRow}
-          title="Drag to reorder"
-          aria-label="Drag to reorder"
+          data-tooltip={translate('style.layerList.dragToReorder')}
+          aria-label={translate('style.layerList.dragToReorder')}
         >
           <GripIcon />
         </span>
@@ -175,7 +155,7 @@ function LayerRow({
           className="embed-editor_bg-layer-main"
           onClick={(event) => onOpen(index, event.currentTarget.closest<HTMLElement>('li') ?? event.currentTarget)}
           disabled={busy}
-          title="Edit layer"
+          data-tooltip={translate('style.layerList.editLayer')}
         >
           {preview}
           <span className="embed-editor_bg-layer-label">{label}</span>
@@ -186,9 +166,21 @@ function LayerRow({
   );
 }
 
-// The hover-revealed row actions: the eye (only when hiding is supported) and
-// the trash.
+function layerDropEdge(from: number | undefined, over: number | undefined, index: number): DropEdge | undefined {
+  if (from === undefined) {
+    return undefined;
+  }
+  if (over !== index) {
+    return undefined;
+  }
+  if (from < index) {
+    return 'after';
+  }
+  return from > index ? 'before' : undefined;
+}
+
 function LayerRowActions({ index, busy, hidden, onRemove, onToggleHidden }: Pick<LayerRowProps, 'index' | 'busy' | 'hidden' | 'onRemove' | 'onToggleHidden'>) {
+  const translate = useTranslate();
   return (
     <>
       {onToggleHidden ? (
@@ -198,8 +190,8 @@ function LayerRowActions({ index, busy, hidden, onRemove, onToggleHidden }: Pick
           onClick={() => onToggleHidden(index)}
           disabled={busy}
           aria-pressed={hidden}
-          title={hidden ? 'Show' : 'Hide'}
-          aria-label={hidden ? 'Show layer' : 'Hide layer'}
+          data-tooltip={hidden ? translate('style.layerList.show') : translate('style.layerList.hide')}
+          aria-label={hidden ? translate('style.layerList.showLayer') : translate('style.layerList.hideLayer')}
         >
           {hidden ? <EyeOffIcon /> : <EyeIcon />}
         </button>
@@ -209,8 +201,8 @@ function LayerRowActions({ index, busy, hidden, onRemove, onToggleHidden }: Pick
         className="embed-editor_bg-layer-action embed-editor_bg-layer-trash"
         onClick={() => onRemove(index)}
         disabled={busy}
-        title="Remove layer"
-        aria-label="Remove layer"
+        data-tooltip={translate('style.layerList.removeLayer')}
+        aria-label={translate('style.layerList.removeLayer')}
       >
         <TrashIcon />
       </button>

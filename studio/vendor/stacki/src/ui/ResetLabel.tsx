@@ -1,6 +1,8 @@
-// A shared reset menu keeps field labels consistent across props and content editors.
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CornerIcon, ResetIcon } from './Icons';
+import { popupLayer } from './popupLayer';
+import { useTranslate } from '../lib/i18n/useTranslate';
 
 export interface ResetMenuProps {
   readonly position: { readonly left: number; readonly top: number };
@@ -8,10 +10,23 @@ export interface ResetMenuProps {
   readonly resetLabel?: string;
   readonly onUnbind?: (() => void) | undefined;
   readonly unbindLabel: string;
+  readonly unbindIcon?: React.ReactNode;
+  readonly resetDisabledReason?: string | undefined;
   readonly onClose: () => void;
 }
-export function ResetLabel(props: { readonly label: React.ReactNode; readonly active: boolean; readonly onReset: () => void }) {
+export function ResetLabel(props: {
+  readonly label: React.ReactNode;
+  readonly active: boolean;
+  readonly onReset: () => void;
+  readonly resetDisabledReason?: string | undefined;
+  readonly tone?: 'overridden' | undefined;
+  readonly tip?: string | undefined;
+  readonly resetText?: string | undefined;
+  readonly also?: { readonly label: string; readonly icon: React.ReactNode; readonly run: () => void } | undefined;
+}) {
+  const translate = useTranslate();
   const [position, setPosition] = useState<ResetMenuProps['position']>();
+  const layer = useRef<HTMLElement>(popupLayer());
   const reset = () => {
     setPosition(undefined);
     props.onReset();
@@ -19,10 +34,10 @@ export function ResetLabel(props: { readonly label: React.ReactNode; readonly ac
   return (
     <>
       <span
-        className={`prop-label${props.active ? ' set' : ''}`}
+        className={`prop-label${props.tone === 'overridden' ? ' embed-editor_prop-orange' : props.active ? ' set' : ''}`}
         role={props.active ? 'button' : undefined}
         tabIndex={props.active ? 0 : undefined}
-        title={props.active ? 'Click for Reset. ⌥-click to clear value.' : undefined}
+        data-tooltip={props.tip ?? (props.active ? translate('ui.resetLabel.title') : undefined)}
         onClick={(event) => {
           event.preventDefault();
           if (!props.active) {
@@ -32,6 +47,7 @@ export function ResetLabel(props: { readonly label: React.ReactNode; readonly ac
             reset();
           } else {
             const bounds = event.currentTarget.getBoundingClientRect();
+            layer.current = resetMenuLayer(event.currentTarget);
             setPosition({ left: bounds.left, top: bounds.bottom + 4 });
           }
         }}
@@ -44,12 +60,39 @@ export function ResetLabel(props: { readonly label: React.ReactNode; readonly ac
       >
         {props.label}
       </span>
-      {props.active && position && <ResetMenu position={position} onReset={reset} resetLabel="Reset" unbindLabel="" onClose={() => setPosition(undefined)} />}
+      {props.active &&
+        position &&
+        createPortal(
+          <ResetMenu
+            position={position}
+            onReset={reset}
+            resetLabel={props.resetText ?? translate('ui.reset')}
+            onUnbind={
+              props.also === undefined
+                ? undefined
+                : () => {
+                    setPosition(undefined);
+                    props.also?.run();
+                  }
+            }
+            unbindLabel={props.also?.label ?? ''}
+            unbindIcon={props.also?.icon}
+            resetDisabledReason={props.resetDisabledReason}
+            onClose={() => setPosition(undefined)}
+          />,
+          layer.current,
+        )}
     </>
   );
 }
 
-export function ResetMenu({ position, onReset, resetLabel = 'Reset to default property value', onUnbind, unbindLabel, onClose }: ResetMenuProps) {
+function resetMenuLayer(label: HTMLElement): HTMLElement {
+  return label.closest<HTMLElement>('.popup-surface') ?? popupLayer();
+}
+
+export function ResetMenu({ position, onReset, resetLabel, onUnbind, unbindLabel, unbindIcon, resetDisabledReason, onClose }: ResetMenuProps) {
+  const translate = useTranslate();
+  const resetText = resetLabel ?? translate('ui.resetLabel.toDefault');
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -85,13 +128,18 @@ export function ResetMenu({ position, onReset, resetLabel = 'Reset to default pr
     <div ref={ref} className="prop-menu" style={{ left: position.left, top: position.top }}>
       {onUnbind && (
         <div className="prop-menu-item" onClick={onUnbind}>
-          <CornerIcon size={12} />
+          {unbindIcon ?? <CornerIcon size={12} />}
           {unbindLabel}
         </div>
       )}
-      <div className="prop-menu-item" onClick={onReset}>
+      <div
+        className={`prop-menu-item${resetDisabledReason === undefined ? '' : ' disabled'}`}
+        aria-disabled={resetDisabledReason !== undefined}
+        data-tooltip={resetDisabledReason}
+        onClick={resetDisabledReason === undefined ? onReset : undefined}
+      >
         <ResetIcon size={12} />
-        {resetLabel}
+        {resetText}
       </div>
     </div>
   );

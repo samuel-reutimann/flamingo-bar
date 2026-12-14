@@ -1,24 +1,13 @@
-// Cascade resolution → a rule-centric, editable model.
-//
-// We surface each matching rule as its own card (selector + its declaration
-// list), because all the editing operations the panel offers — rename a
-// property, change a value, add, remove, reorder — are scoped to a single rule.
-// Cascade information is preserved as per-declaration status: among the matching
-// BASE rules (no pseudo-class / pseudo-element / @media), each property has one
-// winner (by !important, then specificity, then document order); losing
-// declarations are flagged `overriddenBy` so you still see what actually applies.
 
+import type { LayerPosition } from './cascadeLayers';
+import { compareCandidates, type CascadeCandidate } from './cascadeResolve';
 import { canonicalCompound, compareSpecificity, matchSelectorList, type MatchTarget } from './selectors';
+import { spacingSides } from './spacingShorthand';
 import type { ParsedRule, SelectorInfo, Specificity } from './styleTypes';
 import { assert } from '../../../../shared/core/assert';
 
 export type RuleKind = 'base' | 'pseudo-class' | 'pseudo-element' | 'at-rule';
 
-// The interaction states the panel views (mirrors resolved.ts). A selector is
-// "base" (applies in the resting view) unless its SUBJECT carries one of these or
-// a pseudo-element. Structural pseudos (`:first-child`, `:nth-child`, `:not`) and
-// pseudos on an ANCESTOR (`.u-section:first-child .u-heading`) keep it base — the
-// subject is still styled at rest — so they must NOT push it into the pseudo bucket.
 const VIEW_STATES = new Set([':hover', ':focus', ':active']);
 function subjectHasState(text: string): boolean {
   return canonicalCompound(text).pseudoClasses.some((pseudo) => VIEW_STATES.has(pseudo));
@@ -26,19 +15,15 @@ function subjectHasState(text: string): boolean {
 
 export type DeclStatus = {
   winning: boolean;
-  /** Selector of the declaration that overrides this one, when not winning. */
   overriddenBy: string | undefined;
 };
 
 export type MatchedRule = {
   rule: ParsedRule;
-  /** The selectors (within the rule's list) that matched the element. */
   matchedSelectors: SelectorInfo[];
   kind: RuleKind;
   conditional: boolean;
-  /** Display label: strongest matched selector, prefixed with any at-context. */
   label: string;
-  /** Per-declaration cascade status, keyed by declId. */
   declStatus: Record<string, DeclStatus>;
 };
 
@@ -57,25 +42,8 @@ type Hit = {
   label: string;
 };
 
-/**
- * Cascade tie-break for one property, winner-first: `!important`, then
- * specificity, then document order (later wins). Shared by computeRuleModel and
- * the resolved-style model (lib/resolved.ts) so both agree on who wins.
- */
-export function compareCascade(
-  left: { important: boolean; specificity: Specificity },
-  right: { important: boolean; specificity: Specificity },
-  leftOrder: number,
-  rightOrder: number,
-): number {
-  if (left.important !== right.important) {
-    return left.important ? -1 : 1;
-  }
-  const spec = compareSpecificity(right.specificity, left.specificity);
-  if (spec !== 0) {
-    return spec;
-  }
-  return rightOrder - leftOrder; // later wins on a tie
+export function compareCascade(left: Omit<CascadeCandidate, 'order'>, right: Omit<CascadeCandidate, 'order'>, leftOrder: number, rightOrder: number): number {
+  return compareCandidates({ ...left, order: leftOrder }, { ...right, order: rightOrder });
 }
 
 function strongestOf(selectors: SelectorInfo[]): { selector: SelectorInfo; specificity: Specificity } | undefined {
@@ -119,11 +87,8 @@ export async function computeRuleModel(rules: ParsedRule[], target: MatchTarget)
   return { base, conditional, matchedRuleCount: hits.length };
 }
 
-// Which bucket a matched rule belongs in, and the label its chip shows.
 function classifyHit(rule: ParsedRule, matchedSelectors: SelectorInfo[]): Hit {
   assert(matchedSelectors.length > 0, 'classifyHit: a hit matched at least one selector');
-  // Show every selector in the rule that actually targets this element — so a
-  // grouped rule like `::before, ::after { … }` lists both halves.
   const selectorText = matchedSelectors.map((selector) => selector.text).join(', ');
   const hit = { rule, matchedSelectors, strongestBase: undefined };
   if (rule.atContext.length > 0) {
@@ -143,13 +108,13 @@ type Contribution = {
   declId: string;
   prop: string;
   important: boolean;
+  layer: LayerPosition | undefined;
   specificity: Specificity;
   seq: number;
   selectorText: string;
 };
 type Winner = { declId: string; selectorText: string };
 
-// Cascade winners among base hits, keyed by property.
 function cascadeWinners(hits: readonly Hit[]): Map<string, Winner> {
   const contributions: Contribution[] = [];
   let seq = 0;
@@ -158,14 +123,19 @@ function cascadeWinners(hits: readonly Hit[]): Map<string, Winner> {
       continue;
     }
     for (const decl of hit.rule.declarations) {
-      contributions.push({
-        declId: decl.declId,
-        prop: decl.prop,
-        important: decl.important,
-        specificity: hit.strongestBase.specificity,
-        seq: seq++,
-        selectorText: hit.strongestBase.selector.text,
-      });
+      const props = [decl.prop, ...spacingSides(decl.prop, decl.value).keys()];
+      const order = seq++;
+      for (const prop of props) {
+        contributions.push({
+          declId: decl.declId,
+          prop,
+          important: decl.important,
+          layer: hit.rule.layer,
+          specificity: hit.strongestBase.specificity,
+          seq: order,
+          selectorText: hit.strongestBase.selector.text,
+        });
+      }
     }
   }
 

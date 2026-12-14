@@ -1,7 +1,8 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { VariableBlock } from './variablesBridge';
+import type { VariableBlock } from '../../ipc/variablesBridge';
 import { assert } from '../../../shared/core/assert';
 import { LIMITS } from '../../../shared/core/limits';
+import { useTranslate } from '../../lib/i18n/useTranslate';
 import { createScrollLanes, SCROLL_PEERS_MAX } from './variableScroll';
 
 interface ScrollMetrics {
@@ -12,8 +13,6 @@ interface ScrollMetrics {
 
 export function useVariableSheetScroll(blocks: readonly VariableBlock[], columnCount: number) {
   const lanes = useMemo(createScrollLanes, []);
-  // The sheet's heading and scrollbar belong to the tables with the sheet's
-  // columns; a table with a count of its own scrolls in a lane of its own.
   const sync = lanes.lane(columnCount);
   const bodyRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -25,13 +24,10 @@ export function useVariableSheetScroll(blocks: readonly VariableBlock[], columnC
     if (!body) {
       return undefined;
     }
-    // Only the sheet's lane sizes the scrollbar: a wider table in another lane
-    // would otherwise give the bar a range the sheet's tables cannot follow.
     const lane = `[data-scroll-lane="${columnCount}"]`;
     const strips = body.querySelectorAll<HTMLElement>(`.vars-scroll-rows${lane}, .vars-scroll-head${lane}`);
     assert(strips.length <= SCROLL_PEERS_MAX, 'Variable scroll: strip limit exceeded');
     const measure = () => {
-      // A hidden editor has no geometry. Preserve its position until it is visible again.
       if (body.clientWidth === 0) {
         return;
       }
@@ -55,14 +51,15 @@ export function useVariableSheetScroll(blocks: readonly VariableBlock[], columnC
 }
 
 export function VariableScrollBar({ scroll }: { readonly scroll: ReturnType<typeof useVariableSheetScroll> }) {
+  const translate = useTranslate();
   const { metrics, barRef, sync } = scroll;
   return (
-    <div className="vars-scrollbar-row" hidden={metrics.maximum <= 0} style={{ paddingRight: metrics.gutter }}>
+    <div className="vars-scrollbar-row" hidden={metrics.maximum <= 0} style={{ paddingInlineEnd: metrics.gutter }}>
       <div
         className="vars-horizontal-scroll"
         ref={barRef}
         role="region"
-        aria-label="Scroll variable values horizontally"
+        aria-label={translate('variables.scroll.label')}
         tabIndex={0}
         onScroll={(event) => sync.broadcast(event.currentTarget, event.currentTarget.scrollLeft)}
       >
@@ -72,15 +69,9 @@ export function VariableScrollBar({ scroll }: { readonly scroll: ReturnType<type
   );
 }
 
-// A heading longer than this is cut off rather than widening the page further:
-// one very long name would otherwise push every other column off screen.
 const HEADING_WIDTH_PX_MAX = 480;
 const HEADINGS_MAX = SCROLL_PEERS_MAX * LIMITS.scanEntriesMax;
 
-// Widens the value columns to the page's widest heading. Headings do not wrap
-// (see .vars-scroll-head .vars-head), so each one's scrollWidth is its full
-// one-line width; widening the columns does not change it, so this settles in
-// one pass and the resize it causes measures the same width again.
 function fitHeadings(body: HTMLElement) {
   assert(body.clientWidth > 0, 'Variable scroll: visible body is required');
   const headings = body.querySelectorAll<HTMLElement>('.vars-scroll-head .vars-head');

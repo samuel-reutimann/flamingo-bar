@@ -1,7 +1,14 @@
 import { record, string } from './studioValidation';
 
-export const RELEASE_BYTES_MAX = 32_000_000;
-export const RELEASE_FILES_MAX = 1500;
+export const RELEASE_BYTES_MAX = 64_000_000;
+export const RELEASE_FILES_MAX = 10_000;
+
+export const LEGACY_CLIENTS = {
+  lastVersion: '1.4.23',
+  releaseBytesMax: 32_000_000,
+  releaseFilesMax: 3000,
+  untilDay: '2027-03-01',
+} as const;
 export interface StudioRelease {
   readonly format: 1;
   readonly version: string;

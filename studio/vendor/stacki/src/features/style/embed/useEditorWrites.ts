@@ -1,18 +1,22 @@
-// Writing a property — set, clear and the live set, with native writes and
-// their fallback — and the cards the panel draws: source options, the embed
-// navigation, and the selection, context and source cards (EmbedEditor.tsx).
 
-import { useMemo } from 'react';
+import { CREATE_STYLE_TAG_KEY } from '../model/newStyleTarget';
+import { useTranslate } from '../../../lib/i18n/useTranslate';
+import { useEffect, useMemo, useRef } from 'react';
 import { saveEmbedSource } from '../model/toolPreferences';
 import { hslaToRgba } from '../model/colorWrite';
-import { clampNonNegative } from '../model/cssProperties';
-import { contextKeyOf } from '../model/resolved';
+import { writtenValue } from '../model/lengthUnit';
+import { contextKeyOf, ruleOnLayer } from '../model/resolved';
+import { hoverStyle } from '../model/liveRuleEdits';
+import { canvasPreviewProp, type CanvasPreviewContext } from './canvasPreview';
+import type { PreviewProp } from '../connectFieldHelpers';
+import { pseudoPickPending, usePanelLayer } from './editorModel';
 import type { ParsedRule } from '../model/styleTypes';
 import { optionsFor } from '../model/nativeStyles';
 import { embedSourceClassSuffix, type EmbedDocument } from '../model/webflow';
 import { type SetProp, type PropWrite, type LiveSetProp, EMPTY_RESOLVED, EMPTY_RULE_MODEL } from './EditorBasics';
 import { isSupportedCssValue } from './ResolvedRows';
 import { type SourceOption } from './LayoutRows';
+import type { PinnedSource, SourcePinView } from './usePinnedSource';
 import { useBusyState, useScanState, useSelectionState, useNativeState } from './useEditorFoundation';
 import { useRefresh } from './useEditorScanning';
 import { usePropEdits, useLiveEdits, useRuleActions, useOpenEmbed, useElementTokens } from './useEditorRuleEdits';
@@ -20,7 +24,6 @@ import { useActiveSelector, useSelectorPick, useTypedSelector, useFocusProp, use
 import { useStyleContexts, useNativeTarget, useResolved, useSelectorChips, useContextChange } from './useEditorContexts';
 import { useNativeOps, useWriteNewRule, useCreateRule, useAddQuery, useNativeSet, useNativeCreate, useAutoSelect } from './useEditorResolution';
 
-// Commit a property to the pick's layer.
 export function useSetProp(
   scanState: ReturnType<typeof useScanState>,
   liveEdits: ReturnType<typeof useLiveEdits>,
@@ -45,43 +48,37 @@ export function useSetProp(
   const { autoSelectForEdit } = autoSelect;
 
   const setProp: SetProp = (prop, typed, important) => {
-    // A gap or a padding cannot go below zero. Here rather than in the fields
-    // themselves: a value reaches this point from a typed edit, an arrow step, a
-    // drag, a variable pick and the add-property row, and a rule enforced in one
-    // field is a rule the other four ways around it don't have.
-    const write: PropWrite = { prop, value: clampNonNegative(prop, typed), important };
-    // A commit is the new baseline: whatever a live write overwrote on the way here is
-    // no longer what "revert" should restore.
+    hoverStyle.settle(prop, writtenValue(prop, typed));
+    const write: PropWrite = { prop, value: writtenValue(prop, typed), important };
     liveOriginRef.current.delete(prop);
+    if (pseudoPickPending(activeSelector)) {
+      setStatus('Reading this pseudo-element’s rules. Try that again in a moment.');
+      return undefined;
+    }
     if (!activeSelector) {
       const route = autoSelectForEdit();
       if (route && 'native' in route) {
-        nativeSetOrFallback(route.native, write);
-        return;
+        return nativeSetOrFallback(route.native, write);
       }
       if (route && 'embedSelector' in route) {
-        createSelectedRule(write, route.embedSelector);
-        return;
+        return createSelectedRule(write, route.embedSelector);
       }
       setStatus('Nothing to style here — add a class in Webflow first.');
-      return;
+      return undefined;
     }
     if (propLayer(prop) === 'native') {
       if (selectedNativeIndex !== undefined) {
-        nativeSetOrFallback(selectedNativeIndex, write);
-        return;
+        return nativeSetOrFallback(selectedNativeIndex, write);
       }
       if (creatableClass) {
-        nativeCreateAndSet(creatableClass, write);
-        return;
+        return nativeCreateAndSet(creatableClass, write);
       }
     }
-    writeEmbedProp(write);
+    return writeEmbedProp(write);
   };
   return { setProp };
 }
 
-// Clear, revert, and live-set a property.
 export function useClearProp(
   selectionState: ReturnType<typeof useSelectionState>,
   propEdits: ReturnType<typeof usePropEdits>,
@@ -101,18 +98,18 @@ export function useClearProp(
   const { selectedNativeIndex } = resolvedHook;
   const { nativeClearAt } = nativeOps;
   const { ruleFor, rulesSetting } = writeNewRuleHook;
-  const { propLayer } = addQuery;
+  const { propLayer, supersedeFirstTagWrite } = addQuery;
 
-  const clearProp = (prop: string | string[]) => {
+  const clearProp = (prop: string | string[]): Promise<void> => {
     const props = Array.isArray(prop) ? prop : [prop];
-    props.forEach((prop) => liveOriginRef.current.delete(prop)); // clearing is a commit too
+    hoverStyle.clear(props);
+    const settled: Promise<unknown>[] = [];
+    props.forEach((prop) => liveOriginRef.current.delete(prop));
     const nativeProps = props.filter((prop) => propLayer(prop) === 'native');
     const embedProps = props.filter((prop) => propLayer(prop) === 'embed');
     if (nativeProps.length && selectedNativeIndex !== undefined) {
-      void nativeClearAt(selectedNativeIndex, nativeProps, optionsFor(currentContext, stateKey));
+      settled.push(nativeClearAt(selectedNativeIndex, nativeProps, optionsFor(currentContext, stateKey)));
     }
-    // Each rule of the pick loses the properties it sets: clearing only the rule
-    // whose value shows would surface the same property from an earlier rule.
     const byRule = new Map<string, { rule: ParsedRule; props: string[] }>();
     for (const embedProp of embedProps) {
       for (const rule of rulesSetting(embedProp)) {
@@ -121,10 +118,12 @@ export function useClearProp(
         byRule.set(rule.ruleId, entry);
       }
     }
-    byRule.forEach(({ rule, props: ruleProps }) => onClearProp(rule, ruleProps));
+    for (const embedProp of embedProps) {
+      supersedeFirstTagWrite(embedProp);
+    }
+    byRule.forEach(({ rule, props: ruleProps }) => settled.push(onClearProp(rule, ruleProps)));
+    return Promise.all(settled).then(() => undefined);
   };
-  // Abandon the live writes for `prop` and put back what they overwrote — the dropdown
-  // hover-scrub's counterpart to liveSetProp (closing the list without picking).
   const revertProp = (prop: string) => {
     const rule = ruleFor(prop);
     if (propLayer(prop) === 'native' || !rule) {
@@ -135,7 +134,6 @@ export function useClearProp(
   return { clearProp, revertProp };
 }
 
-// Live-set a property on the pick’s layer.
 export function useLiveSetProp(
   selectionState: ReturnType<typeof useSelectionState>,
   nativeState: ReturnType<typeof useNativeState>,
@@ -163,22 +161,21 @@ export function useLiveSetProp(
 
   const liveSetProp: LiveSetProp = (propOrProps, typed, important) => {
     const props = typeof propOrProps === 'string' ? [propOrProps] : propOrProps;
-    // `undefined` = abandon this property's live writes and put back what they
-    // overwrote — the hover-scrub's counterpart (a dropdown closed without picking, a
-    // field's edit cancelled). Nothing to undo if no live write happened.
+    hoverStyle.clear(props);
     if (typed === undefined) {
       props.forEach(revertProp);
       return;
     }
+    if (pseudoPickPending(activeSelector)) {
+      return;
+    }
     if (!activeSelector) {
-      // Select the default target so the blur commit + later edits land on it; live-
-      // preview natively when it's a class (an embed rule doesn't exist yet to scrub).
       const route = autoSelectForEdit();
       if (route && 'native' in route) {
         const handle = nativeModelRef.current?.styles[route.native]?.style;
         if (handle) {
           for (const prop of props) {
-            const value = clampNonNegative(prop, typed);
+            const value = writtenValue(prop, typed);
             if (isSupportedCssValue(prop, value)) {
               nativeLiveSet(handle, prop, hslaToRgba(value), optionsFor(currentContext, stateKey));
             }
@@ -194,8 +191,7 @@ export function useLiveSetProp(
       readonly important: boolean;
     }> = [];
     for (const prop of props) {
-      const value = clampNonNegative(prop, typed);
-      // Don't push half-typed / invalid values live: the native API can get stuck.
+      const value = writtenValue(prop, typed);
       if (!isSupportedCssValue(prop, value)) {
         continue;
       }
@@ -215,10 +211,15 @@ export function useLiveSetProp(
     }
     onLiveSetProps(embedWrites);
   };
-  return { liveSetProp };
+  const previewProp = useCanvasPreview({ stateKey, activeSelector });
+  return { liveSetProp, previewProp };
 }
 
-// The source dropdown: every embed, grouped by component.
+function useCanvasPreview(context: CanvasPreviewContext): PreviewProp {
+  useEffect(() => () => hoverStyle.clear(hoverStyle.showing()), []);
+  return canvasPreviewProp(context);
+}
+
 export function useSourceOptions(
   nativeState: ReturnType<typeof useNativeState>,
   elementTokens: ReturnType<typeof useElementTokens>,
@@ -226,13 +227,13 @@ export function useSourceOptions(
   nativeTarget: ReturnType<typeof useNativeTarget>,
   resolvedHook: ReturnType<typeof useResolved>,
 ) {
+  const translate = useTranslate();
   const { nativeModel } = nativeState;
   const { model } = elementTokens;
   const { currentContext } = styleContextsHook;
-  const { creatableClass, embedList } = nativeTarget;
+  const { createOffered, creatableClass, embedList } = nativeTarget;
   const { effectiveSource, selectedNativeIndex } = resolvedHook;
 
-  // The name to badge when editing a native class style.
   const nativeStyleName =
     effectiveSource === 'native'
       ? selectedNativeIndex !== undefined && nativeModel
@@ -241,25 +242,20 @@ export function useSourceOptions(
       : undefined;
   const sourceNote: string | undefined = undefined;
 
-  // Which embeds carry a rule for this element in the current context (dropdown dot).
+  const layer = usePanelLayer();
   const embedsWithRules = useMemo(() => {
     const set = new Set<string>();
     if (!model || currentContext.embedAtContext === undefined) {
       return set;
     }
     for (const matched of [...model.base, ...model.conditional]) {
-      if (contextKeyOf(matched.rule) === currentContext.embedAtContext) {
+      if (contextKeyOf(matched.rule) === currentContext.embedAtContext && ruleOnLayer(matched, layer)) {
         set.add(matched.rule.embedKey);
       }
     }
     return set;
-  }, [model, currentContext]);
+  }, [model, currentContext, layer]);
 
-  // The source dropdown: every embed in page order (later embeds win the cascade).
-  // Webflow isn't a choice — styles apply natively first and fall back to the
-  // picked embed. This just chooses which embed catches that fallback. Page-level
-  // embeds lead; component embeds are grouped under a component subheader so it's
-  // clear which embeds belong to which component.
   const sourceOptions = useMemo<SourceOption[]>(() => {
     const embedOption = (embedDocument: EmbedDocument, indent = false): SourceOption => ({
       value: embedDocument.source.key,
@@ -269,6 +265,9 @@ export function useSourceOptions(
       indent,
     });
     const optionList: SourceOption[] = [];
+    if (createOffered) {
+      optionList.push({ value: CREATE_STYLE_TAG_KEY, label: translate('styleModel.embed.source.createStyleTag', { tag: '<style>' }), create: true });
+    }
     for (const embedDocument of embedList) {
       if (!embedDocument.source.fromComponent) {
         optionList.push(embedOption(embedDocument));
@@ -279,13 +278,12 @@ export function useSourceOptions(
       if (!embedDocument.source.fromComponent) {
         continue;
       }
-      const name = embedDocument.source.componentName ?? 'Component';
+      const name = embedDocument.source.componentName ?? translate('styleModel.embed.source.component');
       byComponent.set(name, [...(byComponent.get(name) ?? []), embedDocument]);
     }
     for (const [name, docs] of byComponent) {
       optionList.push({ value: `__component__${name}`, label: name, heading: true });
       docs.forEach((embedDocument, i) => {
-        // List row: group-scoped "Embed #1"; closed trigger: full "Global Styles #1".
         const triggerName = docs.length > 1 ? `${name} #${i + 1}` : name;
         optionList.push({
           ...embedOption(embedDocument, true),
@@ -294,11 +292,10 @@ export function useSourceOptions(
       });
     }
     return optionList;
-  }, [embedList, embedsWithRules]);
+  }, [createOffered, embedList, embedsWithRules, translate]);
   return { nativeStyleName, sourceNote, sourceOptions };
 }
 
-// Embed labels and navigation for the provenance chips.
 export function useEmbedNav(
   nativeState: ReturnType<typeof useNativeState>,
   openEmbed: ReturnType<typeof useOpenEmbed>,
@@ -308,8 +305,6 @@ export function useEmbedNav(
   const { openEmbedByKey } = openEmbed;
   const { sourceOptions } = sourceOptionsHook;
 
-  // The full embed label per key (e.g. "Global Styles #1" for a component embed),
-  // matching the source dropdown's trigger — used by provenance chips.
   const embedLabelByKey = useMemo(() => {
     const map = new Map<string, string>();
     for (const option of sourceOptions) {
@@ -321,17 +316,13 @@ export function useEmbedNav(
     return map;
   }, [sourceOptions]);
 
-  // Provided to every ProvenanceList so its embed chips can name (full label) and
-  // navigate to the source embed on the canvas.
   const embedNav = useMemo(() => ({ open: openEmbedByKey, labelFor: (key: string) => embedLabelByKey.get(key) ?? key }), [openEmbedByKey, embedLabelByKey]);
 
   const nativeHasAny = nativeModel?.styles.some((style) => style.propsByContext.size > 0) ?? false;
   return { embedLabelByKey, embedNav, nativeHasAny };
 }
 
-// The card's selector props.
 export function useSelectionCard(
-  selectionState: ReturnType<typeof useSelectionState>,
   elementTokens: ReturnType<typeof useElementTokens>,
   activeSelectorHook: ReturnType<typeof useActiveSelector>,
   selectorPick: ReturnType<typeof useSelectorPick>,
@@ -339,9 +330,8 @@ export function useSelectionCard(
   focusPropHook: ReturnType<typeof useFocusProp>,
   selectorChipsHook: ReturnType<typeof useSelectorChips>,
 ) {
-  const { selectedSelectorText } = selectionState;
-  const { selectorSuggestions, snapshot } = elementTokens;
-  const { activeSelector } = activeSelectorHook;
+  const { scan, selectorSuggestions, snapshot } = elementTokens;
+  const { activePicked, activeSelector } = activeSelectorHook;
   const { selectActiveSelector } = selectorPick;
   const { addTypedSelector, deselect } = typedSelector;
   const { onSelectSelector } = focusPropHook;
@@ -350,7 +340,9 @@ export function useSelectionCard(
   const cardSelection = {
     snapshot,
     selectedSelector: activeSelector,
-    activePicked: selectedSelectorText !== undefined,
+    activePicked,
+    selectionSettled: scan === undefined || scan.settled,
+    selectionAwaiting: scan?.awaitingFirstAnswer === true,
     selectors: selectorChips,
     suggestions: selectorSuggestions,
     activeSelector,
@@ -362,7 +354,6 @@ export function useSelectionCard(
   return { cardSelection };
 }
 
-// The card's context and query props.
 export function useContextCard(
   scanState: ReturnType<typeof useScanState>,
   selectionState: ReturnType<typeof useSelectionState>,
@@ -384,31 +375,30 @@ export function useContextCard(
   const { querySuggestions } = querySuggestionsHook;
   const { resolved } = resolvedHook;
   const { contextInfos, orderedContexts } = selectorChipsHook;
-  const { onContextChange } = contextChange;
+  const { onContextChange, contextFollow, contextsSettled } = contextChange;
   const { onAddQuery } = addQuery;
   const { embedLabelByKey } = embedNavHook;
 
+  const held = useHeldWhileUnsettled({ contexts: orderedContexts, contextInfos, context }, { settled: contextsSettled });
   const cardContexts = {
     cssCodeOpen,
     onToggleCssCode: () => setCssCodeOpen((open) => !open),
     model: model ?? EMPTY_RULE_MODEL,
     resolved: resolved ?? EMPTY_RESOLVED,
-    contexts: orderedContexts,
-    contextInfos,
-    context,
+    contexts: held.contexts,
+    contextInfos: held.contextInfos,
+    context: held.context,
     onContext: onContextChange,
+    contextFollow,
     onAddQuery,
     onRenameQuery,
     queryUses,
-    // The name the source pill below shows for the same file, so the two lines agree
-    // on what "ContentWrapper" is called.
     sourceLabel: (sourceDocument && embedLabelByKey.get(sourceDocument.source.key)) ?? sourceDocument?.source.label ?? 'this file',
     querySuggestions,
   };
   return { cardContexts };
 }
 
-// The card's source and write props.
 export function useSourceCard(
   busyState: ReturnType<typeof useBusyState>,
   scanState: ReturnType<typeof useScanState>,
@@ -424,23 +414,28 @@ export function useSourceCard(
 ) {
   const { busy } = busyState;
   const { phase, scanningMore } = scanState;
-  const { pendingKeys, setSourceSelection } = nativeState;
+  const { manualSourcePickRef, pendingKeys, selectionKeyRef, setSourceSelection } = nativeState;
   const { resolving } = refreshHook;
   const { onRemoveRule, onSaveCssRule } = ruleActions;
-  const { effectiveSourceSelection } = nativeTarget;
+  const { effectiveSourceSelection, pinnedSource } = nativeTarget;
   const { selectedRule } = writeNewRuleHook;
   const { setProp } = setPropHook;
   const { clearProp } = clearPropHook;
-  const { liveSetProp } = liveSetPropHook;
+  const { liveSetProp, previewProp } = liveSetPropHook;
   const { nativeStyleName, sourceNote, sourceOptions } = sourceOptionsHook;
 
   const cardSource = {
     sourceValue: effectiveSourceSelection,
     sourceOptions,
     onSourceChange: (value: string) => {
+      if (pinnedSource.pin !== undefined && !pinnedSource.isPinned(value)) {
+        pinnedSource.unpin();
+      }
+      manualSourcePickRef.current = { selectionKey: selectionKeyRef.current, sourceKey: value };
       setSourceSelection(value);
       saveEmbedSource(value);
     },
+    sourcePin: sourcePinView(pinnedSource),
     sourceNote,
     nativeStyleName,
     loading: phase === 'scanning' || scanningMore,
@@ -452,9 +447,29 @@ export function useSourceCard(
     setProp,
     clearProp,
     liveSetProp,
+    previewProp,
     onAdd: setProp,
     onSaveCssRule,
     onRemoveRule,
   };
   return { cardSource, cardWrites };
+}
+
+function sourcePinView(pinnedSource: PinnedSource): SourcePinView {
+  const { pin, resolution } = pinnedSource;
+  const status: SourcePinView['status'] =
+    pin === undefined
+      ? { kind: 'none' }
+      : resolution.kind === 'not-here'
+        ? { kind: 'not-here', label: pin.label, reason: resolution.reason }
+        : { kind: 'applies', label: pin.label };
+  return { status, isPinned: pinnedSource.isPinned, canPin: pinnedSource.canPin, togglePin: pinnedSource.togglePin, unpin: pinnedSource.unpin };
+}
+
+function useHeldWhileUnsettled<T>(value: T, state: { readonly settled: boolean }): T {
+  const heldRef = useRef(value);
+  if (state.settled) {
+    heldRef.current = value;
+  }
+  return heldRef.current;
 }

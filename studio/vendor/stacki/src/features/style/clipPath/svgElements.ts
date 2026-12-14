@@ -1,6 +1,3 @@
-// Reading an SVG's elements: numbers and lists, markup, tags, styles and
-// inherited attributes, which elements render, the view box, and polylines,
-// rectangles and simplified contours (ClipPath.tsx).
 
 import { type Point, type SvgViewBox, type SvgShapeSubpath } from './clipPathTypes';
 import { SVG_POINT_EPSILON } from './clipPathConstants';
@@ -98,8 +95,6 @@ export function hasSvgTransform(element: Element) {
   return false;
 }
 
-// An SVG attribute's text, or undefined when the element doesn't carry it (the
-// DOM's own answer for that is null).
 export function svgAttribute(element: Element, name: string): string | undefined {
   return element.getAttribute(name) ?? undefined;
 }

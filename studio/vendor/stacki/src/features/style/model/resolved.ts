@@ -1,65 +1,58 @@
-// Resolved style model — re-projects the already-matched rules (from
-// computeRuleModel) for ONE context (base / a query), ONE state (:hover/…), and
-// ONE selected selector (the picked element tokens). It answers, per property:
-// is it set by the SELECTED selector (blue) or only through ANOTHER selector
-// (orange), which selectors contribute, and which one wins. Pure + synchronous
-// so switching selector/context/state just re-derives — no re-scan.
 
 import { compareCascade } from './cascade';
+import type { LayerPosition } from './cascadeLayers';
+import type { LossKind } from './cascadeResolve';
 import type { MatchedRule, RuleModel } from './cascade';
 import { assert } from '../../../../shared/core/assert';
-import { canonicalCompound, compareSpecificity, normalizePseudoElement } from './selectors';
+import {
+  canonicalCompound,
+  compareSpecificity,
+  normalizePseudoElement,
+  parseSelectorList,
+  selectorLayerOf,
+  selectorListLayers,
+  type SelectorLayer,
+} from './selectors';
 import { spacingSides } from './spacingShorthand';
 import type { BreakpointId, ParsedRule, Specificity } from './styleTypes';
+import type { InlineDeclaration } from '../../../../shared/engine/inlineStyle';
+import { INLINE_STYLE_LABEL, INLINE_STYLE_SELECTOR } from './inlineTarget';
+import { queryContextImplies } from './queryWidth';
 
-export type ContextKey = string; // '' = Base; else the joined atContext
+export type ContextKey = string;
 export type StateKey = '' | ':hover' | ':focus' | ':active';
 
-/** Which layer an edit targets: the embed CSS or the native Webflow class style. */
 export type SourceKey = 'embed' | 'native';
 
-/**
- * A selectable context in the panel — Base, a Webflow breakpoint, an embed
- * `@media`/`@container`, or a breakpoint merged with an equivalent embed query.
- */
+export type ContributorOrigin = SourceKey | 'inline' | 'browser';
+
+export type InlineResolveInput = {
+  readonly declarations: readonly InlineDeclaration[];
+  readonly selected: boolean;
+};
+
 export type StyleContext = {
-  /** Stable id used as the panel's `context` value. '' = Base. */
   key: string;
   label: string;
-  /** The Webflow breakpoint native reads/writes target here, or undefined. */
   breakpoint: BreakpointId | undefined;
-  /** The embed at-context to match embed rules against ('' = base), or undefined. */
   embedAtContext: string | undefined;
-  /** The selector the query is nested inside (model/queryWrapper.ts), for a
-   *  context keyed by a nested placement; absent for Base, breakpoints and
-   *  top-level queries. */
   wrapper?: string;
-  /** The key of the stylesheet the query's block is written in, for a context
-   *  that names one (model/queryWrapper.ts); absent for Base, breakpoints and
-   *  queries typed but not yet written. */
   source?: string;
 };
 
-/** One property value contributed by a native Webflow class style. */
 export type NativeContribution = {
-  /** Index into NativeModel.styles (0 = base class, then combos). */
   styleIndex: number;
   className: string;
-  /** The full compiled selector for this style — the whole combo chain
-   *  (`.test.is-2`), not just the leaf class. Used to name the winner. */
   selector: string;
   prop: string;
   value: string;
   isVariable: boolean;
-  /** Number of classes producing this style (combo depth) — its class-specificity. */
   classDepth: number;
-  /** Position in the breakpoint cascade (0 = base/main, higher = narrower). A
-   *  narrower breakpoint's override wins a same-specificity tie over base. */
   bpTier: number;
-  /** True when this value is set at the VIEW's interaction state (not inherited from
-   *  the base state under a :hover/… view) — only these read as "set here" (blue). */
   atState: boolean;
 };
+
+export type PanelLayer = SelectorLayer | 'every';
 
 export const STATES: readonly StateKey[] = ['', ':hover', ':focus', ':active'];
 const INTERACTION_STATES = new Set<string>([':hover', ':focus', ':active']);
@@ -68,101 +61,63 @@ function isStateKey(value: string): value is Exclude<StateKey, ''> {
   return INTERACTION_STATES.has(value);
 }
 
-// Native class styles are ordered before any embed rule so embed CSS (injected
-// into the page after Webflow's compiled stylesheet) wins on a cascade tie.
 const NATIVE_ORDER_BASE = -1_000_000;
 
-/** Extra data resolveStyle needs to fold native class styles into the model. */
 export type NativeResolveInput = {
   source: SourceKey;
-  /** Native contributions for the current context + state (already filtered). */
   contribs: NativeContribution[];
-  /** The native style index that is the editable target (source==='native'), else undefined. */
   selectedIndex: number | undefined;
-  /** In embed mode, the embed whose rule is the editable (blue) target — scopes
-   *  `isSelected`/`selectedRule` to that one embed so each embed is edited on its
-   *  own. Undefined → don't scope (any matching embed rule counts). */
   selectedEmbedKey?: string | undefined;
-  /** The current breakpoint's cascade tier (top of the chain). A native value is
-   *  "set here" (blue) only at this tier; a lower tier means it's inherited from a
-   *  wider breakpoint (orange). Undefined → don't gate (Base / non-breakpoint). */
   currentTier?: number;
-  /** The ::before or ::after layer picked in the navigator (`::after`). With no
-   *  selector picked, the panel shows that box's styles, not the element's: the
-   *  pseudo-element otherwise comes only from the active selector. */
   pseudoLayer?: string | undefined;
 };
 
 export type Contributor = {
-  /** The matched selector's own text (e.g. '.a', '.parent .a', '.a:hover'). */
   selectorText: string;
+  display?: string;
   value: string;
   important: boolean;
   specificity: Specificity;
-  /** Document order of the owning rule (ascending = earlier in the cascade). */
   order: number;
   ruleId: string;
-  /** Where this value comes from: an embed rule or a native Webflow style. */
-  origin: SourceKey;
-  /** For native contributors: the NativeModel.styles index (else undefined). */
+  origin: ContributorOrigin;
   styleIndex?: number;
-  /** For native contributors: breakpoint cascade tier (0 = base; else undefined). */
   bpTier?: number;
-  /** For native contributors: whether the value is set at the view's interaction
-   *  state (vs inherited from base under a :hover/… view). */
   atState?: boolean;
-  /** For embed contributors: the source embed — its key (canvas navigation), its
-   *  display label (the chip text), and whether it lives in a component. */
   embedKey?: string;
   embedLabel?: string;
   fromComponent?: boolean;
-  /** True when this contributor IS the selected selector's rule. */
   isSelected: boolean;
-  /** True for the contributor whose value is the one being edited (the picked
-   *  selector's) — the row the provenance list emphasizes. */
   editing?: boolean;
-  /** True for the single cascade winner of this property. */
   winning: boolean;
-  /** True when the selector can't be a token chip (combinator / :is / :has / …). */
   complexOnly: boolean;
+  layer?: LayerPosition | undefined;
+  inline?: boolean;
+  lossReason?: LossKind;
 };
 
 export type ResolvedProp = {
   prop: string;
-  /** 'selected' → blue (set on the picked selector); 'other' → orange. */
   source: 'selected' | 'other';
-  /** Which layer the editable (selected) value lives in — so writes/clears target
-   *  the right place. 'native' when the Webflow class sets it, 'embed' when the
-   *  picked embed does (native-first, embed-fallback). undefined when 'other'. */
-  selectedOrigin?: SourceKey;
-  /** The selected selector's own value for this prop (source==='selected'). */
+  selectedOrigin?: ContributorOrigin;
   selectedValue?: { value: string; important: boolean };
-  /** The cascade winner across all contributors in this context/state. */
   winner: Contributor;
-  /** True when the selected selector DOES set this prop but a more specific
-   *  selector wins — the value is struck through and the winner named. */
   overridden: boolean;
   contributors: Contributor[];
 };
 
 export type ResolvedStyle = {
   props: Map<string, ResolvedProp>;
-  /** The selected selector's last rule in this context/state, or undefined (create on
-   *  edit). Use editableRuleFor to find where one property's edit goes. */
   selectedRule: ParsedRule | undefined;
-  /** Every rule of the selected selector in this context/state, by rule id. */
   selectedRules: ReadonlyMap<string, ParsedRule>;
-  /** Distinct contexts present for this element (Base first) — drives the switcher. */
   contexts: ContextKey[];
   states: readonly StateKey[];
 };
 
-/** The context key for a rule: '' for base, else the joined at-rule chain. */
 export function contextKeyOf(rule: ParsedRule): ContextKey {
   return rule.atContext.length ? rule.atContext.join(' › ') : '';
 }
 
-/** The interaction state a selector targets (from its subject pseudo-classes). */
 function stateOf(pseudoClasses: string[]): StateKey {
   for (const pseudo of pseudoClasses) {
     if (isStateKey(pseudo)) {
@@ -174,25 +129,14 @@ function stateOf(pseudoClasses: string[]): StateKey {
 
 export type ContextInfo = {
   key: ContextKey;
-  /** The element has ≥1 applied declaration in this context (any selector). */
   hasStyles: boolean;
-  /** Simple token-combos (chip-representable) with styles here, strongest first. */
   styledCombos: string[][];
-  /** The strongest such combo — what to auto-select when switching here. */
   bestTokens: string[] | undefined;
-  /** The selector this context's query is nested inside (model/queryWrapper.ts),
-   *  the dropdown's first line. Absent for Base and top-level queries. */
   wrapper?: string;
+  querySelectors?: readonly string[];
 };
 
-/**
- * Per-context summary across ALL the element's matched rules (any selector,
- * any state): does the context have applied styles (→ dropdown dot), and which
- * token-combos carry them (→ auto-highlight on switch). `contextKeys` may include
- * queries with no element styles (so the dropdown can offer them); those come
- * back with hasStyles=false.
- */
-export function indexContexts(model: RuleModel, contextKeys: ContextKey[]): ContextInfo[] {
+export function indexContexts(model: RuleModel, contextKeys: ContextKey[], layer: PanelLayer = ''): ContextInfo[] {
   const all = [...model.base, ...model.conditional];
   return contextKeys.map((key) => {
     let hasStyles = false;
@@ -204,11 +148,14 @@ export function indexContexts(model: RuleModel, contextKeys: ContextKey[]): Cont
       if (matched.rule.declarations.length === 0) {
         continue;
       }
+      if (!ruleOnLayer(matched, layer)) {
+        continue;
+      }
       hasStyles = true;
       for (const selector of matched.matchedSelectors) {
         if (selector.pseudoElement !== undefined) {
           continue;
-        } // styles a generated box, not the element
+        }
         const canon = canonicalCompound(selector.text);
         if (!canon.simple) {
           continue;
@@ -217,7 +164,6 @@ export function indexContexts(model: RuleModel, contextKeys: ContextKey[]): Cont
       }
     }
     combos.sort((left, right) => compareSpecificity(right.specificity, left.specificity));
-    // Dedup combos (by token set) keeping strongest-first order.
     const seen = new Set<string>();
     const styledCombos: string[][] = [];
     for (const combo of combos) {
@@ -232,33 +178,24 @@ export function indexContexts(model: RuleModel, contextKeys: ContextKey[]): Cont
   });
 }
 
-/** A selector (subject = the element) that has styles — one chip in the picker. */
+export function ruleOnLayer(matched: Pick<MatchedRule, 'matchedSelectors'>, layer: PanelLayer): boolean {
+  return layer === 'every' || matched.matchedSelectors.some((selector) => selectorLayerOf(selector.pseudoElement) === layer);
+}
+
 export type MatchedSelector = {
-  /** The authored selector text, e.g. `.test:hover`, `.parent.is-active .test`. */
   text: string;
   specificity: Specificity;
-  /** Interaction state encoded in the subject (:hover/:focus/:active), else ''. */
   state: StateKey;
-  /** True for a lone tag/class/attr compound (chip-composable / native-eligible). */
   simple: boolean;
-  /** True when at least one matching rule comes from a component's style tag. */
   fromComponent: boolean;
-  /** Normalized identity key (also used to dedupe + compare). */
+  inComponentMarkup?: boolean;
+  fromInstance?: boolean;
   key: string;
-  /** Set for the active selector when no rule exists for it yet (a freshly picked /
-   *  typed selector) — rendered as a pending chip until its first property lands. */
+  layer?: SelectorLayer;
   pending?: boolean;
-  /** False when this selector is styled only in OTHER contexts (dimmed in the
-   *  picker); true/undefined when it has styles in the current context. */
   inContext?: boolean;
-  /** Source-order index (first appearance in the embed CSS) — a tiebreaker so the
-   *  picker keeps authored order, e.g. `:before` before `:after` when written first. */
   order?: number;
-  /** Nested-source display (`.hero {.title}`) for a nested rule, else undefined —
-   *  the chip label; matching still uses `text` (the resolved selector). */
   display?: string;
-  /** Nested display with an `@` at the query's position (`.hero {@ .title}`), shown
-   *  when viewing that query, else undefined. */
   queryDisplay?: string;
 };
 
@@ -271,16 +208,21 @@ function listMatchedSelectorsCandidate(input: {
   readonly state: StateKey;
   readonly simple: boolean;
   readonly inContext: boolean;
+  readonly layer: SelectorLayer;
+  readonly member?: boolean;
 }): MatchedSelectorCandidate {
+  const display = input.member === true ? undefined : input.rule.nestedDisplay;
+  const queryDisplay = input.member === true ? undefined : input.rule.queryDisplay;
   return {
     text: input.text,
+    layer: input.layer,
     specificity: input.specificity,
     state: input.state,
     simple: input.simple,
     inContext: input.inContext,
     fromComponent: input.rule.fromComponent,
-    ...(input.rule.nestedDisplay === undefined ? {} : { display: input.rule.nestedDisplay }),
-    ...(input.rule.queryDisplay === undefined ? {} : { queryDisplay: input.rule.queryDisplay }),
+    ...(display === undefined ? {} : { display }),
+    ...(queryDisplay === undefined ? {} : { queryDisplay }),
   };
 }
 
@@ -290,11 +232,6 @@ const normalizeSelectorText = (text: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-/**
- * A normalized identity for a selector so equal selectors compare equal: a simple
- * compound by its token SET + state (so `.a.b` === `.b.a`, `div.a` === `.a` + tag),
- * a complex selector by its whitespace-normalized text.
- */
 export function selectorKey(text: string): string {
   const canon = canonicalCompound(text);
   const state = stateOf(canon.pseudoClasses);
@@ -304,28 +241,22 @@ export function selectorKey(text: string): string {
   return `c:${normalizeSelectorText(text)}`;
 }
 
-/** Whether two selectors are the same target (subject compound / full selector). */
 export function selectorsMatch(left: string, right: string): boolean {
   return selectorKey(left) === selectorKey(right);
 }
 
-/** The interaction state a selector targets, from its subject pseudo-classes. */
+export function chipLayer(chip: Pick<MatchedSelector, 'layer' | 'text'>): SelectorLayer {
+  return chip.layer ?? selectorListLayers(chip.text)[0] ?? '';
+}
+
 export function stateForSelector(text: string): StateKey {
   return stateOf(canonicalCompound(text).pseudoClasses);
 }
 
-/**
- * Every distinct selector that has styles and targets this element (subject match),
- * for the selector-chip picker — the element's own classes plus stateful (`.a:hover`)
- * and complex/ancestor (`.parent .a`, `:first-child`) selectors. Selectors from
- * EVERY context are returned; each is flagged `inContext` for `context` so the
- * picker can dim (rather than hide) the ones styled only in other queries. Ordered
- * least-specific first, then alphabetically.
- */
 export function listMatchedSelectors(model: RuleModel, context: ContextKey): MatchedSelector[] {
   const all = [...model.base, ...model.conditional];
   const byKey = new Map<string, MatchedSelector>();
-  let order = 0; // source-order rank, assigned on first appearance
+  let order = 0;
   for (const matched of all) {
     if (matched.rule.declarations.length === 0) {
       continue;
@@ -338,9 +269,6 @@ export function listMatchedSelectors(model: RuleModel, context: ContextKey): Mat
         byKey.set(key, { ...chip, key, order: order++ });
         continue;
       }
-      // A selector styled in several contexts is one chip. When a later match lives in
-      // the viewed context, adopt its in-context flag AND its query display so the `@`
-      // marker attaches even though an out-of-query rule (iterated first) created it.
       if (chip.inContext) {
         existing.inContext = true;
         if (chip.queryDisplay) {
@@ -356,13 +284,13 @@ export function listMatchedSelectors(model: RuleModel, context: ContextKey): Mat
   return [...byKey.values()].sort((left, right) => compareSpecificity(left.specificity, right.specificity) || left.text.localeCompare(right.text));
 }
 
-// The chips one matched rule contributes. A splittable selector (`.card::before`) gets
-// its own chip — editing it splits it out of the grouped rule. Complex matched
-// selectors (`:not(.x) > :is(...)`, which can't be cleanly split) are folded into ONE
-// chip showing the rule's FULL grouped selector, so it's clear that editing touches
-// every selector/element it targets.
 function chipsForRule(matched: MatchedRule, options: { readonly inContext: boolean }): MatchedSelectorCandidate[] {
   const { inContext } = options;
+  const layers = new Set(matched.matchedSelectors.map((selector) => selectorLayerOf(selector.pseudoElement)));
+  if (layers.size > 1) {
+    return chipsForMixedRule(matched, options);
+  }
+  const [layer = ''] = layers;
   const chips: MatchedSelectorCandidate[] = [];
   let complexSpec: Specificity | undefined;
   for (const selector of matched.matchedSelectors) {
@@ -379,6 +307,7 @@ function chipsForRule(matched: MatchedRule, options: { readonly inContext: boole
           state: stateOf(canon.pseudoClasses),
           specificity: selector.specificity,
           inContext,
+          layer,
         }),
       );
     } else if (!complexSpec || compareSpecificity(selector.specificity, complexSpec) > 0) {
@@ -395,48 +324,83 @@ function chipsForRule(matched: MatchedRule, options: { readonly inContext: boole
         state: stateOf(canon.pseudoClasses),
         specificity: complexSpec,
         inContext,
+        layer,
       }),
     );
   }
   return chips;
 }
 
+function chipsForMixedRule(matched: MatchedRule, options: { readonly inContext: boolean }): MatchedSelectorCandidate[] {
+  const chips = matched.matchedSelectors.flatMap((selector) => {
+    const canon = canonicalCompound(selector.text);
+    if (isBareSelector(canon)) {
+      return [];
+    }
+    return [
+      listMatchedSelectorsCandidate({
+        rule: matched.rule,
+        text: selector.text,
+        simple: canon.simple,
+        state: stateOf(canon.pseudoClasses),
+        specificity: selector.specificity,
+        inContext: options.inContext,
+        layer: selectorLayerOf(selector.pseudoElement),
+        member: true,
+      }),
+    ];
+  });
+  assert(chips.length <= matched.matchedSelectors.length, 'chipsForMixedRule: at most one chip per member');
+  return chips;
+}
+
+export function groupMemberToSplit(
+  rule: Pick<ParsedRule, 'selectors'> & { readonly node: { readonly selectors?: readonly string[] } },
+  active: string,
+): number | undefined {
+  const written = rule.node.selectors;
+  if (written === undefined || written.length <= 1 || active.length === 0) {
+    return undefined;
+  }
+  const splittable = written.findIndex((selector) => selectorsMatch(selector, active) && canonicalCompound(selector).splittable);
+  if (splittable >= 0) {
+    return splittable;
+  }
+  const layers = new Set(rule.selectors.map((selector) => selectorLayerOf(selector.pseudoElement)));
+  const member = rule.selectors.findIndex((selector) => selectorsMatch(selector.text, active));
+  if (layers.size < 2 || member < 0 || rule.selectors.length % written.length !== 0) {
+    return undefined;
+  }
+  const index = member % written.length;
+  assert(index < written.length, 'groupMemberToSplit: the member is one of the written ones');
+  return index;
+}
+
 function isBareSelector(canon: ReturnType<typeof canonicalCompound>): boolean {
-  // A BARE pseudo-element (`::before`, `*::before`) styles every element's box with
-  // no element-specific selector — it'd pollute every element's list; skip it.
-  if (canon.pseudoElement && canon.oneCompound && canon.tokens.length === 0) {
+  if (canon.pseudoElement && canon.oneCompound && canon.tokens.length === 0 && !canon.functional) {
     return true;
   }
-  // A lone universal (`*`) matches everything — too generic to be a useful chip on
-  // its own. Skip it UNLESS it's part of a more specific selector (a combinator,
-  // a state, or a pseudo-element makes it non-bare, so it isn't caught here).
   return canon.universal && canon.oneCompound && canon.tokens.length === 0 && !canon.pseudoElement && canon.pseudoClasses.length === 0;
 }
 
-export function resolveStyle(model: RuleModel, context: ContextKey, activeSelector: string, native?: NativeResolveInput): ResolvedStyle {
+export function resolveStyle(
+  model: RuleModel,
+  context: ContextKey,
+  activeSelector: string,
+  native?: NativeResolveInput,
+  inline?: InlineResolveInput,
+): ResolvedStyle {
   const all = [...model.base, ...model.conditional];
 
-  // The panel views ONE interaction state and ONE pseudo-element target at a time,
-  // both derived from the active selector: `.a:hover` → hover state, `.a::before` →
-  // the ::before box. Picking a `::before` chip shows only that box's styles (not the
-  // element's); picking the element (no pseudo-element) hides `::before`/`::after`.
-  const activeCanon = canonicalCompound(activeSelector);
+  const activePseudo = activePseudoOf(activeSelector, native?.pseudoLayer);
   const view: ResolveView = {
     context,
     activeSelector,
-    state: stateOf(activeCanon.pseudoClasses),
-    // A picked pseudo-element selector names its own target. Otherwise, on a
-    // navigator ::after layer, that box is the target: with no chip picked the
-    // active selector falls back to the element's own (`.faq_summary`), whose
-    // view showed the element's styles and none of the ::after's.
-    activePseudo: activeCanon.pseudoElement || (native?.pseudoLayer ?? ''),
+    state: stateOfMember(activeSelector, activePseudo),
+    activePseudo,
   };
 
   const byProp = new Map<string, Contributor[]>();
-  // Every rule of the picked selector here, by id: a property is edited in the
-  // rule its shown value comes from. A property none of them sets goes to the
-  // LAST of them — a later rule wins a tie, so an earlier one (a grouped
-  // `.a, .b {}` above `.a {}`) would take the value and show none of it.
   const selectedRules = new Map<string, ParsedRule>();
   let selectedRule: ParsedRule | undefined;
   for (const matched of all) {
@@ -457,15 +421,16 @@ export function resolveStyle(model: RuleModel, context: ContextKey, activeSelect
     }
   }
 
-  // Fold native Webflow class-style values in as extra contributors. They carry a
-  // class-chain specificity (combos outrank the base class) and sort before embed
-  // rules on a cascade tie (embed CSS is injected after Webflow's stylesheet).
-  // Skip them entirely for a pseudo-element view — native class styles belong to the
-  // element, not its generated `::before`/`::after` box.
   for (const contribution of view.activePseudo ? [] : (native?.contribs ?? [])) {
     const list = byProp.get(contribution.prop) ?? [];
     list.push(nativeContributor(contribution));
     byProp.set(contribution.prop, list);
+  }
+
+  for (const [prop, contributor] of view.activePseudo ? [] : inlineContributors(inline)) {
+    const list = byProp.get(prop) ?? [];
+    list.push(contributor);
+    byProp.set(prop, list);
   }
 
   const props = new Map<string, ResolvedProp>();
@@ -477,8 +442,6 @@ export function resolveStyle(model: RuleModel, context: ContextKey, activeSelect
   return { props, selectedRule, selectedRules, contexts: contextsOf(all), states: STATES };
 }
 
-/** Every rule of the picked selector that sets `prop` here — what clearing it
- *  removes it from, so a value it also sets in an earlier rule doesn't surface. */
 export function selectedRulesSetting(resolved: ResolvedStyle, prop: string): ParsedRule[] {
   const contributors = resolved.props.get(prop)?.contributors ?? [];
   const rules = contributors.flatMap((contributor) => {
@@ -493,10 +456,6 @@ export function selectedRulesSetting(resolved: ResolvedStyle, prop: string): Par
   return rules;
 }
 
-/** The rule an edit of `prop` goes to: the picked selector's rule that sets the
- *  value the panel shows, else the picked selector's last rule (undefined when
- *  it has none here — the edit creates one). Writing anywhere else puts the value
- *  where the cascade ignores it, and the panel keeps showing the old one. */
 export function editableRuleFor(resolved: ResolvedStyle, prop: string): ParsedRule | undefined {
   const shown = resolved.props.get(prop);
   const setHere = shown?.contributors.find((contributor) => contributor.origin === 'embed' && contributor.editing === true);
@@ -509,7 +468,21 @@ export function editableRuleFor(resolved: ResolvedStyle, prop: string): ParsedRu
   return rule;
 }
 
-/** What resolveStyle is looking at: the context, the active selector, and its view. */
+function activePseudoOf(activeSelector: string, pseudoLayer: string | undefined): string {
+  const members = parseSelectorList(activeSelector).map((selector) => normalizePseudoElement(selector.pseudoElement));
+  const named = members.filter((member) => member !== '');
+  if (pseudoLayer !== undefined && pseudoLayer !== '') {
+    return named.includes(pseudoLayer) ? pseudoLayer : (named[0] ?? pseudoLayer);
+  }
+  return members.includes('') ? '' : (named[0] ?? '');
+}
+
+function stateOfMember(activeSelector: string, activePseudo: string): StateKey {
+  const members = parseSelectorList(activeSelector);
+  const member = members.find((selector) => normalizePseudoElement(selector.pseudoElement) === activePseudo) ?? members[0];
+  return stateOf(canonicalCompound(member?.text ?? activeSelector).pseudoClasses);
+}
+
 type ResolveView = {
   readonly context: ContextKey;
   readonly activeSelector: string;
@@ -517,7 +490,6 @@ type ResolveView = {
   readonly activePseudo: string;
 };
 
-// Distinct contexts (Base first, others in first-appearance order).
 function contextsOf(all: readonly MatchedRule[]): ContextKey[] {
   const contexts: ContextKey[] = [];
   for (const matched of all) {
@@ -532,16 +504,9 @@ function contextsOf(all: readonly MatchedRule[]): ContextKey[] {
 
 type ViewSelector = { text: string; specificity: Specificity; simple: boolean; tokens: string[] };
 
-// Pick this rule's strongest selector that applies in the view state: the base
-// state ('') always applies, and under a :hover/… view the state's own selectors
-// apply on top — so both fold in (base shows as inherited/orange). Other
-// interaction states (viewing :hover → a :focus rule) don't apply.
 function strongestInView(matched: MatchedRule, view: ResolveView): ViewSelector | undefined {
   let best: ViewSelector | undefined;
   for (const selector of matched.matchedSelectors) {
-    // Only fold selectors targeting the SAME pseudo-element box as the view: the
-    // element itself ('') hides `::before`/`::after`, and a `::before` view shows
-    // only `::before` selectors.
     if (normalizePseudoElement(selector.pseudoElement) !== view.activePseudo) {
       continue;
     }
@@ -570,16 +535,10 @@ type FoldedRule = {
   }>;
 };
 
-// One embed rule's contributors in this view, or undefined when the rule does not
-// apply to it.
 function foldEmbedRule(matched: MatchedRule, view: ResolveView): FoldedRule | undefined {
   const ruleContext = contextKeyOf(matched.rule);
-  // Show the current context's OWN rules plus the ones it inherits from — base ('')
-  // and any ancestor query it nests inside — so a query view surfaces the base styles
-  // it builds on (as inherited/orange), not only its own overrides. Mirrors how a
-  // Webflow breakpoint shows wider-breakpoint values. Sibling queries don't apply.
   const atContext = ruleContext === view.context;
-  const inherited = !atContext && (ruleContext === '' || view.context.startsWith(`${ruleContext} › `));
+  const inherited = !atContext && queryContextImplies(view.context, ruleContext);
   if (!atContext && !inherited) {
     return undefined;
   }
@@ -593,6 +552,7 @@ function foldEmbedRule(matched: MatchedRule, view: ResolveView): FoldedRule | un
     prop,
     contributor: {
       selectorText: winner.text,
+      ...(matched.rule.nestedDisplay === undefined ? {} : { display: matched.rule.nestedDisplay }),
       value: decl.value,
       important: decl.important,
       specificity: winner.specificity,
@@ -605,16 +565,12 @@ function foldEmbedRule(matched: MatchedRule, view: ResolveView): FoldedRule | un
       isSelected,
       winning: false,
       complexOnly: !winner.simple,
+      ...(matched.rule.layer === undefined ? {} : { layer: matched.rule.layer }),
     },
   }));
   return { isSelected, contributors };
 }
 
-// One value per property of a rule: the last declaration wins, unless an earlier
-// one is `!important` and it is not. A box shorthand also counts for each side it
-// sets, which is where the spacing box reads it (`padding: 1rem 2rem` fills the
-// four padding fields). The shorthand stays a property of its own, so it is still
-// edited and cleared whole, and reading never rewrites the source.
 function declaredByProp(rule: ParsedRule): ReadonlyMap<string, Declared> {
   const declared = new Map<string, Declared>();
   const declare = (prop: string, value: Declared): void => {
@@ -633,20 +589,8 @@ function declaredByProp(rule: ParsedRule): ReadonlyMap<string, Declared> {
   return declared;
 }
 
-/** A declaration's value and whether it is `!important`. */
 type Declared = { readonly value: string; readonly important: boolean };
 
-// A rule is "selected" (blue, editable) when it carries a matched selector — in
-// the active state — equal to the active selector (by selector identity: `.a.b`
-// == `.b.a`, complex by text). This is NOT scoped to the source dropdown: the
-// dropdown only picks where NEW styles go, while an existing rule is edited in
-// whichever embed it already lives in (selectedRule carries that embed). So the
-// active selector shows blue regardless of which embed defines it.
-// Also selected when the active selector IS this rule's full grouped selector —
-// that's the single chip we show for a rule of complex (non-splittable) selectors.
-// Only a rule IN the current context is editable-here (blue) / the selectedRule.
-// An inherited (base/ancestor) rule shows as orange; editing it creates an override
-// in the current context rather than mutating the inherited rule.
 function isSelectedRule(matched: MatchedRule, view: ResolveView): boolean {
   return (
     selectorsMatch(matched.rule.selectorText, view.activeSelector) ||
@@ -659,14 +603,49 @@ function isSelectedRule(matched: MatchedRule, view: ResolveView): boolean {
   );
 }
 
+const INLINE_SPECIFICITY: Specificity = [1_000_000, 0, 0];
+const INLINE_ORDER = Number.MAX_SAFE_INTEGER;
+
+function inlineContributors(inline: InlineResolveInput | undefined): ReadonlyMap<string, Contributor> {
+  const contributors = new Map<string, Contributor>();
+  if (inline === undefined) {
+    return contributors;
+  }
+  const declare = (prop: string, value: Declared): void => {
+    if (contributors.get(prop)?.important === true && !value.important) {
+      return;
+    }
+    contributors.set(prop, {
+      selectorText: INLINE_STYLE_SELECTOR,
+      display: INLINE_STYLE_LABEL,
+      value: value.value,
+      important: value.important,
+      specificity: INLINE_SPECIFICITY,
+      order: INLINE_ORDER,
+      ruleId: `inline:${prop}`,
+      origin: 'inline',
+      isSelected: inline.selected,
+      winning: false,
+      complexOnly: false,
+      inline: true,
+    });
+  };
+  for (const declaration of inline.declarations) {
+    declare(declaration.property, { value: declaration.value, important: declaration.important });
+    for (const [side, value] of spacingSides(declaration.property, declaration.value)) {
+      declare(side, { value, important: declaration.important });
+    }
+  }
+  assert(contributors.size >= Math.min(inline.declarations.length, 1), 'inlineContributors: none dropped');
+  return contributors;
+}
+
 function nativeContributor(contribution: NativeContribution): Contributor {
   return {
     selectorText: contribution.selector,
     value: contribution.value,
     important: false,
     specificity: [0, contribution.classDepth, 0],
-    // A narrower breakpoint's value (higher bpTier) wins the same-specificity
-    // tie over the inherited base value; both stay below any embed rule.
     order: NATIVE_ORDER_BASE + contribution.bpTier * 1_000 + contribution.styleIndex,
     ruleId: `native:${contribution.styleIndex}:${contribution.bpTier}:` + `${contribution.atState ? 's' : 'b'}:${contribution.prop}`,
     origin: 'native',
@@ -679,7 +658,6 @@ function nativeContributor(contribution: NativeContribution): Contributor {
   };
 }
 
-// Rank one property's contributors and mark its winner and its editable one.
 function resolveProp(prop: string, list: Contributor[], native: NativeResolveInput | undefined): ResolvedProp {
   const source = native?.source ?? 'embed';
   list.sort((left, right) => compareCascade(left, right, left.order, right.order));
@@ -688,17 +666,6 @@ function resolveProp(prop: string, list: Contributor[], native: NativeResolveInp
     throw new Error(`Resolved style invariant failed: ${prop} has no contributors`);
   }
   winner.winning = true;
-  // The editable (blue) contributor depends on the chosen source: the picked
-  // native style when editing natively, else the picked embed selector. A native
-  // value only counts as "set here" at the current breakpoint tier — a value
-  // carried down from a wider breakpoint stays orange (inherited).
-  // Native-first, embed-fallback: when editing natively, the picked native
-  // style is the editable value; but if it doesn't set this prop, the picked
-  // embed's value (a fallback write, or a pre-existing embed rule) is editable
-  // too. In embed-only mode (no native layer) the picked embed is the target.
-  // A native value is editable-here only at the current breakpoint tier AND the
-  // view's interaction state — a base-state value shown under a :hover view is
-  // inherited (orange), and editing it creates the :hover override.
   const nativeSelected = list.find(
     (contribution) =>
       contribution.origin === 'native' &&
@@ -707,9 +674,9 @@ function resolveProp(prop: string, list: Contributor[], native: NativeResolveInp
       contribution.atState !== false,
   );
   const embedSelected = list.find((contribution) => contribution.origin === 'embed' && contribution.isSelected);
-  const selected = source === 'native' ? (nativeSelected ?? embedSelected) : embedSelected;
-  // Mark the contributor whose value is the one being edited (the picked selector's)
-  // so the provenance list can highlight it rather than the cascade winner.
+  const inlineSelected = list.find((contribution) => contribution.origin === 'inline' && contribution.isSelected);
+  const layerSelected = source === 'native' ? (nativeSelected ?? embedSelected) : embedSelected;
+  const selected = inlineSelected ?? layerSelected;
   if (selected) {
     selected.editing = true;
   }
@@ -719,7 +686,6 @@ function resolveProp(prop: string, list: Contributor[], native: NativeResolveInp
     ...(selected === undefined ? {} : { selectedOrigin: selected.origin }),
     ...(selected === undefined ? {} : { selectedValue: { value: selected.value, important: selected.important } }),
     winner,
-    // The picked selector sets it, but a more specific selector wins the cascade.
     overridden: selected !== undefined && winner !== selected,
     contributors: list,
   };

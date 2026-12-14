@@ -1,5 +1,3 @@
-// Compare the exact entry snapshot under the synchronous write path. A canvas edit
-// must not overwrite a CMS update that arrived after the editing session began.
 export function assertContentWitness(input: unknown, locator: readonly (string | number)[], expected: unknown): void {
   let current = input;
   for (const part of locator) {

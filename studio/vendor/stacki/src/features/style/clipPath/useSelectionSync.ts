@@ -1,5 +1,3 @@
-// Keeping the editor on the designer's selection: the breakpoint it reads at
-// and re-reading the selected element when either changes (ClipPath.tsx).
 
 import { useEffect, useRef } from 'react';
 import type { MutableRefObject } from 'react';
@@ -8,11 +6,9 @@ import { type SelectionReadOptions } from './clipPathTypes';
 import { readWebflowApi, STYLE_REFRESH_MS } from './clipPathConstants';
 import { type EditorAfterWindowKeyListeners, type SelectionSession, loadNoneIfChanged, readSelectedElement } from './clipPathSelectionRead';
 
-// Reading the Webflow selection.
 export function useSelectionSync(editor: EditorAfterWindowKeyListeners) {
   const { selectionReadInProgressRef, selectionReadSeqRef, selectionReadTimerRef } = editor;
   const { activeBreakpointRef, setIsClipPathLabelMenuOpen, refreshSelectedElementRef } = editor;
-  // The listeners below outlive this render; they read the editor through this ref.
   const readerRef = useRef(editor);
   readerRef.current = editor;
   useEffect(() => {
@@ -64,7 +60,6 @@ export async function syncCurrentBreakpoint(webflowApi: WebflowApi, activeBreakp
   }
 }
 
-// A selection change reads the new element a beat later, once the Designer settles.
 export function scheduleCurrentSelectedElementRead(session: SelectionSession, selectionReadTimerRef: MutableRefObject<number | undefined>): void {
   if (selectionReadTimerRef.current !== undefined) {
     window.clearTimeout(selectionReadTimerRef.current);

@@ -1,24 +1,23 @@
-// What the connected-CMS panel and view share: one load per subject with its
-// failure in place, the open document, and each CMS's logo.
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ErrorToast } from '../../ui/ErrorToast';
+import React, { createContext, useCallback, useEffect, useRef, useState } from 'react';
 import type { RemoteCache } from './remoteCmsCache';
-import { AstroIcon, CmsIcon, PayloadIcon, SanityIcon } from '../../ui/Icons';
+import { ContentCollectionIcon } from '../../ui/ElementIcons';
+import { CmsIcon, PayloadIcon, SanityIcon } from '../../ui/Icons';
 import type { CmsSource } from '../../../shared/properties/astroContent';
 import type { RemoteResult } from '../../../shared/properties/cmsRemote';
+import { useTranslate } from '../../lib/i18n/useTranslate';
+import { SkeletonRows } from '../../ui/Skeleton';
 
-/** The connected-CMS collection open in the main view, and the item in it, if one is open. */
 export interface RemoteCmsSelection {
-  /** A saved connection, or the project's own content collections. */
   readonly connection: CmsSource;
   readonly collection: string;
   readonly item: { readonly id: string; readonly title: string } | undefined;
-  /** The collection's settings are open in place of its items (content collections only). */
   readonly mode?: 'settings' | undefined;
 }
 
-// One read per subject, through its cache (remoteCmsCache.ts): what is kept for
-// `key` shows at once and is refreshed behind it. `replace` shows a value the
-// panel already knows — an edit's result, a list after a drag — without a read.
+export type FieldChecks = 'shown' | 'held';
+export const FieldChecksContext = createContext<FieldChecks>('shown');
+
 export function useRemote<T>(cache: RemoteCache<T>, key: string, load: () => Promise<RemoteResult<T>>) {
   const [shown, setShown] = useState(() => ({ key, result: cache.get(key) }));
   const current = useRef(key);
@@ -33,22 +32,22 @@ export function useRemote<T>(cache: RemoteCache<T>, key: string, load: () => Pro
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` names what `load` reads
   }, [cache, key]);
   useEffect(run, [run]);
-  // Back online: refresh what an offline read could not.
   useEffect(() => {
     window.addEventListener('online', run);
     return () => window.removeEventListener('online', run);
   }, [run]);
-  const replace = useCallback(
-    (value: T) => {
-      cache.set(key, value);
-      setShown({ key, result: { ok: true, value } });
+  const replaceAt = useCallback(
+    (at: string, value: T) => {
+      cache.set(at, value);
+      if (current.current === at) {
+        setShown({ key: at, result: { ok: true, value } });
+      }
     },
-    [cache, key],
+    [cache],
   );
-  // Before the effect catches up with a new key, show that key's kept value,
-  // never the previous subject's.
+  const replace = useCallback((value: T) => replaceAt(key, value), [replaceAt, key]);
   const result = shown.key === key ? shown.result : cache.get(key);
-  return { result, retry: run, replace };
+  return { result, retry: run, replace, replaceAt };
 }
 
 export function Loading<T>(props: {
@@ -56,15 +55,20 @@ export function Loading<T>(props: {
   readonly retry: () => void;
   readonly children: (value: T) => React.ReactNode;
 }) {
+  const translate = useTranslate();
   if (props.result === undefined) {
-    return <p className="remote-cms-note">Loading…</p>;
+    return (
+      <div className="remote-cms-loading">
+        <SkeletonRows count={4} />
+      </div>
+    );
   }
   if (!props.result.ok) {
     return (
-      <div className="remote-cms-note">
-        <p className="remote-cms-failure">{props.result.message}</p>
+      <div className="remote-cms-loading">
+        <ErrorToast message={props.result.message} />
         <button type="button" onClick={props.retry}>
-          Try again
+          {translate('cmsRemote.common.tryAgain')}
         </button>
       </div>
     );
@@ -82,7 +86,7 @@ export function ConnectionLogo(props: { readonly kind: CmsSource['kind']; readon
     case 'custom':
       return <CmsIcon size={size} />;
     case 'astro':
-      return <AstroIcon size={size} />;
+      return <ContentCollectionIcon size={size} />;
     default: {
       const exhaustive: never = props.kind;
       return exhaustive;

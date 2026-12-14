@@ -1,23 +1,32 @@
 import { AddPublishAccount } from './PublishAccount';
+import { CodeInline } from '../../ui/CodeBlock';
 import { ErrorToast } from '../../ui/ErrorToast';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useTranslate, useTranslateDescribed, useTranslateRich } from '../../lib/i18n/useTranslate';
+import { described, type Described, type MessageKey } from '../../../shared/properties/i18n/messageRef';
 import { RefreshIcon } from '../../ui/Icons';
 import Dropdown from '../../ui/Dropdown';
+import InfoHint from '../../ui/InfoHint';
 import { HostingChoice, hostingKey } from './PublishHosting';
+import { ADD_OPTION, withAddOption } from './publishFields';
 import { cachedPublishingDiscovery, invalidatePublishingAccounts } from './publishDiscoveryCache';
-import type { PublishAccount, PublishDiscovery } from '../../../shared/properties/publishDiscovery';
+import { connectionFailureMessage, type ConnectionProblem, type PublishAccount, type PublishDiscovery } from '../../../shared/properties/publishDiscovery';
 import type { Hosting } from '../../../shared/properties/publishConfig';
 
-type Props = { readonly projectPath: string } & (
+type Props = {
+  readonly projectPath: string;
+  readonly children?: ReactNode;
+} & (
   | {
       readonly provider: 'github';
       readonly value: string;
       readonly change: (account: string) => void;
     }
   | {
-      readonly provider: 'cloudflare' | 'vercel';
+      readonly provider: 'cloudflare' | 'vercel' | 'netlify';
       readonly value: Hosting;
       readonly change: (hosting: Hosting) => void;
+      readonly workerSetup: 'now' | 'on-first-deploy';
     }
 );
 type ConnectionState = PublishDiscovery | { readonly kind: 'loading'; readonly previous: PublishDiscovery | undefined };
@@ -40,7 +49,7 @@ export function PublishConnections(props: Props) {
       })
       .catch(() => {
         if (active) {
-          setState({ kind: 'failed', message: 'Connection unavailable.' });
+          setState({ kind: 'failed', reason: 'unknown', message: connectionFailureMessage(PROVIDER_LABELS[provider], 'unknown') });
         }
       });
     return () => {
@@ -52,21 +61,124 @@ export function PublishConnections(props: Props) {
   const projects = displayed?.kind === 'ready' ? displayed.projects : [];
   const busy = state.kind === 'loading';
   const selected = props.provider === 'github' ? props.value : hostingKey(props.value);
-  return (
+  const refresh = () => setAttempt(attempt + 1);
+  const problem = displayed?.kind === 'failed' ? displayed : displayed?.kind === 'ready' ? displayed.notice : undefined;
+  const signedOut = displayed?.kind === 'failed' && connectionRecovery(provider, displayed).kind === 'sign-in';
+  const connection = (
     <div className="publish-connections" aria-busy={busy} data-loading={busy && !selected && !displayed}>
-      {props.provider === 'github' ? (
-        <GitHubChoice {...props} accounts={accounts} busy={busy} refresh={() => setAttempt(attempt + 1)} />
+      {signedOut ? undefined : props.provider === 'github' ? (
+        <GitHubChoice {...props} accounts={accounts} busy={busy} refresh={refresh} />
       ) : (
-        <HostingChoice {...props} accounts={accounts} projects={projects} busy={busy} refresh={() => setAttempt(attempt + 1)} />
+        <HostingChoice {...props} accounts={accounts} projects={projects} busy={busy} refresh={refresh} />
       )}
-      {displayed?.kind === 'failed' && (
-        <ErrorToast
-          message="Connection unavailable. Refresh or check sign-in."
-          recovery={[{ label: 'Refresh connection', run: () => setAttempt(attempt + 1) }]}
+      {problem && (
+        <ConnectionRecovery
+          key={attempt}
+          projectPath={projectPath}
+          provider={provider}
+          problem={problem}
+          toast={displayed?.kind === 'failed'}
+          busy={busy}
+          refresh={refresh}
         />
       )}
-      {displayed?.kind === 'ready' && displayed.notice && <p className="hint-text">{displayed.notice}</p>}
-      {displayed?.kind === 'failed' && <ConnectionHelp provider={provider} />}
+      {displayed?.kind === 'failed' && !installsOnConnect(provider, displayed) && <ConnectionHelp provider={provider} />}
+    </div>
+  );
+  return (
+    <>
+      {connection}
+      {!signedOut && props.children}
+    </>
+  );
+}
+
+const PROVIDER_LABELS: Readonly<Record<Props['provider'], string>> = { github: 'GitHub', cloudflare: 'Cloudflare', vercel: 'Vercel', netlify: 'Netlify' };
+
+type Recovery = ({ readonly kind: 'sign-in' } | { readonly kind: 'refresh' }) & Described & { readonly label: string };
+
+function recoveryOf(kind: Recovery['kind'], key: MessageKey, params?: Readonly<Record<string, string>>): Recovery {
+  const label = described(key, params);
+  return { kind, label: label.message, ...label };
+}
+
+const FAILURE_KEYS = {
+  'missing-cli': 'publish.connection.failure.missingCli',
+  'signed-out': 'publish.connection.failure.signedOut',
+  expired: 'publish.connection.failure.expired',
+  network: 'publish.connection.failure.network',
+  unknown: 'publish.connection.failure.unknown',
+} as const satisfies Record<ConnectionProblem['reason'], MessageKey>;
+
+export function connectionRecovery(provider: Props['provider'], problem: Pick<ConnectionProblem, 'reason'>): Recovery {
+  const label = PROVIDER_LABELS[provider];
+  switch (problem.reason) {
+    case 'missing-cli':
+      if (provider === 'github') {
+        return recoveryOf('refresh', 'publish.connection.recovery.refresh');
+      }
+      return provider === 'vercel'
+        ? recoveryOf('sign-in', 'publish.connection.recovery.installVercel')
+        : recoveryOf('sign-in', 'publish.connection.recovery.connect', { provider: label });
+    case 'signed-out':
+      return recoveryOf('sign-in', 'publish.connection.recovery.signIn', { provider: label });
+    case 'expired':
+      return recoveryOf('sign-in', 'publish.connection.recovery.signInAgain');
+    case 'network':
+    case 'unknown':
+      return recoveryOf('refresh', 'publish.connection.recovery.refresh');
+    default: {
+      const exhaustive: never = problem.reason;
+      return exhaustive;
+    }
+  }
+}
+
+export function installsOnConnect(provider: Props['provider'], problem: Pick<ConnectionProblem, 'reason'>): boolean {
+  if (problem.reason !== 'missing-cli') {
+    return false;
+  }
+  return provider !== 'github';
+}
+
+function ConnectionRecovery(props: {
+  readonly projectPath: string;
+  readonly provider: Props['provider'];
+  readonly problem: ConnectionProblem;
+  readonly toast: boolean;
+  readonly busy: boolean;
+  readonly refresh: () => void;
+}) {
+  const translate = useTranslate();
+  const translateDescribed = useTranslateDescribed();
+  const [signingIn, setSigningIn] = useState(false);
+  const recovery = connectionRecovery(props.provider, props.problem);
+  const recoveryLabel = translateDescribed(recovery);
+  const problemText = translate(FAILURE_KEYS[props.problem.reason], { provider: PROVIDER_LABELS[props.provider] });
+  const run = recovery.kind === 'sign-in' ? () => setSigningIn(true) : props.refresh;
+  const silent = installsOnConnect(props.provider, props.problem);
+  return (
+    <div className="publish-connection-recovery">
+      <div className="publish-connection-action">
+        <button type="button" className={recovery.kind === 'sign-in' ? 'primary' : ''} disabled={props.busy} onClick={run}>
+          {props.busy ? translate('publish.connection.checking') : recoveryLabel}
+        </button>
+        {!props.toast && !silent && <InfoHint text={problemText} />}
+      </div>
+      {props.toast && !silent && !props.busy && <ErrorToast message={problemText} recovery={[{ label: recoveryLabel, run }]} />}
+      {signingIn && (
+        <AddPublishAccount
+          projectPath={props.projectPath}
+          provider={props.provider}
+          purpose="sign-in"
+          close={() => setSigningIn(false)}
+          connected={() => {
+            setSigningIn(false);
+            invalidatePublishingAccounts(props.projectPath, props.provider);
+            props.refresh();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -78,10 +190,10 @@ function GitHubChoice(
     readonly refresh: () => void;
   },
 ) {
+  const translate = useTranslate();
   const [adding, setAdding] = useState(false);
   useEffect(() => {
     if (props.value === '' && props.accounts[0]) {
-      // Persist a concrete username; other projects may switch the global CLI account.
       props.change(props.accounts[0].id);
     }
   }, [props]);
@@ -90,22 +202,25 @@ function GitHubChoice(
   return (
     <div className="publish-field">
       <div className="publish-field-heading">
-        <RefreshLabel label="GitHub account" busy={props.busy} refresh={props.refresh} />
+        <RefreshLabel
+          label={translate('publish.common.githubAccount')}
+          refreshLabel={translate('publish.connection.githubAccount.refresh')}
+          busy={props.busy}
+          refresh={props.refresh}
+        />
         <button type="button" className="publish-refresh" onClick={() => setAdding(true)}>
-          Add account
+          {translate('publish.common.addAccount')}
         </button>
       </div>
       <Dropdown
-        ariaLabel="GitHub account"
+        ariaLabel={translate('publish.common.githubAccount')}
         value={props.value}
-        options={accounts.map((account) => ({
-          value: account.id,
-          label: account.name,
-          icon: <GitHubAvatar key={account.id} login={account.id} />,
-        }))}
-        placeholder={props.busy ? 'Loading accounts…' : 'No connected accounts'}
-        disabled={accounts.length === 0}
-        onChange={props.change}
+        options={withAddOption(
+          translate('publish.common.addAccount'),
+          accounts.map((account) => ({ value: account.id, label: account.name, icon: <GitHubAvatar key={account.id} login={account.id} /> })),
+        )}
+        placeholder={props.busy ? translate('publish.common.loadingAccounts') : translate('publish.connection.noAccounts')}
+        onChange={(account) => (account === ADD_OPTION ? setAdding(true) : props.change(account))}
         menuClassName="publish-dropdown"
         livePreview={false}
         searchable={accounts.length > 6}
@@ -126,17 +241,11 @@ function GitHubChoice(
   );
 }
 
-function RefreshLabel(props: { readonly label: string; readonly busy: boolean; readonly refresh: () => void }) {
+function RefreshLabel(props: { readonly label: string; readonly refreshLabel: string; readonly busy: boolean; readonly refresh: () => void }) {
   return (
     <div className="publish-field-heading publish-label-refresh">
       <span className="publish-label">{props.label}</span>
-      <button
-        type="button"
-        className="publish-refresh publish-refresh-icon"
-        disabled={props.busy}
-        aria-label={`Refresh ${props.label.toLowerCase()}`}
-        onClick={props.refresh}
-      >
+      <button type="button" className="publish-refresh publish-refresh-icon" disabled={props.busy} aria-label={props.refreshLabel} onClick={props.refresh}>
         <RefreshIcon size={13} />
       </button>
     </div>
@@ -163,14 +272,14 @@ function GitHubAvatar({ login }: { readonly login: string }) {
   );
 }
 
-function ConnectionHelp({ provider }: { readonly provider: Props['provider'] }) {
-  const command = { github: 'gh auth login', cloudflare: 'wrangler login', vercel: 'vercel login' };
+export function ConnectionHelp({ provider }: { readonly provider: Props['provider'] }) {
+  const translate = useTranslate();
+  const translateRich = useTranslateRich();
+  const command = { github: 'gh auth login', cloudflare: 'wrangler login', vercel: 'vercel login', netlify: 'netlify login' };
   return (
     <details className="publish-connection-help">
-      <summary>Connection help</summary>
-      <p>
-        Run <code>{command[provider]}</code>, then refresh.
-      </p>
+      <summary>{translate('publish.connection.help.title')}</summary>
+      <p>{translateRich('publish.connection.help.body', { command: <CodeInline language="shell" text={command[provider]} /> })}</p>
     </details>
   );
 }

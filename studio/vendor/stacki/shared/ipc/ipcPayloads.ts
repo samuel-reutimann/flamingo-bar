@@ -1,6 +1,41 @@
+import {
+  parseSeoChangeRequest,
+  parseSeoReadRequest,
+  parseSeoRevertRequest,
+  parseSeoSaveRequest,
+  parseSeoSetupRequest,
+  parseSeoSourceRequest,
+} from '../properties/seo/seoContract';
+import { parseFontInspectRequest, parseFontRevertRequest, parseFontSetupRequest } from '../properties/fonts/fontsContract';
+import { parseFontChangeRequest, parseFontFileSampleRequest, parseFontRecoverRequest, parseFontSampleRequest } from '../properties/fonts/fontChanges';
+import { parseOnlinePreviewRequest } from '../properties/fonts/fontCatalog';
+import { parseCatalogRequest } from '../properties/fonts/fontProviderRequests';
+import { parseFontCapabilitiesRequest } from '../properties/fonts/fontCapabilities';
+import { parseLiteralEditRequest, parseTraceRequest, parseTraceRevertRequest } from '../properties/settingTrace/settingTraceContract';
+import { parseRedirectsChangeRequest, parseRedirectsRevertRequest, parseRedirectsSaveRequest } from '../properties/redirects/redirectsContract';
+import { parseConfigChangeRequest, parseConfigRevertRequest, parseConfigSaveRequest } from '../properties/configOptions/configOptionsContract';
+import {
+  parsePackagesChangeRequest,
+  parsePackagesConsentRequest,
+  parsePackagesDetailsRequest,
+  parsePackagesFlagsRequest,
+  parsePackagesSearchRequest,
+  parsePackagesStartRequest,
+} from '../properties/packages/packagesContract';
+import { parseGeneratedRequest } from '../properties/seo/seoGenerated';
+import { parseCodeFormatRequest, parseCodeIntelRequest } from './codeIntel';
+import { parseDeepLinkAnswerRequest, parseProjectOpenLinkRequest } from './deepLinkChannel';
+import { parsePasteImageUse, parsePasteImportImages } from '../properties/pasteImport';
+import { FILE_EXPLORER_PAYLOADS } from './fileExplorer';
+import { FORMATTING_PAYLOADS } from './formattingChannels';
+import { LINT_AUDITS_PAYLOADS } from './lintAuditsChannels';
+import { DESIGN_SESSION_PAYLOADS } from './designSession';
+import { parseLocaleSet } from './localeChannel';
 import { parseMergeResolution } from './mergeResolution';
 import { parseAccountRequest } from './publishAccount';
-import { parseCmsConnectionDraft, parseConnectionId, parseSanityLoginRequest } from '../properties/cmsConnections';
+import { parseSyncApply, parseSyncRestore, parseSyncScan, parseUsageRequest } from '../properties/breakpointSyncPlan';
+import { parseCmsCheckRequest, parseCmsConnectionDraft, parseConnectionId, parseSanityLoginRequest } from '../properties/cmsConnections';
+import { parseConstantEdit } from '../properties/cmsConstants';
 import {
   parseRemoteCollectionName,
   parseRemoteColumns,
@@ -15,30 +50,101 @@ import {
   parseRemoteRevisionId,
 } from '../properties/cmsRemote';
 import { parseVideoLinkURL } from '../properties/linkPreview';
+import { parseMediaAccountConnect, parseMediaAccountKey } from '../properties/mediaAccounts';
+import { parseAppId, parseAppVersion, parseGitHubSource, parseReleaseTag, parseStagedToken } from '../properties/apps';
+import { parseAppFolderName } from '../properties/appFolders';
+import { parseGitHubLogin } from '../properties/projectRoles';
+import {
+  parseAppRepositoryRef,
+  parseAppScanTarget,
+  parseAppShareRequest,
+  parseMarketplaceSubmission,
+  parseSharedReleaseSource,
+} from '../properties/appPublish';
+import { parseAppSettingValuesReply } from '../properties/appSettings';
+import { parseAppFileOperation, type AppFileOperation } from '../properties/appFiles';
+import { parseAuthProviderId } from '../properties/appAuth';
+import { parseAppNetRequest } from '../properties/appNet';
+import { parseAppStorageKey, parseAppStorageScope, parseAppStorageValue, parseAppStorageWriter } from '../properties/appStorage';
+import {
+  parseMediaConnectionDraft,
+  parseMediaConnectionId,
+  parseMediaFolder,
+  parseMediaName,
+  parseMediaOrder,
+  parseVideoTitle,
+} from '../properties/mediaHosting';
+import { parseSecretReadIndex, parseSecretsChange, parseSecretsFileName, parseSecretsIgnorableFile, parseSecretsRevision } from '../properties/secrets';
+import { parseMcpChange, parseMcpCodexChange, parseMcpRevision, parseMcpServerName, parseMcpTextInput } from '../properties/mcp';
+import {
+  parseConnectionKeyCopy,
+  parseDataSampleRequest,
+  parseDataSource,
+  parseEnvPayloadName,
+  parsePageTemplateDraft,
+  parseSecretValue,
+} from '../properties/pageTemplate';
+import { parsePageSettingsDirection, parsePageSettingsRequest } from '../properties/pageSettings';
+import { parsePageBulkRemoveRequest } from '../properties/pageBulkRemove';
+import { renamePath } from '../properties/pageRename';
+import { parseRenderingAdapter, parseRenderingMode } from '../properties/pageRendering';
+import { parseHostingApplyRequest, parseHostingChange } from '../properties/siteHosting';
+import { parseIntegrationApplyRequest, parseIntegrationEdit } from '../properties/siteIntegrations';
 import { parseAstroRemoteEdit, parseAstroRemoteRead } from '../properties/astroContent';
+import { parseStudioAuth } from './studioAuth';
 import { parseRepositoryRequest } from '../ipc/publishRepository';
+import { parseDevNetworkRequest } from './devNetwork';
+import { parseDevRestartRequest } from './devServerControl';
+import { parseAstroCopyRequest } from './astroCopy';
 import { parseCanvasCreate, defaultsCanvasFile } from '../properties/defaultsCanvas';
 import { parseDiscoveryRequest } from '../properties/publishDiscovery';
-import { parsePublishCommitMessage, parsePublishTarget } from '../properties/publishConfig';
+import { parseWorkerSetupRequest } from '../properties/publishWorkerSetup';
+import { parseNetlifySiteRequest } from '../properties/publishNetlify';
+import { parsePublishCommitMessage } from '../properties/publishConfig';
+import { parsePublishRequestTarget } from '../properties/publishDestinations';
+import { parseCustomPublishRequest } from '../properties/publishDeployLink';
 import { metadataKind, parseMetadataWrite } from '../properties/projectMetadata';
+import { parseInstructionFilePath, parseInstructionPath } from '../properties/instructions';
+import { parseComponentOpTarget, parseComponentUses } from '../properties/componentOps';
+import { parseComponentRenameRequest, parseRenameDirection } from '../properties/componentRename';
+import { parseComponentSubfolder } from '../properties/componentNaming';
+import { parseClassUsageNames } from '../properties/classUsage';
+import { parseStyleMoveJournal, parseStyleMoveTarget } from '../properties/styleMoveJournal';
+import { parseGitHubLoginQuery } from '../properties/projectRoles';
 import { parseSelectorFileChanges, parseSelectorFileDigests, parseSelectorIds } from '../properties/selectorUsage';
 import { parseCreatePackageManager } from '../properties/packageManager';
+import { parseCreateFormatter } from '../properties/formatting/formatterRegistry';
 import { parseImageFormat, parseImagePath } from './assetConversion';
 import { parseGitHubRepository } from './githubRepository';
 import { parseCommitDiffRequest } from './gitCommitDiff';
+import { parseCommitAvatarRequest } from './commitAvatars';
 import { parsePreferenceName } from './preferences';
 import { parseStudioSource } from './studioSetup';
 import { parseStudioRequestId } from './studioProgress';
-import { parsePropertyChange, propertySource } from '../properties/propertyEditing';
+import { parseUpdateAction } from './updateState';
+import { parsePropertyChange, propertyName, propertySource } from '../properties/propertyEditing';
 import { parseEdit, parseEditBatchRequest, parseEditRequest } from '../engine/editRequest';
 import { parsePreviewRender } from '../page/previewToken';
-// Complete invoke-channel inventory. Every main-process listener receives the
-// parsed shape below; payload field names retain the existing renderer protocol.
+import { AI_PAYLOADS } from './aiChat';
+import { CLAUDE_BILLING_PAYLOADS } from './claudeBillingChannel';
+import { AGENT_PAYLOADS } from './projectAgentChannels';
+import { parseEmDashInstallRequest } from '../properties/emdashInstall';
+import { parseModelRequest } from '../properties/voice/dictationModel';
+import { parseRestRequest } from '../properties/cmsSources/rest/restSourceContract';
 import { object, text, pathText, boolean, count, optional, nullable, list, dictionary, data, digest, record } from '../core/boundary';
+import { parseGitHubSourceWire, parseGitHubStartRequest } from './githubStart';
 import type { Parsed } from '../core/boundary';
 import { toArray } from '../core/record';
 
-// Native terminal dimensions use positive signed 16-bit coordinates on Windows.
+export const APP_FILE_STAMPS_MAX = 2000;
+function appFileList(input: unknown): string[] {
+  const rels = list(pathText)(input);
+  if (rels.length > APP_FILE_STAMPS_MAX) {
+    throw new Error(`An app stamps at most ${APP_FILE_STAMPS_MAX} files at once`);
+  }
+  return rels;
+}
+
 export const TERMINAL_DIMENSION_MAX = 32_767;
 function terminalDimension(input: unknown): number {
   const value = count(input);
@@ -58,25 +164,24 @@ const nothing = (input: unknown): undefined => {
   return undefined;
 };
 const maybeText = optional(nullable(text));
-// `cached` answers at once from what earlier searches of installed packages
-// found; `search` reads the packages for anything not yet answered.
 function packageSearch(input: unknown): 'cached' | 'search' {
   if (input === 'cached' || input === 'search') {
     return input;
   }
   throw new Error('Unknown package search mode');
 }
-// Undo writes a cleanup's `before` text back; redo writes its `after` again.
+function removalReach(input: unknown): 'cleanup' | 'chosen' {
+  if (input === 'cleanup' || input === 'chosen') {
+    return input;
+  }
+  throw new Error('Unknown selector removal reach');
+}
 function restoreDirection(input: unknown): 'before' | 'after' {
   if (input === 'before' || input === 'after') {
     return input;
   }
   throw new Error('Unknown restore direction');
 }
-// What the binding picker asks the dev server to sample from a page: one of
-// its imports called as the page calls it (`await getCampusPastors()`), or the
-// values the page's own last render computed, filed no earlier than `sinceMs`
-// (a wall-clock time in milliseconds; 0 takes any render).
 export type SampleValueSource = { readonly kind: 'call'; readonly spec: string; readonly name: string } | { readonly kind: 'scope'; readonly sinceMs: number };
 export function sampleValueSource(input: unknown): SampleValueSource {
   const source = record(input);
@@ -90,7 +195,6 @@ export function sampleValueSource(input: unknown): SampleValueSource {
   throw new Error('Unknown sample source');
 }
 const maybePath = optional(nullable(pathText));
-// The renderer sends no target as a missing field or as `null`.
 const cssTarget = (input: unknown): string | undefined => {
   if (input === undefined) {
     return undefined;
@@ -101,15 +205,85 @@ const cssTarget = (input: unknown): string | undefined => {
   return text(input);
 };
 const maybeFlag = optional(boolean);
+const componentImport = object({
+  name: optional(text),
+  path: optional(text),
+  quote: optional(text),
+  named: maybeFlag,
+  imported: optional(text),
+  typeOnly: maybeFlag,
+});
 const strings = list(text);
 const project = { projectPath: pathText };
+function loopbackOrigin(input: unknown): string {
+  const value = text(input);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('Expected a dev server URL');
+  }
+  if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    throw new Error('Expected a loopback http dev server URL');
+  }
+  return url.origin;
+}
+function routePath(input: unknown): string {
+  const value = pathText(input);
+  if (!value.startsWith('/') || value.startsWith('//') || value.length > 2_048) {
+    throw new Error('Expected a site-relative route');
+  }
+  return value;
+}
+
+export const CANVAS_SNAPSHOT_PX_MAX = 16_384;
+export const CANVAS_SNAPSHOT_WIDTH_MAX = 800;
+
+function canvasSnapshotRequest(input: unknown): {
+  readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  readonly widthMax: number;
+} {
+  const value = object({ rect: object({ x: count, y: count, width: count, height: count }), widthMax: count })(input);
+  const { rect } = value;
+  for (const side of [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]) {
+    if (side > CANVAS_SNAPSHOT_PX_MAX) {
+      throw new Error('A snapshot lies within the window');
+    }
+  }
+  if (rect.width < 1 || rect.height < 1) {
+    throw new Error('A snapshot covers at least a pixel each way');
+  }
+  if (value.widthMax < 1 || value.widthMax > CANVAS_SNAPSHOT_WIDTH_MAX) {
+    throw new Error(`A snapshot is at most ${CANVAS_SNAPSHOT_WIDTH_MAX} pixels wide`);
+  }
+  return value;
+}
+
+function appFileRequest(input: unknown): { readonly projectPath: string; readonly id: string; readonly operation: AppFileOperation } {
+  const value = record(input);
+  const id = parseAppId(value['id']);
+  return { projectPath: pathText(value['projectPath']), id, operation: parseAppFileOperation(value['operation'], id) };
+}
 const relative = { ...project, rel: pathText };
+const mediaFolder = { ...project, connectionId: parseMediaConnectionId, folder: parseMediaFolder };
+function mediaEntry(input: unknown): 'file' | 'folder' {
+  if (input === 'file' || input === 'folder') {
+    return input;
+  }
+  throw new Error('Expected a media entry kind');
+}
+function uploadPaths(input: unknown): string[] {
+  const paths = list(pathText)(input);
+  if (paths.length === 0) {
+    throw new Error('Expected a file to upload');
+  }
+  return paths;
+}
 const source = { ...project, fromFile: pathText, spec: text };
 const named = { ...project, name: text };
 const reference = { ...project, ref: text };
 const branch = { ...project, branch: text };
 const location = (input: unknown): string | number => (typeof input === 'number' ? count(input) : text(input));
-// ContentView sends a storage locator, not the full display entry.
 const entry = object({ file: pathText, locator: optional(list(location)) });
 const edits = list(object({ path: list(location), value: data, rename: optional(text) }));
 const cssFile = { file: pathText, selector: text };
@@ -121,16 +295,10 @@ const cssMove = (input: unknown) => {
     : object({ ...cssFile, names: strings, target: cssTarget })(input);
 };
 
-// A clipboard image can legitimately exceed the general collection limit.
-// Bound bytes separately and reject out-of-range values before Buffer coerces them.
-export const CLIPBOARD_BYTES_MAX = 20 * 1024 * 1024;
 function imageBytes(input: unknown): number[] {
   const values = input instanceof Uint8Array ? input : toArray(input);
   if (!values) {
     throw new Error('Expected image bytes');
-  }
-  if (values.length > CLIPBOARD_BYTES_MAX) {
-    throw new Error('Image exceeds byte limit');
   }
   return Array.from(values, (value) => {
     const byte = count(value);
@@ -141,17 +309,47 @@ function imageBytes(input: unknown): number[] {
   });
 }
 
+function parsePickTarget(input: unknown): 'file' {
+  if (input === 'file') {
+    return input;
+  }
+  throw new Error('Expected pick target file');
+}
+
 export const IPC_PAYLOADS = {
+  ...AI_PAYLOADS,
+  ...CLAUDE_BILLING_PAYLOADS,
+  ...AGENT_PAYLOADS,
+  ...FILE_EXPLORER_PAYLOADS,
+  ...FORMATTING_PAYLOADS,
+  ...LINT_AUDITS_PAYLOADS,
+  ...DESIGN_SESSION_PAYLOADS,
+  'codeIntel:request': parseCodeIntelRequest,
+  'code:format': parseCodeFormatRequest,
+  'instructions:create': object({ ...project, file: parseInstructionFilePath, source: text }),
+  'instructions:createFolder': object({ ...project, folder: parseInstructionPath }),
+  'instructions:list': object({ ...project }),
+  'instructions:read': object({ ...project, file: parseInstructionFilePath }),
+  'instructions:reveal': object({ ...project, file: parseInstructionPath }),
+  'instructions:write': object({ ...project, file: parseInstructionFilePath, source: text, base: text }),
   'project:metadata': object({ ...project, kind: metadataKind }),
   'project:createDefaultsCanvas': object({ ...project, canvas: parseCanvasCreate }),
   'project:removeDefaultsCanvas': object({ ...project, file: defaultsCanvasFile }),
   'project:writeMetadata': object({ ...project, write: parseMetadataWrite }),
+  'project:pickFolder': object({ ...project, target: optional(parsePickTarget) }),
+  'roles:identity': object({ ...project }),
+  'github:searchUsers': object({ ...project, query: parseGitHubLoginQuery }),
   'studio:status': pathText,
   'studio:install': object({
     ...project,
     source: parseStudioSource,
     requestId: parseStudioRequestId,
+    auth: optional(parseStudioAuth),
   }),
+  'studio:setAuth': object({ ...project, auth: parseStudioAuth }),
+  'studio:upgrade': object({ ...project, requestId: parseStudioRequestId }),
+  'studio:upgradeCheck': pathText,
+  'studio:restore': object({ ...project }),
   'assets:delete': object({ ...relative }),
   'assets:dimensions': object({ ...relative }),
   'assets:list': pathText,
@@ -161,9 +359,13 @@ export const IPC_PAYLOADS = {
   'assets:readText': object({ ...relative }),
   'assets:convert': object({ ...project, rel: parseImagePath, format: parseImageFormat }),
   'assets:rename': object({ ...relative, newName: text }),
+  'assets:replace': object({ ...relative }),
+  'assets:importPasted': object({ ...project, use: parsePasteImageUse, images: parsePasteImportImages }),
   'assets:upload': object({ ...project, destRel: pathText, filePaths: optional(list(pathText)) }),
   'assets:writeText': object({ ...relative, text }),
   'cms:assetRef': object({ ...relative, assetRel: pathText }),
+  'cms:constants': object({ ...relative }),
+  'cms:editConstants': object({ ...relative, edit: parseConstantEdit }),
   'cms:create': object({ ...named }),
   'cms:delete': object({ ...relative }),
   'cms:list': pathText,
@@ -176,13 +378,20 @@ export const IPC_PAYLOADS = {
     ...named,
     pagePath: pathText,
     nodes: list(data),
-    imports: optional(list(object({ name: optional(text), path: optional(text) }))),
+    imports: optional(list(componentImport)),
     props: optional(list(data)),
+    frontmatter: optional(object({ imports: list(componentImport), code: text })),
+    folder: optional(parseComponentSubfolder),
   }),
-  'component:discard': object({ ...project, path: pathText, checksum: digest, force: maybeFlag }),
+  'component:planRename': object({ ...project, request: parseComponentRenameRequest }),
+  'component:rename': object({ ...project, request: parseComponentRenameRequest }),
+  'component:revertRename': object({ token: text, direction: parseRenameDirection }),
+  'component:duplicate': object({ ...project, target: parseComponentOpTarget }),
+  'component:planRemove': object({ ...project, target: parseComponentOpTarget }),
+  'component:remove': object({ ...project, target: parseComponentOpTarget, uses: parseComponentUses }),
+  'component:restoreRemoved': object({ token: text }),
+  'component:discard': object({ ...project, path: pathText, checksum: digest, force: maybeFlag, folders: optional(list(pathText)) }),
   'component:properties': object({ ...project, file: pathText }),
-  // Undo of a property batch (step 6): the token its edit returned. Main
-  // holds the inverse batch; the renderer can apply only what an edit wrote.
   'component:revertProperties': object({ token: text }),
   'component:editProperties': object({
     ...project,
@@ -190,17 +399,21 @@ export const IPC_PAYLOADS = {
     source: propertySource,
     change: parsePropertyChange,
   }),
+  'component:previewPropertyRemoval': object({ ...project, file: pathText, name: propertyName }),
   'component:usage': object({ ...named, exclude: optional(text) }),
+  'component:classUsage': object({ ...project, pagePath: pathText, classes: parseClassUsageNames }),
+  'styleMove:record': object({ ...project, journal: parseStyleMoveJournal }),
+  'styleMove:clear': object({ ...project, id: text }),
+  'styleMove:pending': object({ ...project }),
+  'styleMove:resolve': object({ ...project, id: text, target: parseStyleMoveTarget }),
   'content:collections': pathText,
   'content:config': object({ ...project, force: maybeFlag }),
   'content:entries': object({ ...named }),
   'content:rename': object({ ...named, from: text, to: text }),
-  // The CMS panel's reads and edits of content collections, as a connected CMS's (astroContent.ts).
   'content:remoteEdit': object({ ...project, request: parseAstroRemoteEdit }),
   'content:remoteRead': object({ ...project, request: parseAstroRemoteRead }),
+  'cmsRest:request': object({ ...project, request: parseRestRequest }),
   'content:renamePlan': object({ ...named, from: text, to: text }),
-  // `index` is a position in getCollection's own order: the picker's entry pager
-  // reads `stats[2]` as the page's code would.
   'content:sampleEntry': object({ devUrl: maybeText, name: text, id: maybeText, index: optional(count) }),
   'content:sampleValue': object({
     ...project,
@@ -231,6 +444,10 @@ export const IPC_PAYLOADS = {
   'css:moveHeading': object({ ...project, ...cssRange, selector: text, before: cssTarget }),
   'css:moveVariables': object({ ...project, moves: optional(list(cssMove)) }),
   'css:removeSection': object({ ...project, ...cssRange }),
+  'breakpointSync:scan': parseSyncScan,
+  'breakpointSync:usage': parseUsageRequest,
+  'breakpointSync:apply': parseSyncApply,
+  'breakpointSync:restore': parseSyncRestore,
   'css:renameVariables': object({ ...project, renames: list(object({ from: text, to: text })) }),
   'css:setSectionTitle': object({ ...project, ...cssRange, title: optional(text) }),
   'css:setVariable': object({
@@ -243,13 +460,18 @@ export const IPC_PAYLOADS = {
   }),
   'css:variables': pathText,
   'dev:diagnose': pathText,
+  'dev:inspect': pathText,
+  'dev:network': pathText,
   'dev:probe': pathText,
+  'dev:restartServer': parseDevRestartRequest,
+  'dev:setNetwork': parseDevNetworkRequest,
   'dev:start': pathText,
   'dev:stop': nothing,
   'git:allFiles': object({ ...project }),
   'git:checkout': object({ ...branch, create: maybeFlag, parkFirst: maybeFlag }),
   'git:commit': object({ ...project, message: text, paths: optional(list(pathText)) }),
   'git:commitDiff': parseCommitDiffRequest,
+  'git:avatars': parseCommitAvatarRequest,
   'git:deleteBranch': object({ ...branch, force: maybeFlag }),
   'git:ghStatus': pathText,
   'git:info': pathText,
@@ -265,10 +487,17 @@ export const IPC_PAYLOADS = {
   'git:park': object({ ...project }),
   'git:repositories': nothing,
   'git:clone': object({ repository: parseGitHubRepository }),
+  'github:startStatus': nothing,
+  'github:startRepositories': nothing,
+  'github:startInspect': object({ source: parseGitHubSourceWire }),
+  'github:startCreate': parseGitHubStartRequest,
+  'deps:ensure': object({ ...project }),
+  'deps:retry': object({ ...project }),
+  'deps:output': object({ ...project }),
   'git:connect': object({ ...project, repository: parseGitHubRepository }),
   'publish:start': object({
     ...project,
-    target: parsePublishTarget,
+    target: parsePublishRequestTarget,
     commitMessage: optional(parsePublishCommitMessage),
   }),
   'publish:state': pathText,
@@ -277,10 +506,15 @@ export const IPC_PAYLOADS = {
   'publish:repository': object({ ...project, request: parseRepositoryRequest }),
   'publish:discover': object({ ...project, request: parseDiscoveryRequest }),
   'publish:account': object({ ...project, request: parseAccountRequest }),
+  'publish:workerSetup': object({ ...project, worker: parseWorkerSetupRequest }),
+  'publish:netlifySite': object({ ...project, site: parseNetlifySiteRequest }),
+  'publish:custom': object({ ...project, request: parseCustomPublishRequest }),
   'cmsConnections:list': object({ ...project }),
   'cmsConnections:save': object({ ...project, draft: parseCmsConnectionDraft }),
   'cmsConnections:remove': object({ ...project, id: parseConnectionId }),
+  'cmsConnections:check': object({ ...project, request: parseCmsCheckRequest }),
   'cmsConnections:sanityLogin': object({ ...project, request: parseSanityLoginRequest }),
+  'cmsConnections:sanitySite': object({ ...project }),
   'cmsRemote:collections': object({ ...project, connectionId: parseRemoteConnection }),
   'cmsRemote:documents': object({
     ...project,
@@ -346,6 +580,68 @@ export const IPC_PAYLOADS = {
     kind: parseRemoteAssetKind,
   }),
   'cmsRemote:linkPreview': object({ url: parseVideoLinkURL }),
+  'apps:list': object({ ...project }),
+  'apps:pickFile': object({ ...project }),
+  'apps:stageGitHub': object({ ...project, source: parseGitHubSource, tag: optional(parseReleaseTag) }),
+  'apps:githubRepositories': object({ ...project, account: parseGitHubLogin }),
+  'apps:githubReleases': object({ ...project, source: parseGitHubSource }),
+  'apps:commit': object({ ...project, token: parseStagedToken }),
+  'apps:discard': object({ ...project, token: parseStagedToken }),
+  'apps:uninstall': object({ ...project, id: parseAppId }),
+  'apps:checkUpdates': object({ ...project, force: maybeFlag }),
+  'apps:applyUpdate': object({ ...project, id: parseAppId }),
+  'apps:folders': object({ ...project }),
+  'apps:revealFolder': object({ ...project, folder: parseAppFolderName }),
+  'apps:marketplace': object({ ...project, refresh: maybeFlag }),
+  'apps:installMarketplace': object({ ...project, id: parseAppId, version: parseAppVersion }),
+  'apps:setAutoUpdate': object({ ...project, id: parseAppId, autoUpdate: boolean }),
+  'apps:repositoryVisibility': object({ ...project, id: parseAppId }),
+  'apps:scanSecrets': object({ ...project, target: parseAppScanTarget }),
+  'apps:repositoryStatus': object({ ...project, repository: parseAppRepositoryRef }),
+  'apps:makePublic': object({ ...project, repository: parseAppRepositoryRef }),
+  'apps:addLicense': object({ ...project, repository: parseAppRepositoryRef }),
+  'apps:share': object({ ...project, share: parseAppShareRequest }),
+  'apps:switchSource': object({ ...project, id: parseAppId, source: parseSharedReleaseSource }),
+  'apps:checkMarketplace': object({ ...project, repository: parseAppRepositoryRef }),
+  'apps:submitMarketplace': object({ ...project, submission: parseMarketplaceSubmission }),
+  'apps:readSettings': object({ ...project, id: parseAppId }),
+  'apps:writeSettings': object({ ...project, id: parseAppId, values: parseAppSettingValuesReply }),
+  'apps:fileStamps': object({ ...project, rels: appFileList }),
+  'apps:storageGet': object({ ...project, id: parseAppId, scope: parseAppStorageScope, key: parseAppStorageKey }),
+  'apps:storageSet': object({
+    ...project,
+    id: parseAppId,
+    scope: parseAppStorageScope,
+    key: parseAppStorageKey,
+    value: optional(parseAppStorageValue),
+    writer: parseAppStorageWriter,
+  }),
+  'apps:storageKeys': object({ ...project, id: parseAppId, scope: parseAppStorageScope }),
+  'apps:storageWatch': object({ ...project }),
+  'apps:person': object({ ...project }),
+  'apps:people': object({ ...project }),
+  'apps:hostVersion': nothing,
+  'apps:canvasSnapshot': canvasSnapshotRequest,
+  'apps:files': appFileRequest,
+  'apps:authConnect': object({ ...project, id: parseAppId, provider: parseAuthProviderId }),
+  'apps:authStatus': object({ ...project, id: parseAppId }),
+  'apps:authToken': object({ ...project, id: parseAppId, provider: parseAuthProviderId }),
+  'apps:authDisconnect': object({ ...project, id: parseAppId, provider: parseAuthProviderId }),
+  'apps:netFetch': object({ ...project, id: parseAppId, request: parseAppNetRequest }),
+  'mediaHosting:connections': object({ ...project }),
+  'mediaHosting:save': object({ ...project, draft: parseMediaConnectionDraft }),
+  'mediaHosting:remove': object({ ...project, id: parseMediaConnectionId }),
+  'mediaHosting:discover': object({ ...project, key: parseMediaAccountKey }),
+  'mediaHosting:connectAccount': object({ ...project, connect: parseMediaAccountConnect }),
+  'mediaHosting:list': object({ ...mediaFolder }),
+  'mediaHosting:pickUpload': object({ ...mediaFolder }),
+  'mediaHosting:upload': object({ ...mediaFolder, filePaths: uploadPaths }),
+  'mediaHosting:createFolder': object({ ...mediaFolder, name: parseMediaName }),
+  'mediaHosting:rename': object({ ...mediaFolder, entry: mediaEntry, from: parseMediaName, to: parseMediaName }),
+  'mediaHosting:delete': object({ ...mediaFolder, entry: mediaEntry, name: parseMediaName }),
+  'mediaHosting:reorder': object({ ...mediaFolder, order: parseMediaOrder }),
+  'mediaHosting:replace': object({ ...mediaFolder, name: parseMediaName }),
+  'mediaHosting:videoUpload': object({ ...project, connectionId: parseMediaConnectionId, title: parseVideoTitle }),
   'git:publish': object({ ...project, repoName: text, isPrivate: boolean }),
   'git:push': object({ ...branch }),
   'git:pull': object({ ...branch }),
@@ -356,6 +652,15 @@ export const IPC_PAYLOADS = {
   'git:status': object({ ...project }),
   'git:unpark': object({ ...project }),
   'git:worktrees': object({ ...project }),
+  'dictation:status': nothing,
+  'dictation:download': parseModelRequest,
+  'dictation:cancel': parseModelRequest,
+  'dictation:remove': parseModelRequest,
+  'dictation:reveal': parseModelRequest,
+  'locale:set': parseLocaleSet,
+  'microphone:openSettings': nothing,
+  'microphone:request': nothing,
+  'microphone:status': nothing,
   'native:copy': nothing,
   'native:paste': nothing,
   'native:redo': nothing,
@@ -365,11 +670,82 @@ export const IPC_PAYLOADS = {
     layout: optional(nullable(object({ name: text, path: pathText }))),
   }),
   'page:delete': pathText,
+  'pageTemplate:create': object({ ...project, draft: parsePageTemplateDraft, devUrl: maybeText, keyCopy: optional(parseConnectionKeyCopy) }),
+  'pageTemplate:plan': object({ ...project, draft: parsePageTemplateDraft }),
+  'pageTemplate:sample': object({ ...project, request: parseDataSampleRequest }),
+  'project:setEnv': object({ ...project, name: parseEnvPayloadName, value: parseSecretValue }),
+  'secrets:list': object({ ...project, file: parseSecretsFileName }),
+  'secrets:read': object({ ...project, file: parseSecretsFileName, revision: parseSecretsRevision, index: parseSecretReadIndex }),
+  'secrets:apply': object({ ...project, file: parseSecretsFileName, revision: parseSecretsRevision, change: parseSecretsChange }),
+  'secrets:ignore': object({ ...project, file: parseSecretsIgnorableFile }),
+  'mcp:read': object({ ...project }),
+  'mcp:readText': object({ ...project }),
+  'mcp:reveal': object({ ...project, revision: parseMcpRevision, name: parseMcpServerName }),
+  'mcp:apply': object({ ...project, revision: parseMcpRevision, change: parseMcpChange }),
+  'mcp:saveText': object({ ...project, revision: parseMcpRevision, text: parseMcpTextInput }),
+  'mcp:readCodex': object({ ...project }),
+  'mcp:revealCodex': object({ ...project, revision: parseMcpRevision, name: parseMcpServerName }),
+  'mcp:applyCodex': object({ ...project, revision: parseMcpRevision, projectRevision: parseMcpRevision, change: parseMcpCodexChange }),
+  'audit:render': object({ ...project, devUrl: loopbackOrigin, route: routePath }),
+  'audit:measure': object({ ...project, devUrl: loopbackOrigin, route: routePath }),
   'page:dynamicPaths': object({ ...project, pagePath: pathText, devUrl: maybeText }),
-  // A visual edit in the renderer's terms, authored against the checksum of
-  // the page it shows; main turns it into an intent (step 6).
+  'page:dynamicComponents': object({ ...project, pagePath: pathText, source: text, astroProps: optional(data) }),
+  'emdash:project': object({ ...project }),
+  'seo:read': object({ ...project, request: parseSeoReadRequest }),
+  'seo:change': object({ ...project, request: parseSeoChangeRequest }),
+  'seo:setUp': object({ ...project, request: parseSeoSetupRequest }),
+  'seo:revert': object({ ...project, request: parseSeoRevertRequest }),
+  'seo:readSource': object({ ...project, request: parseSeoSourceRequest }),
+  'seo:saveSource': object({ ...project, request: parseSeoSaveRequest }),
+  'fonts:read': object({ ...project }),
+  'fonts:inspect': object({ ...project, request: parseFontInspectRequest }),
+  'fonts:choose': object({ ...project }),
+  'fonts:preview': object({ ...project, request: parseFontSetupRequest }),
+  'fonts:setUp': object({ ...project, request: parseFontSetupRequest }),
+  'fonts:revert': object({ ...project, request: parseFontRevertRequest }),
+  'fonts:previewChange': object({ ...project, request: parseFontChangeRequest }),
+  'fonts:change': object({ ...project, request: parseFontChangeRequest }),
+  'fonts:recover': object({ ...project, request: parseFontRecoverRequest }),
+  'fonts:catalog': object({ ...project, request: parseCatalogRequest }),
+  'fonts:packageFonts': object({ ...project }),
+  'fonts:onlinePreview': object({ ...project, request: parseOnlinePreviewRequest }),
+  'fonts:sample': object({ ...project, request: parseFontSampleRequest }),
+  'fonts:capabilities': object({ ...project, request: parseFontCapabilitiesRequest }),
+  'fonts:fileSample': object({ ...project, request: parseFontFileSampleRequest }),
+  'redirects:read': object({ ...project }),
+  'redirects:preview': object({ ...project, request: parseRedirectsChangeRequest }),
+  'redirects:change': object({ ...project, request: parseRedirectsChangeRequest }),
+  'redirects:revert': object({ ...project, request: parseRedirectsRevertRequest }),
+  'redirects:readSource': object({ ...project }),
+  'redirects:saveSource': object({ ...project, request: parseRedirectsSaveRequest }),
+  'config:read': object({ ...project }),
+  'config:preview': object({ ...project, request: parseConfigChangeRequest }),
+  'config:change': object({ ...project, request: parseConfigChangeRequest }),
+  'config:revert': object({ ...project, request: parseConfigRevertRequest }),
+  'config:readSource': object({ ...project }),
+  'config:saveSource': object({ ...project, request: parseConfigSaveRequest }),
+  'trace:read': object({ ...project, request: parseTraceRequest }),
+  'trace:preview': object({ ...project, request: parseLiteralEditRequest }),
+  'trace:change': object({ ...project, request: parseLiteralEditRequest }),
+  'trace:revert': object({ ...project, request: parseTraceRevertRequest }),
+  'packages:read': object({ ...project }),
+  'packages:consent': object({ ...project, request: parsePackagesConsentRequest }),
+  'packages:check': object({ ...project }),
+  'packages:search': object({ ...project, request: parsePackagesSearchRequest }),
+  'packages:details': object({ ...project, request: parsePackagesDetailsRequest }),
+  'packages:flags': object({ ...project, request: parsePackagesFlagsRequest }),
+  'packages:plan': object({ ...project, request: parsePackagesChangeRequest }),
+  'packages:start': object({ ...project, request: parsePackagesStartRequest }),
+  'packages:job': object({ ...project }),
+  'packages:cancel': object({ ...project }),
+  'seo:generated': object({ ...project, request: parseGeneratedRequest }),
+  'seo:build': object({ ...project, request: parseGeneratedRequest }),
+  'seo:cancelBuild': object({ ...project }),
+  'emdash:installPlan': object({ ...project }),
+  'emdash:install': parseEmDashInstallRequest,
+  'emdash:installCancel': object({ ...project }),
+  'emdash:adminUrl': object({ ...project }),
   'page:edit': parseEditRequest,
-  // Several edits of one gesture, planned in memory and written once.
   'page:editBatch': parseEditBatchRequest,
   'page:importPathFor': object({
     pagePath: pathText,
@@ -377,9 +753,23 @@ export const IPC_PAYLOADS = {
     projectPath: maybePath,
   }),
   'page:move': object({ ...project, from: pathText, to: pathText }),
+  'page:planSettings': object({ ...project, request: parsePageSettingsRequest }),
+  'page:applySettings': object({ ...project, request: parsePageSettingsRequest }),
+  'page:revertSettings': object({ token: text, direction: parsePageSettingsDirection }),
+  'page:planRemoveMany': object({ ...project, request: parsePageBulkRemoveRequest }),
+  'page:removeMany': object({ ...project, request: parsePageBulkRemoveRequest }),
+  'page:readTemplate': object({ ...project, page: renamePath }),
+  'page:retargetTemplate': object({ ...project, page: renamePath, source: parseDataSource }),
+  'page:setRendering': object({ ...project, page: renamePath, mode: parseRenderingMode }),
+  'page:planAdapter': object({ ...project, page: renamePath, adapter: optional(parseRenderingAdapter) }),
+  'page:addAdapter': object({ ...project, page: renamePath, adapter: parseRenderingAdapter }),
+  'site:readHosting': object({ ...project }),
+  'site:planHosting': object({ ...project, change: parseHostingChange }),
+  'site:applyHosting': object({ ...project, request: parseHostingApplyRequest }),
+  'site:readIntegrations': object({ ...project }),
+  'site:planIntegration': object({ ...project, edit: parseIntegrationEdit }),
+  'site:applyIntegration': object({ ...project, request: parseIntegrationApplyRequest }),
   'page:parse': object({ pagePath: pathText, source: text }),
-  // An edit request planned against `source` (the bytes at authoredChecksum)
-  // and never written: reviewing an .astro page's unsaved gestures in code.
   'page:previewEdit': object({
     pagePath: pathText,
     authoredChecksum: digest,
@@ -392,7 +782,6 @@ export const IPC_PAYLOADS = {
   'pagefolder:delete': object({ ...project, dir: pathText }),
   'pagefolder:rename': object({ ...project, from: pathText, to: pathText }),
   'preview:atCommit': object({ ...reference }),
-  // A canvas rendering's manifest and token, checked against the disk (step 7).
   'preview:check': object({ ...project, render: parsePreviewRender }),
   'preview:stop': object({ ...project }),
   'project:classes': pathText,
@@ -405,15 +794,24 @@ export const IPC_PAYLOADS = {
     git: maybeFlag,
     ai: maybeFlag,
     packageManager: optional(parseCreatePackageManager),
+    formatter: optional(parseCreateFormatter),
   }),
   'project:createStarter': object({
     starter: optional(text),
     parentPath: pathText,
     name: text,
     packageManager: optional(parseCreatePackageManager),
+    formatter: optional(parseCreateFormatter),
   }),
   'project:injectedRoutes': object({ ...project }),
-  'project:openDialog': nothing,
+  'project:openSiteDialog': nothing,
+  'project:checkAstroCopy': parseAstroCopyRequest,
+  'project:createAstroCopy': parseAstroCopyRequest,
+  'project:inspectFolder': pathText,
+  'project:takeOpenedFolders': nothing,
+  'deepLink:take': nothing,
+  'deepLink:answer': parseDeepLinkAnswerRequest,
+  'deepLink:projectLink': parseProjectOpenLinkRequest,
   'project:parentDialog': nothing,
   'project:pending': nothing,
   'project:resolveImport': object({ ...source }),
@@ -433,9 +831,9 @@ export const IPC_PAYLOADS = {
   'style:listAstroStyles': pathText,
   'style:listFiles': pathText,
   'style:readFile': pathText,
-  'style:writeFile': object({ filePath: pathText, css: text }),
+  'style:writeFile': object({ filePath: pathText, css: text, announce: maybeFlag, expected: optional(text) }),
   'style:selectorUsage': object({ ...project, packages: optional(packageSearch) }),
-  'style:removeSelectors': object({ ...project, ids: parseSelectorIds, files: parseSelectorFileDigests }),
+  'style:removeSelectors': object({ ...project, ids: parseSelectorIds, files: parseSelectorFileDigests, reach: optional(removalReach) }),
   'style:restoreSelectors': object({ ...project, changes: parseSelectorFileChanges, to: restoreDirection }),
   'terminal:clipboardImage': object({ bytes: imageBytes, mime: text }),
   'terminal:close': object({ id: text }),
@@ -447,6 +845,8 @@ export const IPC_PAYLOADS = {
     rows: terminalDimension,
     autoLaunch: optional(text),
   }),
+  'update:act': parseUpdateAction,
+  'update:read': nothing,
   'watch:start': pathText,
 } as const;
 
@@ -454,15 +854,9 @@ export type IpcChannel = keyof typeof IPC_PAYLOADS;
 export type IpcPayloads = { readonly [K in IpcChannel]: Parsed<(typeof IPC_PAYLOADS)[K]> };
 
 export function parseIpcPayload<K extends IpcChannel>(channel: K, input: unknown): IpcPayloads[K] {
-  // The channel indexes the same map used to derive IpcPayloads. Each parser
-  // validates its own fields; this assertion preserves that key correlation.
   return IPC_PAYLOADS[channel](input) as IpcPayloads[K];
 }
 
-// One-way `send` channels. They need no reply, so they stay out of the invoke
-// inventory above, but their payloads cross the same boundary: a keystroke is
-// bounded text, and an acknowledgement is a count — never NaN or negative,
-// which would switch the terminal's backpressure off for good.
 export const parseTerminalInput = object({ id: text, data: text });
 export const parseTerminalAck = object({ id: text, count });
 export type TerminalInput = Parsed<typeof parseTerminalInput>;

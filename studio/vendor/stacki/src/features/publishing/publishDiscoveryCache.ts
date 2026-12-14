@@ -5,14 +5,11 @@ type Entry =
   | { readonly kind: 'loading'; readonly promise: Promise<PublishDiscovery> }
   | { readonly kind: 'ready'; readonly value: PublishDiscovery; readonly expiresMs: number };
 
-// Keep only sanitized discovery results, never credentials or editable project metadata.
-// A short lifetime handles external CLI changes; refresh always bypasses settled results.
 const ENTRIES_MAX = 32;
 const LIFETIME_MS = 60_000;
 const entries = new Map<string, Entry>();
 
-export function invalidatePublishingAccounts(projectPath: string, provider: 'github' | 'cloudflare' = 'github'): void {
-  // A sign-in can finish while an older inventory is loading; it must not hide the new account.
+export function invalidatePublishingAccounts(projectPath: string, provider: 'github' | 'cloudflare' | 'vercel' | 'netlify' = 'github'): void {
   entries.delete(JSON.stringify([projectPath, provider, '']));
 }
 
@@ -37,7 +34,6 @@ export function cachedPublishingDiscovery(projectPath: string, request: Discover
   const promise = discoverPublishing(projectPath, request);
   const pending: Entry = { kind: 'loading', promise };
   entries.set(key, pending);
-  // Evicted requests may finish later; they must not replace newer requests for the same key.
   void promise.then(
     (value) => {
       if (entries.get(key) === pending) {

@@ -38,10 +38,12 @@ export function createCanvasTextOverlay(options: {
       const containerElement = document.createElement('div');
       containerElement.id = 'stacki-canvas-text-editor';
       containerElement.hidden = true;
+      if (message.blocks) {
+        containerElement.dataset['blocks'] = '';
+      }
       if (target.label.startsWith('Shared')) {
         containerElement.dataset['shared'] = target.label.startsWith('Shared CMS') ? 'cms' : 'variable';
       }
-      // A state marker colors the existing outline without adding a second editor.
       document.body.append(containerElement);
       indicator = containerElement;
     },

@@ -2,9 +2,11 @@ import { forwardRef, useLayoutEffect, useRef } from 'react';
 import type { CSSProperties, ForwardedRef, ReactNode, RefObject, RefCallback, HTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import { POPUP_MOTION_MS, usePopupLifecycle } from './popupLifecycle';
-import { usePopupDismiss, popupIsTop } from './popupDismiss';
+import { usePopupDismiss, popupIsTop, DISMISSED_BY_ATTRIBUTE, POPUP_STANDING_ATTRIBUTE } from './popupDismiss';
 import './popup.css';
 import { PopupScopeContext, usePopupScope } from './popupScope';
+import { popupLayer } from './popupLayer';
+import { registerOpenLayer } from './menuLayer';
 
 export interface PopupActions {
   readonly close: () => void;
@@ -20,9 +22,8 @@ export interface PopupProps extends Pick<
   readonly onClose: () => void;
   readonly onEscape?: () => void;
   readonly dismissible?: boolean;
+  readonly keepOnScroll?: boolean;
   readonly anchor?: HTMLElement | undefined;
-  // A press inside this element is not an outside press: the popup stays open and the click
-  // goes through, so a control beside the anchor (a split button's main half) acts at once.
   readonly within?: HTMLElement | undefined;
   readonly className?: string;
   readonly style?: CSSProperties | undefined;
@@ -32,8 +33,6 @@ export interface PopupProps extends Pick<
   readonly children: ReactNode | ((actions: PopupActions) => ReactNode);
 }
 
-// All interactive popup surfaces share presence, focus, motion and dismissal.
-// Keep controlled popups mounted with open=false so programmatic exits animate too.
 const Popup = forwardRef<HTMLDivElement, PopupProps>(function Popup(props, forwardedRef) {
   const mode = props.mode ?? 'modal';
   const lifecycle = usePopupLifecycle({ open: props.open ?? true }, props.onClose);
@@ -42,15 +41,18 @@ const Popup = forwardRef<HTMLDivElement, PopupProps>(function Popup(props, forwa
   const active = lifecycle.phase !== 'closed';
   const scope = usePopupScope(surface, { active, anchor: props.anchor, role: props.role });
   usePopupFocus(dialog, surface, { active, mode, anchor: props.anchor });
-  usePopupDismiss(surface, { ...props, active, mode }, lifecycle);
+  const dismissing = lifecycle.phase === 'opening' || lifecycle.phase === 'open';
+  usePopupDismiss(surface, { ...props, active: dismissing, mode }, lifecycle);
+  useStackAboveAnchor(surface, { active, anchor: props.anchor });
+  useOpenLayer(surface, { active: dismissing && props.dismissible !== false, mode, role: props.role });
+  const container = useOpenedContainer(mode, { active });
   const content = typeof props.children === 'function' ? props.children(lifecycle) : props.children;
-  if (!active) {
+  if (!active || container === undefined) {
     return undefined;
   }
   const body = (
     <div
       ref={(element) => {
-        // Measurement callers and the popup share one node.
         surface.current = element;
         assignPopupRef(forwardedRef, element);
       }}
@@ -67,6 +69,7 @@ const Popup = forwardRef<HTMLDivElement, PopupProps>(function Popup(props, forwa
       onMouseLeave={props.onMouseLeave}
       data-popup-phase={lifecycle.phase}
       data-popup={mode === 'popover' ? mode : undefined}
+      {...standingAttribute({ mode, dismissible: props.dismissible })}
       role={mode === 'popover' ? props.role : undefined}
       aria-label={mode === 'popover' ? props.label : undefined}
       aria-labelledby={mode === 'popover' ? props.labelledBy : undefined}
@@ -100,10 +103,93 @@ const Popup = forwardRef<HTMLDivElement, PopupProps>(function Popup(props, forwa
     ) : (
       body
     ),
-    popupContainer(mode),
+    container,
   );
 });
 export default Popup;
+
+function useOpenLayer(
+  surface: RefObject<HTMLDivElement>,
+  layer: { readonly active: boolean; readonly mode: 'modal' | 'popover'; readonly role: PopupProps['role'] },
+): void {
+  const { active, mode, role } = layer;
+  useLayoutEffect(() => {
+    const element = surface.current;
+    if (!active || mode !== 'popover' || role === 'tooltip' || element === null) {
+      return undefined;
+    }
+    return registerOpenLayer(element, role === 'menu' || role === 'listbox' ? 'menu' : 'popover');
+  }, [surface, active, mode, role]);
+}
+
+function standingAttribute({
+  mode,
+  dismissible,
+}: {
+  readonly mode: 'modal' | 'popover';
+  readonly dismissible: boolean | undefined;
+}): Readonly<Record<string, string>> {
+  if (mode === 'popover') {
+    return dismissible === false ? { [POPUP_STANDING_ATTRIBUTE]: '' } : {};
+  }
+  return {};
+}
+
+function useOpenedContainer(mode: 'modal' | 'popover', { active }: { readonly active: boolean }): HTMLElement | undefined {
+  const chosen = useRef<HTMLElement | undefined>(undefined);
+  if (!active) {
+    chosen.current = undefined;
+    return undefined;
+  }
+  const held = chosen.current;
+  if (held !== undefined && held.isConnected) {
+    return held;
+  }
+  const container = popupContainer(mode);
+  chosen.current = container;
+  return container;
+}
+
+const ANCHOR_DEPTH_MAX = 64;
+
+function useStackAboveAnchor(
+  surface: RefObject<HTMLDivElement>,
+  { active, anchor }: { readonly active: boolean; readonly anchor: HTMLElement | undefined },
+): void {
+  useLayoutEffect(() => {
+    const element = surface.current ?? undefined;
+    if (!active || element === undefined || anchor === undefined) {
+      return;
+    }
+    const owner = anchorLayer(anchor);
+    const own = layerOf(element);
+    if (owner !== undefined && (own === undefined || owner >= own)) {
+      element.style.zIndex = String(owner + 1);
+    }
+  }, [active, anchor, surface]);
+}
+
+function anchorLayer(anchor: HTMLElement): number | undefined {
+  let highest: number | undefined;
+  let element: HTMLElement | undefined = anchor;
+  for (let depth = 0; element !== undefined && depth < ANCHOR_DEPTH_MAX; depth += 1) {
+    const layer = layerOf(element);
+    if (layer !== undefined && (highest === undefined || layer > highest)) {
+      highest = layer;
+    }
+    element = element.parentElement ?? undefined;
+  }
+  return highest;
+}
+
+function layerOf(element: HTMLElement): number | undefined {
+  const style = element.ownerDocument.defaultView?.getComputedStyle(element);
+  if (style === undefined || style.position === 'static') {
+    return undefined;
+  }
+  const value = Number.parseInt(style.zIndex, 10);
+  return Number.isFinite(value) ? value : undefined;
+}
 
 function assignPopupRef(ref: ForwardedRef<HTMLDivElement>, element: Parameters<RefCallback<HTMLDivElement>>[0]): void {
   if (typeof ref === 'function') {
@@ -115,14 +201,13 @@ function assignPopupRef(ref: ForwardedRef<HTMLDivElement>, element: Parameters<R
 
 function popupContainer(mode: 'modal' | 'popover'): HTMLElement {
   if (mode === 'popover') {
-    // A menu opened from a modal must stay inside its native top layer and focus scope.
     const modals = document.querySelectorAll<HTMLDialogElement>('dialog[data-popup][open]');
     const modal = modals.item(modals.length - 1);
     if (modal) {
       return modal;
     }
   }
-  return document.body;
+  return popupLayer();
 }
 
 function usePopupFocus(
@@ -147,11 +232,12 @@ function usePopupFocus(
     const content = surface.current;
     if (mode === 'modal') {
       element?.showModal();
+      firstFocusOnControl(content ?? undefined);
     }
     return () => {
       const focused = document.activeElement;
-      // Unanchored editors own their focus; restoring their input can reopen them on blur.
-      const restore = mode === 'modal' || (anchor !== undefined && (focused === document.body || content?.contains(focused)));
+      const pressed = content?.getAttribute(DISMISSED_BY_ATTRIBUTE) !== null && content?.getAttribute(DISMISSED_BY_ATTRIBUTE) !== undefined;
+      const restore = mode === 'modal' || (!pressed && anchor !== undefined && (focused === document.body || content?.contains(focused)));
       const target = anchor ?? previousFocus;
       element?.close();
       if (restore && target instanceof window.HTMLElement && target.isConnected) {
@@ -159,6 +245,26 @@ function usePopupFocus(
       }
     };
   }, [active, anchor, dialog, mode, surface]);
+}
+
+const NEVER_FIRST_FOCUS = '.prop-tip-icon, .prop-expr-toggle, .settings-icon-action, .prop-label, [data-no-first-focus], [tabindex="-1"]';
+const FIRST_CONTROL =
+  'input:not([type=hidden]):not(:disabled), textarea:not(:disabled), [role="switch"]:not(:disabled), .dd-trigger:not(:disabled), button:not(:disabled):not(.prop-expr-toggle):not(.settings-icon-action)';
+
+function firstFocusOnControl(content: HTMLElement | undefined): void {
+  const focused = document.activeElement;
+  if (content === undefined || !(focused instanceof window.HTMLElement) || !content.contains(focused)) {
+    return;
+  }
+  if (focused.closest(NEVER_FIRST_FOCUS) === null) {
+    return;
+  }
+  const first = [...content.querySelectorAll<HTMLElement>(FIRST_CONTROL)].find((each) => each.closest(NEVER_FIRST_FOCUS) === null);
+  if (first === undefined) {
+    focused.blur();
+  } else {
+    first.focus({ preventScroll: true });
+  }
 }
 
 function popupMotionStyle(): CSSProperties & { readonly '--popup-duration': string } {

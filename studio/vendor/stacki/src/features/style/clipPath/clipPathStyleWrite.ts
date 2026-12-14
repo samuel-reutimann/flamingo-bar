@@ -1,6 +1,3 @@
-// Writing clip-path to the designer's styles: which style an element's
-// clip-path belongs to, finding or creating it, the cascade's winner, and the
-// write itself (ClipPath.tsx).
 
 import type { ApiNullable, BreakpointId, StyleHandle, StyleTargetOptions, WebflowStyleEditor, WebflowStyleLookup } from './webflowDesigner';
 import { type StylePropertyRead, type ClipPathStyleOrigin } from './clipPathTypes';
@@ -17,7 +14,6 @@ import {
   readOptionalWithTimeout,
   addStyleHandles,
   getElementPrimaryStyleHandles,
-  CLIP_PATH_LIMITS,
   getStyleNamePath,
   getElementClassStyleHandles,
 } from './clipPathStyleRead';
@@ -74,7 +70,6 @@ export async function readStylePropertyDeclarationAt(style: StyleHandle, propert
       return raw;
     }
   } catch {
-    // Fall back to direct property lookup when the property map is unavailable.
   }
 
   try {
@@ -212,15 +207,6 @@ export async function resolveWritableClipPathStyleForElement(
   return candidates.find((style) => canWriteClipPathValue(style, value)) || undefined;
 }
 
-// Resolve the style for an exact class path — `['clip-path']` → standalone
-// `.clip-path`, `['hero','clip-path']` → combo `.hero.clip-path` — creating it
-// (and any missing parent in the combo chain) when it doesn't exist yet. Used
-// when the user has picked specific class tags, so edits land on those exact
-// selectors rather than the element's most-specific combo.
-// Find the style whose full name-path is EXACTLY `names` (e.g. `['clip-path']`
-// → standalone `.clip-path`, not the combo `.hero.clip-path` that also ends in
-// `clip-path`). getStyleByName can hand back a combo whose leaf matches, so we
-// verify the resolved path before trusting it. Read-only (never creates).
 export async function findStyleForClassPath(names: string[], api: WebflowStyleLookup): Promise<StyleHandle | undefined> {
   if (!names.length) {
     return undefined;
@@ -237,51 +223,35 @@ export async function findStyleForClassPath(names: string[], api: WebflowStyleLo
   return path.length === names.length && path.every((name, index) => name === names[index]) ? existing : undefined;
 }
 
-// Like findStyleForClassPath, but creates the exact standalone/combo (and any
-// missing parent in the chain) when it doesn't exist yet.
-export async function resolveOrCreateStyleForClassPath(names: string[], api: WebflowStyleEditor, depth = 0): Promise<StyleHandle | undefined> {
-  if (!names.length) {
-    return undefined;
+export async function resolveOrCreateStyleForClassPath(names: string[], api: WebflowStyleEditor): Promise<StyleHandle | undefined> {
+  let length = names.length;
+  let current: StyleHandle | undefined;
+  while (length > 0 && current === undefined) {
+    current = await findStyleForClassPath(names.slice(0, length), api);
+    if (current === undefined) {
+      length -= 1;
+    }
   }
-  if (depth > CLIP_PATH_LIMITS.styleDepthMax) {
-    return undefined;
-  }
-
-  const existing = await findStyleForClassPath(names, api);
-  if (existing) {
-    return existing;
+  if (length === names.length) {
+    return current;
   }
   if (!api.createStyle) {
     return undefined;
   }
-
-  if (names.length === 1) {
-    const name = names[0];
+  for (const name of names.slice(length)) {
     if (!name) {
       return undefined;
     }
-    const created = await readOptional(() => api.createStyle?.(name));
-    return isStyleHandle(created) ? created : undefined;
+    const parent: StyleHandle | undefined = current;
+    const created = await readOptional(() => (parent === undefined ? api.createStyle?.(name) : api.createStyle?.(name, { parent })));
+    if (!isStyleHandle(created)) {
+      return undefined;
+    }
+    current = created;
   }
-
-  const parent = await resolveOrCreateStyleForClassPath(names.slice(0, -1), api, depth + 1);
-  if (!isStyleHandle(parent)) {
-    return undefined;
-  }
-  const name = names[names.length - 1];
-  if (!name) {
-    return undefined;
-  }
-  const created = await readOptional(() => api.createStyle?.(name, { parent }));
-  return isStyleHandle(created) ? created : undefined;
+  return current;
 }
 
-// Resolve which selector's clip-path actually wins the CSS cascade for this
-// element: highest specificity first (combo `.a.b` beats standalone `.b`), then
-// — for equal specificity — the one defined LATEST in the stylesheet (created
-// last in Webflow). Stylesheet order, NOT the element's class-application order,
-// is the tiebreaker, mirroring how the browser resolves it. Candidates are the
-// element's own combo chain plus each class's standalone style.
 export async function resolveCascadeWinnerClipPathStyle(
   classNames: string[],
   primaryStyles: StyleHandle[],
@@ -315,7 +285,6 @@ export async function resolveCascadeWinnerClipPathStyle(
   };
 }
 
-// A style whose clip-path could win the cascade, with what the cascade compares.
 export type CascadeCandidate = {
   style: StyleHandle;
   raw: string;
@@ -324,10 +293,6 @@ export type CascadeCandidate = {
   specificity: number;
 };
 
-// The candidates (element combo chain + each class's standalone) that declare a
-// clip-path. Each one's clip-path and name-path are read IN PARALLEL — this runs on
-// the polling path, so sequential round-trips to the Designer would block the read
-// loop.
 export async function readDeclaringCascadeCandidates(
   classNames: string[],
   primaryStyles: StyleHandle[],
@@ -367,8 +332,6 @@ export async function readDeclaringCascadeCandidates(
   return reads.filter((entry): entry is CascadeCandidate => entry !== undefined);
 }
 
-// Among equally specific candidates, the one defined latest in the stylesheet wins.
-// The (potentially large) full style list is fetched only when there's a real tie.
 export async function latestInStylesheet(topTier: CascadeCandidate[], api: WebflowStyleLookup): Promise<CascadeCandidate | undefined> {
   const firstWinner = topTier[0];
   if (!firstWinner) {
@@ -393,12 +356,3 @@ export async function latestInStylesheet(topTier: CascadeCandidate[], api: Webfl
   }
   return winner;
 }
-
-// The keyboard and pointer hints read out after each canvas handle's name.
-export const HANDLE_ADJUST_HINT = 'Drag or use arrow keys to adjust.';
-export const POINT_HANDLE_HINT = 'Drag to move, double-click to remove. Use arrow keys to move when selected.';
-export const INSET_EDGE_HANDLE_HINT = 'Drag or use arrow keys to resize. ' + 'Hold Shift for all sides or Option for this side and the opposite side.';
-export const INSET_RADIUS_HANDLE_HINT =
-  'Drag or use arrow keys to adjust. ' +
-  'Hold U to unlock separate horizontal and vertical radii. ' +
-  'Hold Shift for all corners or Option for this corner and the opposite corner.';

@@ -1,5 +1,3 @@
-// The spacing box's shared shapes: the writers it is handed, the four sides,
-// and what one side's value shows (SpacingBox.tsx).
 
 import { selectorsMatch, type ResolvedProp } from './model/resolved';
 
@@ -16,9 +14,7 @@ export type Display = {
   isSelected: boolean;
   value: string;
   important: boolean;
-  /** The picked selector sets this side but a more specific selector wins. */
   overridden: boolean;
-  /** The selector that wins the cascade (for the override tooltip). */
   winnerSelector: string;
 };
 export function displayOf(resolved: ResolvedProp | undefined): Display {
@@ -33,10 +29,6 @@ export function displayOf(resolved: ResolvedProp | undefined): Display {
     };
   }
   const isSelected = resolved.source === 'selected';
-  // A wrapped value that Webflow cannot round-trip is moved to the selected embed
-  // rule, while its native class can still read back as the inner Variable object.
-  // Prefer that authored fallback so spacing shows/edits `calc(...)`, not the lossy
-  // variable name. This remains scoped to the same selected selector.
   const editingSelector = resolved.contributors.find((contributor) => contributor.editing)?.selectorText;
   const wrappedFallback = resolved.contributors.find(
     (contributor) =>

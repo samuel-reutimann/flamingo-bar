@@ -1,14 +1,10 @@
 import { assert } from '../../../shared/core/assert';
 import { BOUNDARY_LIMITS } from '../../../shared/core/boundary';
 import { toRecord } from '../../../shared/core/record';
+import type { Translator } from '../../../shared/properties/i18n/messageRef';
 import { parseContentSchema } from './contentSchemaBoundary';
 import type { ContentSchema, Control, Constraints, ConstraintBuilder, FieldBuilder, FieldDescriptor, FieldMember, FieldOptions } from './contentSchemaTypes';
 export type { FieldDescriptor, FieldMember, Control } from './contentSchemaTypes';
-
-// Deep structures are described one level at a time: a recursive schema has no
-// bottom, and a form only ever draws the level it is showing. Six levels cover
-// every hand-written content schema; deeper ones open level by level.
-const CONTENT_SCHEMA_LIMITS = { descriptorDepthMax: 6 } as const;
 
 interface SchemaOptions {
   readonly root?: unknown;
@@ -29,24 +25,6 @@ export function fieldsOf(input: unknown, options: SchemaOptions = {}): readonly 
   return fieldsOfParsed(schema, { ...options, root });
 }
 
-// A collection's schema, turned into the fields an editor can draw.
-//
-// What arrives from the main process is JSON Schema — zod's own rendering of
-// the project's content config (see electron/content/workers/introspect.mjs). It says
-// everything, in a shape meant for validators rather than forms: optionality
-// lives in a list of required keys somewhere above the field, nullability is an
-// anyOf with a null branch, a union is a bare oneOf, and recursion is a $ref.
-//
-// This turns that into one descriptor per field: what control to draw, what it
-// may hold, and what has to be true before it can be saved. Three states that
-// most editors collapse into one are kept apart here, because they mean
-// different things in the file:
-//
-//   optional  the key may be absent      → offer to add it, and to remove it
-//   nullable  the key must be there      → offer an explicit "none" that
-//             but may be null              writes null
-//   default   the key may be absent and  → show the value as a placeholder and
-//             the value is filled in       do not write it unless it is chosen.
 
 const labelize = (key: unknown): string =>
   String(key)
@@ -56,18 +34,13 @@ const labelize = (key: unknown): string =>
     .trim()
     .replace(/^./, (first) => first.toUpperCase());
 
-// Names that say a string is really something else. Nothing in a zod schema
-// marks a string as markdown or as code, and the difference decides whether the
-// control is a paragraph box or an editor with a monospace font.
 const MARKDOWN_KEYS = /^(markdown|body|answer|content|richText|excerpt)$/i;
 const CODE_KEYS = /^(example|snippet|code|markup|payload|query)$/i;
 const LONG_KEYS = /^(description|summary|bio|quote|abstract|intro|blurb|tagline)$/i;
 
-// A pattern, said in words. A regular expression in an error message tells an
-// editor nothing they can act on.
 const PATTERN_HINTS: readonly (readonly [RegExp, string])[] = [
-  [/^\^#\(\?:\)?\[0-9a-f\]\{6\}\$$/i, 'a six-digit hex colour, like #2f6df6'],
-  [/^\^#\[0-9a-f\]\{6\}\$$/i, 'a six-digit hex colour, like #2f6df6'],
+  [/^\^#\(\?:\)?\[0-9a-f\]\{6\}\$$/i, 'a six-digit hex color, like #2f6df6'],
+  [/^\^#\[0-9a-f\]\{6\}\$$/i, 'a six-digit hex color, like #2f6df6'],
   [/^\^\\d\+\\\.x\$$/, 'a major version, like 7.x'],
   [/^\^\\\/\.\*$/, 'a path starting with /'],
   [/^\^\[A-Z\]\{3\}-\[A-Z\]\+\$$/, 'three capitals, a dash, then capitals — like BCN-STD'],
@@ -88,8 +61,6 @@ export function patternHint(pattern: string | undefined): string | undefined {
 
 const isNullBranch = (node: ContentSchema) => node && node.type === 'null';
 
-// anyOf [X, null] is how zod writes .nullable(); unwrap it so the field is X
-// and knows it may also be nothing.
 function unwrapNullable(node: ContentSchema): {
   readonly node: ContentSchema;
   readonly nullable: boolean;
@@ -123,9 +94,6 @@ function deref(node: ContentSchema | undefined, root: ContentSchema | undefined)
 
 const branchesOf = (node: ContentSchema | undefined) => node?.oneOf || node?.anyOf || undefined;
 
-// A union is a type switcher when every branch agrees on a key that is a single
-// literal — that key is what the user picks, and it decides the rest of the
-// form.
 function discriminatorOf(branches: readonly ContentSchema[] | undefined): string | undefined {
   if (!branches || branches.length < 2) {
     return undefined;
@@ -189,12 +157,9 @@ function controlFor(node: ContentSchema | undefined, key: string, { nullable }: 
   if (type === 'string') {
     return stringControlFor(node, key);
   }
-  // No type at all: a value zod could not describe on the way in. It is still
-  // the user's data, so it is shown as what it looks like rather than hidden.
   return nullable ? 'text' : 'unknown';
 }
 
-// A string's control: its key and its format say what kind of text it holds.
 function stringControlFor(node: ContentSchema, key: string): Control {
   if (MARKDOWN_KEYS.test(key)) {
     return 'markdown';
@@ -247,9 +212,6 @@ function constraintsOf(node: ContentSchema): Constraints {
   if (node.maxItems !== undefined) {
     out.maxItems = node.maxItems;
   }
-  // A number whose maximum is the largest integer JavaScript has is not really
-  // bounded; zod writes that for .int(), and showing it as a rule would be a
-  // lie.
   if (out.max === Number.MAX_SAFE_INTEGER) {
     delete out.max;
   }
@@ -259,13 +221,10 @@ function constraintsOf(node: ContentSchema): Constraints {
   return out;
 }
 
-/**
- * One field descriptor. `key` is undefined for the item type of an array.
- */
 function describeFieldParsed(
   rawNode: ContentSchema | undefined,
   key: string | undefined,
-  { required = false, root, depth = 0, visit = descriptorBudget() }: FieldOptions = {},
+  { required = false, root, depth = 0, visit = descriptorBudget(), open = new Set<string>() }: FieldOptions = {},
 ): FieldDescriptor {
   visit();
   const resolved = deref(rawNode, root);
@@ -285,43 +244,61 @@ function describeFieldParsed(
     ...schemaExtras(node),
   };
 
-  if (depth > CONTENT_SCHEMA_LIMITS.descriptorDepthMax) {
+  if (depth > BOUNDARY_LIMITS.depthMax) {
     return field;
   }
 
-  if (control === 'object') {
-    field.fields = fieldsOfParsed(node, { root, depth: depth + 1, visit });
-  } else if (control === 'record') {
-    field.value = describeFieldParsed(typeof node.additionalProperties === 'object' ? node.additionalProperties : {}, undefined, {
-      root,
-      depth: depth + 1,
-      visit,
-    });
-  } else if (control === 'list') {
-    field.item = describeFieldParsed(node.items || {}, undefined, {
-      root,
-      depth: depth + 1,
-      visit,
-    });
-  } else if (control === 'union') {
-    const branches = branchesOf(node) || [];
-    const discriminator = discriminatorOf(branches);
-    field.discriminator = discriminator;
-    field.members = branches.map((branch, index) => {
-      const value = discriminator ? branch.properties?.[discriminator]?.const : index;
-      return {
-        value,
-        label: labelize(String(value ?? `Option ${index + 1}`)),
-        fields: fieldsOfParsed(branch, { root, depth: depth + 1, visit }).filter((member) => member.key !== discriminator),
-      };
-    });
+  const name = resolved?.recursive;
+  const within = { root, depth: depth + 1, visit, open: name === undefined ? open : new Set([...open, name]) };
+  const children = childDescriptors(node, control, within);
+  if (name !== undefined && open.has(name)) {
+    for (const [member, make] of children) {
+      let made: unknown;
+      Object.defineProperty(field, member, { enumerable: true, get: () => (made ??= make()) });
+    }
+  } else {
+    for (const [member, make] of children) {
+      Object.assign(field, { [member]: make() });
+    }
+  }
+  if (control === 'union') {
+    field.discriminator = discriminatorOf(branchesOf(node) || []);
   }
   return field;
 }
 
+type ChildDescriptors = readonly (readonly ['fields' | 'value' | 'item' | 'members', () => unknown])[];
+
+function childDescriptors(node: ContentSchema, control: Control, within: FieldOptions): ChildDescriptors {
+  if (control === 'object') {
+    return [['fields', () => fieldsOfParsed(node, within)]];
+  }
+  if (control === 'record') {
+    const value = typeof node.additionalProperties === 'object' ? node.additionalProperties : {};
+    return [['value', () => describeFieldParsed(value, undefined, within)]];
+  }
+  if (control === 'list') {
+    return [['item', () => describeFieldParsed(node.items || {}, undefined, within)]];
+  }
+  if (control === 'union') {
+    const branches = branchesOf(node) || [];
+    const discriminator = discriminatorOf(branches);
+    const members = (): readonly FieldMember[] =>
+      branches.map((branch, index) => {
+        const value = discriminator ? branch.properties?.[discriminator]?.const : index;
+        return {
+          value,
+          label: labelize(String(value ?? `Option ${index + 1}`)),
+          fields: fieldsOfParsed(branch, within).filter((member) => member.key !== discriminator),
+        };
+      });
+    return [['members', members]];
+  }
+  return [];
+}
+
 type SchemaExtras = Pick<FieldBuilder, 'default' | 'options' | 'const' | 'target' | 'recursive'>;
 
-// What a field's schema says beyond its control, each only when the schema says it.
 function schemaExtras(node: ContentSchema): SchemaExtras {
   const extras: SchemaExtras = {};
   if ('default' in node) {
@@ -345,22 +322,18 @@ function schemaExtras(node: ContentSchema): SchemaExtras {
   return extras;
 }
 
-/** The fields of an object schema, in the order the schema declares them. */
 function fieldsOfParsed(
   schema: ContentSchema | undefined,
-  { root = schema, depth = 0, visit = descriptorBudget() }: FieldOptions = {},
+  { root = schema, depth = 0, visit = descriptorBudget(), open }: FieldOptions = {},
 ): readonly FieldDescriptor[] {
   const node = deref(schema, root) || {};
   const properties = node.properties || {};
   const required = new Set(node.required || []);
-  return Object.entries(properties).map(([key, child]) => describeFieldParsed(child, key, { required: required.has(key), root, depth, visit }));
+  return Object.entries(properties).map(([key, child]) =>
+    describeFieldParsed(child, key, { required: required.has(key), root, depth, visit, ...(open === undefined ? {} : { open }) }),
+  );
 }
 
-/**
- * The fields of a whole collection. An entry-level union (settings files, where
- * each entry is a different kind of thing) is reported as one union field so
- * the form can switch on it.
- */
 export function collectionFields(input: unknown) {
   const schema = input ? parseContentSchema(input) : undefined;
   if (!schema) {
@@ -374,7 +347,6 @@ export function collectionFields(input: unknown) {
   return { fields: fieldsOfParsed(schema), freeform: false };
 }
 
-/** Which union member a value is, by its discriminator. */
 export function memberFor(union: FieldDescriptor | undefined, value: unknown): FieldMember | undefined {
   if (!union?.members?.length) {
     return undefined;
@@ -390,61 +362,56 @@ export function memberFor(union: FieldDescriptor | undefined, value: unknown): F
   return union.members[0];
 }
 
-/**
- * A field's own rules, checked as the user types. The schema's whole-entry
- * rules are checked by zod itself (see validateContentEntry) — this is the part
- * that can answer without a round trip.
- */
-export function fieldIssue(field: FieldDescriptor, value: unknown): string | undefined {
+export function fieldIssue(field: FieldDescriptor, value: unknown, translate: Translator): string | undefined {
   const rules = field.constraints || {};
-  // A stored `null` is the nullable field's explicit "none", so it reads as empty.
   if (value === undefined || value === null || value === '') {
     if (field.required && !field.nullable) {
-      return 'Required';
+      return translate('contentUi.field.required');
     }
     return undefined;
   }
   if (typeof value === 'string') {
     if (rules.minLength && value.length < rules.minLength) {
-      return `At least ${rules.minLength} characters`;
+      return translate('contentUi.issue.atLeastCharacters', { count: rules.minLength });
     }
     if (rules.maxLength && value.length > rules.maxLength) {
-      return `At most ${rules.maxLength} characters`;
+      return translate('contentUi.issue.atMostCharacters', { count: rules.maxLength });
     }
     if (rules.pattern && !new RegExp(rules.pattern).test(value)) {
-      return rules.patternHint ? `Needs ${rules.patternHint}` : `Does not match ${rules.pattern}`;
+      return rules.patternHint
+        ? translate('contentUi.issue.needsHint', { hint: rules.patternHint })
+        : translate('contentUi.issue.doesNotMatch', { pattern: rules.pattern });
     }
     if (field.control === 'url' && !/^https?:\/\//i.test(value)) {
-      return 'Needs a full URL, starting with http';
+      return translate('contentUi.issue.needsURL');
     }
     if (field.control === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-      return 'Needs an email address';
+      return translate('contentUi.issue.needsEmail');
     }
   }
   if (typeof value === 'number') {
     if (rules.integer && !Number.isInteger(value)) {
-      return 'Whole numbers only';
+      return translate('contentUi.issue.wholeNumbers');
     }
     if (rules.min !== undefined && value < rules.min) {
-      return `At least ${rules.min}`;
+      return translate('contentUi.issue.atLeastValue', { value: rules.min });
     }
     if (rules.max !== undefined && value > rules.max) {
-      return `At most ${rules.max}`;
+      return translate('contentUi.issue.atMostValue', { value: rules.max });
     }
   }
   if (Array.isArray(value)) {
     if (rules.minItems && value.length < rules.minItems) {
-      return `At least ${rules.minItems}`;
+      return translate('contentUi.issue.atLeastValue', { value: rules.minItems });
     }
     if (rules.maxItems && value.length > rules.maxItems) {
-      return `At most ${rules.maxItems}`;
+      return translate('contentUi.issue.atMostValue', { value: rules.maxItems });
     }
   }
   return undefined;
 }
 
-/** A short line under a field saying what it will take. */
-export function hintFor(field: FieldDescriptor): string | undefined {
+export function hintFor(field: FieldDescriptor, translate: Translator): string | undefined {
   const rules = field.constraints || {};
   const bits = [];
   if (field.description) {
@@ -453,41 +420,35 @@ export function hintFor(field: FieldDescriptor): string | undefined {
   if (rules.patternHint) {
     bits.push(rules.patternHint);
   } else if (rules.pattern) {
-    bits.push(`matches ${rules.pattern}`);
+    bits.push(translate('contentUi.hint.matches', { pattern: rules.pattern }));
   }
   if (rules.minLength && rules.maxLength) {
-    bits.push(`${rules.minLength}–${rules.maxLength} characters`);
+    bits.push(translate('contentUi.hint.charactersRange', { min: rules.minLength, max: rules.maxLength }));
   } else if (rules.maxLength) {
-    bits.push(`up to ${rules.maxLength} characters`);
+    bits.push(translate('contentUi.hint.charactersMax', { max: rules.maxLength }));
   } else if (rules.minLength) {
-    bits.push(`at least ${rules.minLength} characters`);
+    bits.push(translate('contentUi.hint.charactersMin', { min: rules.minLength }));
   }
   if (rules.min !== undefined && rules.max !== undefined) {
-    bits.push(`${rules.min}–${rules.max}`);
+    bits.push(translate('contentUi.hint.range', { min: rules.min, max: rules.max }));
   } else if (rules.min !== undefined) {
-    bits.push(`${rules.min} or more`);
+    bits.push(translate('contentUi.hint.orMore', { min: rules.min }));
   } else if (rules.max !== undefined) {
-    bits.push(`up to ${rules.max}`);
+    bits.push(translate('contentUi.hint.upTo', { max: rules.max }));
   }
   if (rules.minItems && rules.maxItems) {
-    bits.push(`${rules.minItems}–${rules.maxItems} items`);
+    bits.push(translate('contentUi.hint.itemsRange', { min: rules.minItems, max: rules.maxItems }));
   } else if (rules.maxItems) {
-    bits.push(`up to ${rules.maxItems} items`);
+    bits.push(translate('contentUi.hint.itemsMax', { max: rules.maxItems }));
   } else if (rules.minItems) {
-    bits.push(`at least ${rules.minItems}`);
+    bits.push(translate('contentUi.hint.itemsMin', { min: rules.minItems }));
   }
   if (field.transform) {
-    bits.push('stored differently in the file than it reads here');
+    bits.push(translate('contentUi.hint.stored'));
   }
   return bits.join(' · ') || undefined;
 }
 
-/**
- * The edits that turn `before` into `after`: one per changed path, and nothing
- * for a key neither of them has. This is what keeps a save from writing a
- * schema's defaults into every file it touches — a value the user did not set
- * is a value that was never in the file, and it stays that way.
- */
 export function editsBetween(before: unknown, after: unknown, path: readonly string[] = []): readonly ContentEdit[] {
   let remaining = BOUNDARY_LIMITS.itemsMax;
   const visit = (depth: number): void => {
@@ -535,8 +496,6 @@ function editsBetweenVisit(before: unknown, after: unknown, path: readonly strin
 
 export { labelize };
 
-// A small recursive definition may expand into a wide form, so rendering also
-// needs a work budget independent of the wire schema's own size and depth.
 function descriptorBudget(): () => void {
   let remaining = BOUNDARY_LIMITS.itemsMax;
   return () => {
