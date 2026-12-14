@@ -35,7 +35,7 @@ function offsetAt(date: Date) {
 /**
  * `"2026-08-21T21:00"` als der Moment, an dem in Langenthal 21 Uhr ist.
  *
- * Keystatics `fields.datetime` speichert genau dieses Format — ohne Offset.
+ * So steht der Wert in den Event-Dateien (`src/content/events/`) — ohne Offset.
  * `new Date()` liest so einen Wert als **lokale Zeit des Rechners**, und der
  * ist beim Cloudflare-Build UTC: jeder Abend wäre um ein bis zwei Stunden
  * verschoben, und im Structured Data stünde die falsche Startzeit.

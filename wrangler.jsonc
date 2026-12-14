@@ -6,9 +6,9 @@
   "compatibility_date": "2026-08-13",
   "compatibility_flags": ["nodejs_compat"],
 
-  // Seit Keystatic ist das kein reiner Asset-Worker mehr: die Redaktion unter
-  // `/keystatic` und ihre API-Routen laufen serverseitig. Alle Inhaltsseiten
-  // bleiben vorgerendert und kommen weiterhin als Datei aus `assets`.
+  // Kein reiner Asset-Worker: `robots.txt` und `/__studio-deployment` laufen
+  // serverseitig. Alle Inhaltsseiten sind vorgerendert und kommen als Datei
+  // aus `assets`.
   //
   // `main` zeigt auf `src/worker.ts`: der beantwortet `/__studio-deployment`
   // (Stacki Studio prüft dort, welcher Commit live ist) und gibt alles andere
@@ -23,9 +23,8 @@
   //
   // Mit "404-page" beantwortet Cloudflares Asset-Router jede *Navigation* auf
   // einen Pfad ohne passende Datei direkt mit `404.html` — der Worker läuft
-  // dann gar nicht. `/keystatic` ist keine Datei, sondern wird vom Worker
-  // gerendert, und war deshalb im Browser tot (per `curl` dagegen erreichbar,
-  // weil das keine Navigation ist).
+  // dann gar nicht. Serverseitige Pfade (`/robots.txt`,
+  // `/__studio-deployment`) sind keine Dateien und wären so im Browser tot.
   //
   // Ohne den Schlüssel fällt alles, was keine Datei ist, an den Worker. Astro
   // rendert die eigene 404-Seite dort weiterhin selbst.
@@ -60,8 +59,7 @@
   },
 
   // Zusätzliche workers.dev-Adresse als Rückfallebene, solange die Domain
-  // frisch ist. Auf `false` setzen, sobald flamingo.resa.dev sicher steht —
-  // dann ist auch `/keystatic` nur noch über die eigene Domain erreichbar.
+  // frisch ist. Auf `false` setzen, sobald flamingo.resa.dev sicher steht.
   "workers_dev": true,
 
   "observability": {

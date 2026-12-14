@@ -7,10 +7,10 @@
  * bekäme also weder Bild noch Overlay und fiele still auf eine Textkarte
  * zurück. Genau das war der Zustand: alle kommenden Termine ohne Bild.
  *
- * Statt in Keystatic ein Pflichtfeld daraus zu machen (der Betrieb pflegt
+ * Statt im Schema ein Pflichtfeld daraus zu machen (der Betrieb pflegt
  * Termine im Minutentakt, ein Bildzwang bliebe liegen), fällt die Karte auf
- * ein Bild je Art des Abends zurück. `tag` ist in Keystatic bereits Pflicht
- * und hat einen Standardwert, kann also nie fehlen.
+ * ein Bild je Art des Abends zurück. `tag` ist im Schema bereits Pflicht
+ * (`z.enum`), kann also nie fehlen.
  */
 import type { EVENT_TAGS } from "../content.config.ts";
 

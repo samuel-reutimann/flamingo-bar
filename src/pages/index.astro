@@ -30,7 +30,7 @@ const hours = await getHours();
 /* Teaser aus denselben Collections, die `/getraenkekarte` und `/events`
    zeigen. Standen hier früher ausgeschrieben im Markup — mit einbetonierten
    Daten ("Freitag, 21. August 2026"), die nach dem Abend nie wieder stimmten,
-   und mit Getränketexten, die bei jeder Keystatic-Änderung auseinanderliefen. */
+   und mit Getränketexten, die bei jeder Inhaltsänderung auseinanderliefen. */
 
 /* Die naechsten drei Abende. Nicht auf Termine mit Bild gefiltert: pflegt
    der Betrieb Termine ohne Bild — heute alle kommenden — bliebe der Teaser
@@ -40,7 +40,7 @@ const teaserEvents = (await getUpcomingEvents()).slice(0, 3);
 
 /* „Ab“-Preise gerechnet, nicht getippt: die Seite behauptete an vier Stellen
    „Cocktails ab CHF 12.–“, während der günstigste Cocktail CHF 14 kostete.
-   Jede Zahl hier kommt aus den Preisen, die in Keystatic stehen — der Teaser
+   Jede Zahl hier kommt aus den Preisen, die in den Collections stehen — der Teaser
    sagt damit nie einen Preis, den es an der Bar nicht gibt. */
 const drinkFrom = await minPriceCHF([
   "alkoholfrei",
@@ -59,7 +59,7 @@ const bottleFrom = await bottleFromCHF();
    "Auf der Startseite zeigen". Standen als drei ausgeschriebene Gruppen hier
    ("Bier & Wein", "Spirituosen & Liköre", "Flaschenservice") mit gerechnetem
    Ab-Preis — die Zahlen stimmten, aber welche Drinks es sind, entschied der
-   Code. Jetzt entscheidet das die Bar in Keystatic.
+   Code. Jetzt entscheidet das die Bar in Stacki Studio.
 
    Die Ab-Preise sind darum nicht verloren: sie stehen weiter im Fliesstext
    der Überschrift (`drinkLine`, `bottleLine`). */

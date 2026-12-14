@@ -1,11 +1,13 @@
 /**
  * Inhalte als Content Collections.
  *
- * Einzige Quelle für Events, Getränkekarte und Öffnungszeiten. Drei Werkzeuge
- * lesen und schreiben dieselben Dateien:
+ * Einzige Quelle für Events, Getränkekarte, Galerie und Öffnungszeiten. Zwei
+ * Werkzeuge lesen und schreiben dieselben Dateien:
  *
- * - **Keystatic** (`/keystatic`) — der Kunde pflegt hier im Browser.
- * - **Stacki** — liest diese Deklaration und zeigt passende Felder.
+ * - **Stacki / Stacki Studio** — liest diese Deklaration und zeigt im
+ *   CMS-Panel passende Felder. `glob()`-Collections (eine YAML-Datei pro
+ *   Eintrag) und `file()`-Collections (alle Einträge in einer YAML-Datei)
+ *   sind dort beide bearbeitbar. Der Betrieb pflegt hier im Browser.
  * - **Astro** — Seiten holen die Daten mit `getCollection()`.
  *
  * Früher standen dieselben Preise doppelt da (ausgeschriebenes Markup plus
@@ -18,9 +20,8 @@ import { z } from "zod";
 import { glob, file } from "astro/loaders";
 import * as options from "./content/options.ts";
 
-/* Die Auswahllisten stehen in `src/content/options.ts`, weil
-   `keystatic.config.ts` dieselben Werte braucht — nur als `{label, value}`
-   für die Dropdowns. Vorher standen beide Fassungen getrennt da. */
+/* Die Auswahllisten stehen in `src/content/options.ts`, weil die Seiten
+   dieselben Werte mit Anzeigenamen (`{label, value}`) brauchen. */
 export const DRINK_CATEGORIES = options.values(options.DRINK_CATEGORIES);
 export const DRINK_GROUPS = options.values(options.DRINK_GROUPS);
 export const MENU_SECTIONS = options.values(options.MENU_SECTIONS);
@@ -29,8 +30,8 @@ export const EVENT_TAGS = options.values(options.EVENT_TAGS);
 
 const LOCAL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
-/** Dieselben Ziffern, aber mit Sekunden und `Z` — so schrieb es die Cloud. */
-const KEYSTATIC_UTC = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?Z$/;
+/** Dieselben Ziffern, aber mit Sekunden und `Z` (ältere Einträge). */
+const UTC_STAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?Z$/;
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
@@ -41,13 +42,12 @@ const wallClock = (date: Date) =>
   )}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
 
 /**
- * Datum mit Uhrzeit, ohne Zeitzone: genau das, was Keystatic schreibt.
- * `2026-08-21T21:00`.
+ * Datum mit Uhrzeit, ohne Zeitzone: `2026-08-21T21:00`.
  *
- * Keystatic Cloud hat dieselben Ziffern zeitweise als vollen Zeitstempel
- * abgelegt (`2026-09-05T21:00:00.000Z`, unquotiert — js-yaml macht daraus ein
- * `Date`). `localDatetime()` in `keystatic.config.ts` schreibt inzwischen eine
- * Zeichenkette; die Umwandlung hier holt ein, was vorher gespeichert wurde.
+ * Der frühere Editor (Keystatic Cloud) hat dieselben Ziffern zeitweise als
+ * vollen Zeitstempel abgelegt (`2026-09-05T21:00:00.000Z`, unquotiert — js-yaml
+ * macht daraus ein `Date`). Die Umwandlung hier nimmt solche Werte weiter an,
+ * falls jemand einen von Hand einträgt.
  *
  * Das `Z` ist dabei **keine Zeitzonenangabe**, sondern dieselbe Konvention,
  * die `parseLocal()` benutzt (`new Date(wert + "Z")`): die Ziffern sind die
@@ -61,13 +61,13 @@ const wallClock = (date: Date) =>
 const localDateTime = z.preprocess((value) => {
   if (value instanceof Date)
     return Number.isNaN(value.getTime()) ? value : wallClock(value);
-  if (typeof value === "string") return KEYSTATIC_UTC.exec(value)?.[1] ?? value;
+  if (typeof value === "string") return UTC_STAMP.exec(value)?.[1] ?? value;
   return value;
 }, z.string().regex(LOCAL_DATE_TIME, "Erwartet YYYY-MM-DDTHH:MM ohne Zeitzone, z. B. 2026-08-21T21:00"));
 
 /**
- * Ein Textfeld, das leer sein darf. Keystatic schreibt ein nicht ausgefülltes
- * `fields.text` als `""` in die Datei, nicht als fehlenden Schlüssel — und ein
+ * Ein Textfeld, das leer sein darf. Ein geleertes Feld landet als `""` in der
+ * Datei, nicht als fehlender Schlüssel — und ein
  * leerer String kommt durch jedes `.optional()` durch. Ohne diese Umwandlung
  * landet `opens: ""` in `toMinutes()` und ergibt `NaN`, und ein leerer Preis
  * rendert als leere Zelle statt übersprungen zu werden.
@@ -96,14 +96,13 @@ const events = defineCollection({
     z.object({
       name: z.string(),
       /**
-       * Lokale Zeit ohne Offset, `YYYY-MM-DDTHH:MM` — das Format, das
-       * Keystatics `fields.datetime` schreibt und als einziges akzeptiert.
+       * Lokale Zeit ohne Offset, `YYYY-MM-DDTHH:MM`.
        * Gelesen wird es mit `parseLocal()` aus `src/utils/dates.ts`, das den
        * Wert als Zürcher Zeit auflöst statt als Zeit des Build-Rechners.
        *
-       * Das Muster ist Absicht: früher stand hier ein Offset (`+02:00`), den
-       * Keystatic nicht öffnen konnte, und beim Speichern kam ein Wert zurück,
-       * den `new Date()` still um ein bis zwei Stunden verschob. Ein falsches
+       * Das Muster ist Absicht: ein Offset (`+02:00`) oder ein Wert, den
+       * `new Date()` still um ein bis zwei Stunden verschiebt, soll gar nicht
+       * erst durchgehen. Ein falsches
        * Format soll den Build anhalten, nicht die Uhrzeiten verrutschen.
        */
       start: localDateTime,
@@ -185,7 +184,7 @@ const bottleService = defineCollection({
  * Einleitungstexte der Abschnitte, einer pro Eintrag.
  *
  * Gesucht wird über `section`, nicht über den Dateinamen. Vorher war der
- * Dateiname der Schlüssel, und weil Keystatic ihn aus der Überschrift bildet,
+ * Dateiname der Schlüssel, und weil er beim Anlegen aus der Überschrift entsteht,
  * hätte eine umbenannte Überschrift den Einleitungstext still verschwinden
  * lassen — `flaschen.yaml` hieß bereits „Flaschenservice“, die beiden waren
  * also schon auseinander.

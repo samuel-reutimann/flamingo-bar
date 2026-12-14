@@ -3,7 +3,7 @@
  * `/oeffnungszeiten`.
  *
  * Die Zeiten selbst stehen nicht mehr hier, sondern in der Collection
- * `src/content/hours.yaml` — damit der Betrieb sie in Keystatic oder Stacki
+ * `src/content/hours.yaml` — damit der Betrieb sie in Stacki Studio
  * ändern kann. `BaseLayout.astro` schreibt sie als JSON-Block
  * (`#hours-data`) in jede Seite; die Funktionen unten lesen ihn beim ersten
  * Aufruf. Die Aufrufe im Browser bleiben deshalb unverändert:

@@ -1,14 +1,12 @@
 /**
- * Die Auswahllisten der Collections — einmal, für beide Seiten.
+ * Die Auswahllisten der Collections — Wert und Anzeigename an einer Stelle.
  *
- * `keystatic.config.ts` braucht `{ label, value }` für die Dropdowns,
- * `content.config.ts` braucht die blanken Werte für `z.enum()`. Beide standen
- * getrennt voneinander in den zwei Dateien: eine neue Kategorie in Keystatic
- * ließ den Build mit einem Zod-Fehler stehen, eine neue in Zod tauchte im
- * Editor nie auf.
+ * `content.config.ts` braucht die blanken Werte für `z.enum()` (daraus baut
+ * Stacki Studio die Dropdowns im CMS-Panel), die Seiten brauchen die Labels
+ * für Zwischentitel und Chips (`labelOf`, `src/utils/content.ts`).
  *
- * Bewusst ohne `astro:content`-Import — `keystatic.config.ts` läuft auch
- * außerhalb der Astro-Pipeline und könnte das virtuelle Modul nicht auflösen.
+ * Bewusst ohne `astro:content`-Import, damit die Datei auch ausserhalb der
+ * Astro-Pipeline lesbar bleibt.
  */
 
 type Option = { readonly label: string; readonly value: string };
